@@ -591,11 +591,32 @@ export function useBlockSession(documentId: string): BlockSessionApi {
           }
           patch.indentEnd = value as PresentationPatch["indentEnd"];
           break;
+        case "firstLineIndent":
+        case "hangingIndent":
+          if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) {
+            reportError(`${key} 必须是有限数字`);
+            return;
+          }
+          if (value !== null && (value as number) < 0) {
+            reportError(`${key} 不能为负数`);
+            return;
+          }
+          patch[key] = value as never;
+          break;
         case "spacingBefore":
         case "spacingAfter":
         case "lineHeight":
           if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) {
             reportError(`${key} 必须是有限数字`);
+            return;
+          }
+          patch[key] = value as never;
+          break;
+        case "pageBreakBefore":
+        case "keepLines":
+        case "wordBreak":
+          if (value !== null && typeof value !== "boolean") {
+            reportError(`${key} 必须是布尔`);
             return;
           }
           patch[key] = value as never;
@@ -1250,10 +1271,15 @@ function defaultBlockPresentation(): BlockPresentation {
     list: null,
     indentStart: 0,
     indentEnd: 0,
+    firstLineIndent: 0,
+    hangingIndent: 0,
     spacingBefore: 0,
     spacingAfter: 0,
     lineHeight: 1,
     namedStyle: null,
+    pageBreakBefore: false,
+    keepLines: false,
+    wordBreak: false,
   };
 }
 
@@ -1268,6 +1294,8 @@ function presentationFromCommandPatch(
   }
   if (patch.indentStart !== undefined && patch.indentStart !== null) next.indentStart = patch.indentStart;
   if (patch.indentEnd !== undefined && patch.indentEnd !== null) next.indentEnd = patch.indentEnd;
+  if (patch.firstLineIndent !== undefined && patch.firstLineIndent !== null) next.firstLineIndent = patch.firstLineIndent;
+  if (patch.hangingIndent !== undefined && patch.hangingIndent !== null) next.hangingIndent = patch.hangingIndent;
   if (patch.spacingBefore !== undefined && patch.spacingBefore !== null) next.spacingBefore = patch.spacingBefore;
   if (patch.spacingAfter !== undefined && patch.spacingAfter !== null) next.spacingAfter = patch.spacingAfter;
   if (patch.lineHeight !== undefined && patch.lineHeight !== null) next.lineHeight = patch.lineHeight;

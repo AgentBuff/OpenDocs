@@ -581,6 +581,15 @@ pub struct BlockPresentationPatch {
     pub indent_start: Option<Option<u8>>,
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub indent_end: Option<Option<f32>>,
+    /// First-line indent in `em` units. Applied independently from the
+    /// `indentStart` block margin so a paragraph can wear both at once.
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub first_line_indent: Option<Option<f32>>,
+    /// Hanging indent in `em` units. Rendered as `text-indent: -hanging em`
+    /// on the first line so the rest of the paragraph keeps its margin while
+    /// the first line projects left.
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub hanging_indent: Option<Option<f32>>,
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub spacing_before: Option<Option<f32>>,
     #[serde(default, deserialize_with = "deserialize_tri_state")]
@@ -591,6 +600,12 @@ pub struct BlockPresentationPatch {
     /// selection can be cleared without mutating the other presentation fields.
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub named_style: Option<Option<ParagraphStyleRef>>,
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub page_break_before: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub keep_lines: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub word_break: Option<Option<bool>>,
 }
 
 /// A half-open Unicode scalar range in a block's RichText.
@@ -729,6 +744,8 @@ impl BlockPresentationPatch {
         }
         for (name, value) in [
             ("indentEnd", &self.indent_end),
+            ("firstLineIndent", &self.first_line_indent),
+            ("hangingIndent", &self.hanging_indent),
             ("spacingBefore", &self.spacing_before),
             ("spacingAfter", &self.spacing_after),
         ] {
@@ -2797,10 +2814,15 @@ fn apply_block_presentation_patch(
     apply_optional(&mut presentation.list, patch.list);
     apply_defaulted(&mut presentation.indent_start, patch.indent_start);
     apply_defaulted(&mut presentation.indent_end, patch.indent_end);
+    apply_defaulted(&mut presentation.first_line_indent, patch.first_line_indent);
+    apply_defaulted(&mut presentation.hanging_indent, patch.hanging_indent);
     apply_defaulted(&mut presentation.spacing_before, patch.spacing_before);
     apply_defaulted(&mut presentation.spacing_after, patch.spacing_after);
     apply_defaulted(&mut presentation.line_height, patch.line_height);
     apply_optional(&mut presentation.named_style, patch.named_style);
+    apply_defaulted(&mut presentation.page_break_before, patch.page_break_before);
+    apply_defaulted(&mut presentation.keep_lines, patch.keep_lines);
+    apply_defaulted(&mut presentation.word_break, patch.word_break);
 }
 
 fn patch_rich_text_runs(content: &mut RichText, range: TextRange, patch: InlineStylePatch) {

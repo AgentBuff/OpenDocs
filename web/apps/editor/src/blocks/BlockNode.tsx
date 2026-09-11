@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 
 import type { BlockSessionApi } from "../hooks/useBlockSession.js";
 import { useBlockProjection } from "../store/blockProjectionStore.js";
@@ -140,6 +140,16 @@ function BlockNodeImpl({
   const indentLevel = typeof block.presentation.indentStart === "number" && Number.isFinite(block.presentation.indentStart)
     ? Math.max(0, Math.min(20, block.presentation.indentStart))
     : 0;
+  // First-line and hanging indents are CSS `em` units applied as `text-indent`.
+  // Both may coexist: the renderer sums them so a hanging indent inside an
+  // indented block still projects the first line left of the block margin.
+  const firstLineIndent = typeof block.presentation.firstLineIndent === "number" && Number.isFinite(block.presentation.firstLineIndent)
+    ? Math.max(0, block.presentation.firstLineIndent)
+    : 0;
+  const hangingIndent = typeof block.presentation.hangingIndent === "number" && Number.isFinite(block.presentation.hangingIndent)
+    ? Math.max(0, block.presentation.hangingIndent)
+    : 0;
+  const textIndent = firstLineIndent - hangingIndent;
   const lineHeight = typeof block.presentation.lineHeight === "number" && Number.isFinite(block.presentation.lineHeight)
     ? block.presentation.lineHeight
     : undefined;
@@ -149,6 +159,19 @@ function BlockNodeImpl({
   const spacingAfter = typeof block.presentation.spacingAfter === "number" && Number.isFinite(block.presentation.spacingAfter)
     ? Math.max(0, block.presentation.spacingAfter)
     : 0;
+  // Break-before / break-inside mirror the schema's pagination toggles so the
+  // editor's paged print projection reads the same intent the user picked in
+  // the paragraph dialog.
+  const pageBreakBefore = block.presentation.pageBreakBefore === true;
+  const keepLines = block.presentation.keepLines === true;
+  const wordBreak = block.presentation.wordBreak === true;
+  const blockStyle: CSSProperties | undefined = pageBreakBefore || keepLines || wordBreak
+    ? {
+        ...(pageBreakBefore ? { breakBefore: "page" as const } : {}),
+        ...(keepLines ? { breakInside: "avoid" as const } : {}),
+        ...(wordBreak ? { wordBreak: "break-all" as const, lineBreak: "anywhere" as const } : {}),
+      }
+    : undefined;
   const listType = activeListType;
   const marker = listType === "bullet" ? "•" : listType === "ordered" ? `${listOrdinal + 1}.` : null;
   const Renderer = definition.renderer;
@@ -161,6 +184,7 @@ function BlockNodeImpl({
       className={`block-row block-row--${kindClass}${block.kind.type === "todo" && block.data.type === "todo" && block.data.data.checked ? " is-todo-done" : ""}${focused ? " is-focused" : ""}${menuOpen ? " is-menu-open" : ""}`}
       data-block-id={block.id}
       data-block-menu-open={menuOpen ? "true" : undefined}
+      style={blockStyle}
       onContextMenu={openContextMenu}
     >
       <BlockGutter
@@ -184,7 +208,11 @@ function BlockNodeImpl({
       >
         <div className={`block-row__content-shell${marker ? " block-row__content-shell--list" : ""}${menuOpen ? " is-menu-open" : ""}`}>
           {marker && <span className="block-row__list-marker" aria-hidden="true">{marker}</span>}
-          <Renderer
+          <div
+            className="block-row__content-frame"
+            style={textIndent ? { textIndent: `${textIndent}em` } : undefined}
+          >
+            <Renderer
             block={block}
             session={session}
             selected={selected}
@@ -200,6 +228,7 @@ function BlockNodeImpl({
             onTableSelection={onTableSelection}
             editorSelection={interactionSelection}
           />
+          </div>
         </div>
         {block.children.map((childId, childIndex) => store.getBlock(childId) ? (
           <BlockNode

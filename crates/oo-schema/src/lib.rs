@@ -1007,6 +1007,17 @@ pub struct BlockPresentation {
     pub indent_start: u8,
     #[serde(default)]
     pub indent_end: f32,
+    /// First-line indent in `em` units. Independent from `indentStart` /
+    /// `indentEnd` block margins so a paragraph can wear a list-level block
+    /// indent on top of a first-line indent. Tencent Docs only sets one at a
+    /// time, but the field is non-negative to keep the schema monotone.
+    #[serde(default)]
+    pub first_line_indent: f32,
+    /// Hanging indent in `em` units. Rendered as `text-indent: -hanging em`
+    /// on the first line so the rest of the paragraph keeps its left margin
+    /// while the first line projects to the left.
+    #[serde(default)]
+    pub hanging_indent: f32,
     #[serde(default)]
     pub spacing_before: f32,
     #[serde(default)]
@@ -1015,6 +1026,24 @@ pub struct BlockPresentation {
     pub line_height: f32,
     #[serde(default)]
     pub named_style: Option<ParagraphStyleRef>,
+    /// Force a page break immediately before this block. Renderer maps it to
+    /// CSS `break-before: page` for print / paginated views and to an explicit
+    /// scroll anchor in the editor surface.
+    #[serde(default)]
+    pub page_break_before: bool,
+    /// Keep all of the block's lines on the same page (CSS
+    /// `break-inside: avoid`). Independent of the global widow/orphan control
+    /// so individual callouts or quoted paragraphs can opt in without
+    /// changing document defaults.
+    #[serde(default)]
+    pub keep_lines: bool,
+    /// Allow CJK line-breaking rules to fold punctuation onto the next line.
+    /// Mirrors CSS `line-break: anywhere` with the additional
+    /// `word-break: break-all` for mixed-script content; lets the renderer
+    /// keep justified lines visually balanced when a Latin fragment sits next
+    /// to Chinese text.
+    #[serde(default)]
+    pub word_break: bool,
 }
 
 impl Default for BlockPresentation {
@@ -1024,10 +1053,15 @@ impl Default for BlockPresentation {
             list: None,
             indent_start: 0,
             indent_end: 0.0,
+            first_line_indent: 0.0,
+            hanging_indent: 0.0,
             spacing_before: 0.0,
             spacing_after: 0.0,
             line_height: default_line_height(),
             named_style: None,
+            page_break_before: false,
+            keep_lines: false,
+            word_break: false,
         }
     }
 }
@@ -1044,6 +1078,8 @@ impl BlockPresentation {
         }
         for (field, value) in [
             ("indentEnd", self.indent_end),
+            ("firstLineIndent", self.first_line_indent),
+            ("hangingIndent", self.hanging_indent),
             ("spacingBefore", self.spacing_before),
             ("spacingAfter", self.spacing_after),
         ] {

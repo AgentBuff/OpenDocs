@@ -96,12 +96,12 @@ export function BlockToolbar({
                   ? activePresentation.align === "center"
                   : item.action === "alignRight"
                     ? activePresentation.align === "right"
-                    : item.action === "alignJustify"
-                      ? activePresentation.align === "justify"
-                      : item.action === "bulletList"
-                        ? activePresentation.list === "bullet"
-                        : item.action === "orderedList"
-                          ? activePresentation.list === "ordered"
+: item.action === "alignJustify"
+                        ? activePresentation.align === "justify"
+                        : item.action === "bulletList"
+                          ? activeKind.type !== "heading" && activePresentation.list === "bullet"
+                          : item.action === "orderedList"
+                            ? activeKind.type !== "heading" && activePresentation.list === "ordered"
                           : item.action === "todo" && activeKind.type === "todo";
     return (
       <ToolbarButton

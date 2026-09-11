@@ -316,10 +316,20 @@ export interface BlockPresentation {
   list: ListPresentation | null;
   indentStart: number;
   indentEnd: number;
+  /** First-line indent in `em` units. Independent from the block `indentStart`. */
+  firstLineIndent: number;
+  /** Hanging indent in `em` units. Rendered as `text-indent: -hanging em`. */
+  hangingIndent: number;
   spacingBefore: number;
   spacingAfter: number;
   lineHeight: number;
   namedStyle: ParagraphStyleRef | null;
+  /** Force a page break immediately before this block. */
+  pageBreakBefore: boolean;
+  /** Keep all of the block's lines on the same page (CSS `break-inside: avoid`). */
+  keepLines: boolean;
+  /** Allow CJK line-breaking rules to fold punctuation onto the next line. */
+  wordBreak: boolean;
 }
 
 export interface BlockExtension {
@@ -794,10 +804,15 @@ export type DocumentCommand =
         list?: ListPresentation | null;
         indentStart?: number | null;
         indentEnd?: number | null;
+        firstLineIndent?: number | null;
+        hangingIndent?: number | null;
         spacingBefore?: number | null;
         spacingAfter?: number | null;
         lineHeight?: number | null;
         namedStyle?: ParagraphStyleRef | null;
+        pageBreakBefore?: boolean | null;
+        keepLines?: boolean | null;
+        wordBreak?: boolean | null;
       };
     }
   | {
@@ -1226,7 +1241,7 @@ function parseBlock(value: unknown, index: number): DocumentBlock {
 
 function parseBlockPresentation(value: unknown, name: string): BlockPresentation {
   const record = asRecord(value, name);
-  assertKnownKeys(record, ["align", "list", "indentStart", "indentEnd", "spacingBefore", "spacingAfter", "lineHeight", "namedStyle"], name);
+  assertKnownKeys(record, ["align", "list", "indentStart", "indentEnd", "firstLineIndent", "hangingIndent", "spacingBefore", "spacingAfter", "lineHeight", "namedStyle", "pageBreakBefore", "keepLines", "wordBreak"], name);
   const align = record.align === undefined ? "left" : record.align;
   if (align !== "left" && align !== "center" && align !== "right" && align !== "justify") {
     throw new Error(`${name}.align 无效`);
@@ -1235,12 +1250,17 @@ function parseBlockPresentation(value: unknown, name: string): BlockPresentation
   const indentStart = record.indentStart === undefined ? 0 : asNonNegativeInteger(record.indentStart, `${name}.indentStart`);
   if (indentStart > 20) throw new Error(`${name}.indentStart 必须是 0 到 20 的整数`);
   const indentEnd = record.indentEnd === undefined ? 0 : asBoundedNonNegativeNumber(record.indentEnd, `${name}.indentEnd`);
+  const firstLineIndent = record.firstLineIndent === undefined ? 0 : asBoundedNonNegativeNumber(record.firstLineIndent, `${name}.firstLineIndent`);
+  const hangingIndent = record.hangingIndent === undefined ? 0 : asBoundedNonNegativeNumber(record.hangingIndent, `${name}.hangingIndent`);
   const spacingBefore = record.spacingBefore === undefined ? 0 : asBoundedNonNegativeNumber(record.spacingBefore, `${name}.spacingBefore`);
   const spacingAfter = record.spacingAfter === undefined ? 0 : asBoundedNonNegativeNumber(record.spacingAfter, `${name}.spacingAfter`);
   const lineHeight = record.lineHeight === undefined ? 1 : asFiniteNumber(record.lineHeight, `${name}.lineHeight`);
   if (lineHeight < 0.1 || lineHeight > 10) throw new Error(`${name}.lineHeight 必须在 0.1 到 10 之间`);
   const namedStyle = record.namedStyle === undefined || record.namedStyle === null ? null : parseParagraphStyleRef(record.namedStyle, `${name}.namedStyle`);
-  return { align, list, indentStart, indentEnd, spacingBefore, spacingAfter, lineHeight, namedStyle };
+  const pageBreakBefore = record.pageBreakBefore === undefined ? false : asBoolean(record.pageBreakBefore, `${name}.pageBreakBefore`);
+  const keepLines = record.keepLines === undefined ? false : asBoolean(record.keepLines, `${name}.keepLines`);
+  const wordBreak = record.wordBreak === undefined ? false : asBoolean(record.wordBreak, `${name}.wordBreak`);
+  return { align, list, indentStart, indentEnd, firstLineIndent, hangingIndent, spacingBefore, spacingAfter, lineHeight, namedStyle, pageBreakBefore, keepLines, wordBreak };
 }
 
 function parseListPresentation(value: unknown, name: string): ListPresentation {

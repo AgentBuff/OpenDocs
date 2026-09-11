@@ -19,7 +19,7 @@ function paragraphSnapshot(): SnapshotEnvelope {
             {
               id: "p-1",
               kind: { type: "paragraph" },
-              presentation: { align: "left", list: null, indentStart: 0, indentEnd: 0, spacingBefore: 0, spacingAfter: 0, lineHeight: 1, namedStyle: null },
+              presentation: { align: "left", list: null, indentStart: 0, indentEnd: 0, firstLineIndent: 0, hangingIndent: 0, spacingBefore: 0, spacingAfter: 0, lineHeight: 1, namedStyle: null, pageBreakBefore: false, keepLines: false, wordBreak: false },
               content: { text: "hello", runs: [] },
               children: [],
               data: { type: "none" },
@@ -50,7 +50,7 @@ describe("Artifact snapshot boundary", () => {
     orphan.artifact.payload.data.blocks.push({
       id: "orphan",
       kind: { type: "paragraph" },
-      presentation: { align: "left", list: null, indentStart: 0, indentEnd: 0, spacingBefore: 0, spacingAfter: 0, lineHeight: 1, namedStyle: null },
+      presentation: { align: "left", list: null, indentStart: 0, indentEnd: 0, firstLineIndent: 0, hangingIndent: 0, spacingBefore: 0, spacingAfter: 0, lineHeight: 1, namedStyle: null, pageBreakBefore: false, keepLines: false, wordBreak: false },
       content: { text: "", runs: [] },
       children: [],
       data: { type: "none" },
@@ -246,10 +246,15 @@ describe("Artifact snapshot boundary", () => {
       list: { kind: "ordered", level: 2 },
       indentStart: 3,
       indentEnd: 1,
+      firstLineIndent: 2,
+      hangingIndent: 1,
       spacingBefore: 4,
       spacingAfter: 6,
       lineHeight: 1.5,
       namedStyle: { name: "Heading 2" },
+      pageBreakBefore: false,
+      keepLines: true,
+      wordBreak: false,
     };
     block.data = { type: "todo", data: { checked: true } };
     block.kind = { type: "todo" };

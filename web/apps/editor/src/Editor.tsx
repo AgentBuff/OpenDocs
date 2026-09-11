@@ -245,6 +245,12 @@ export function Editor({ id, title, onBack }: Props) {
     onAlignment: (align) => activeBlock && session.setBlockPresentation(activeBlock.id, { align }),
     onList: (type) => {
       if (!activeBlock) return;
+      // Headings carry their own visual weight and must not also wear a list
+      // marker; promoting them back to a plain paragraph keeps the toolbar
+      // affordance honest.
+      if (activeBlock.kind.type === "heading") {
+        session.convertBlock(activeBlock.id, { type: "paragraph" });
+      }
       const current = activeBlock.presentation.list?.kind ?? null;
       session.setBlockPresentation(activeBlock.id, { listType: current === type ? null : type });
     },
@@ -420,14 +426,21 @@ export function Editor({ id, title, onBack }: Props) {
           align: activeBlock?.presentation.align ?? "left",
           indentLevel: activeBlock?.presentation.indentStart ?? 0,
           indentRight: activeBlock?.presentation.indentEnd ?? 0,
+          firstLineIndent: activeBlock?.presentation.firstLineIndent ?? 0,
+          hangingIndent: activeBlock?.presentation.hangingIndent ?? 0,
           spacingBefore: activeBlock?.presentation.spacingBefore ?? 0,
           spacingAfter: activeBlock?.presentation.spacingAfter ?? 0,
           lineHeight: activeBlock?.presentation.lineHeight ?? 1,
+          pageBreakBefore: activeBlock?.presentation.pageBreakBefore ?? false,
+          keepLines: activeBlock?.presentation.keepLines ?? false,
+          wordBreak: activeBlock?.presentation.wordBreak ?? false,
         }}
         toolbarSelection={toolbarSelection}
         activePresentation={{
           align: activeBlock?.presentation.align ?? "left",
-          list: activeBlock?.presentation.list?.kind ?? null,
+          // Headings must not wear a list marker; reflect that in the toolbar
+          // active state even if a stale snapshot still carries both.
+          list: activeBlock?.kind.type === "heading" ? null : activeBlock?.presentation.list?.kind ?? null,
         }}
       />
 

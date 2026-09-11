@@ -328,9 +328,19 @@ fn paragraph_presentation(props: &ParaProps) -> BlockPresentation {
         // OOXML measurement. Keep the adapter conversion here and never persist OOXML attrs.
         indent_start: style.indent_left.round().clamp(0.0, 20.0) as u8,
         indent_end: style.indent_right,
+        // OOXML's first-line / hanging indent are physical em measurements; persist
+        // them verbatim because the Document engine treats them as CSS-em text-indent.
+        first_line_indent: style.indent_first_line.max(0.0),
+        hanging_indent: 0.0,
         spacing_before: style.space_before,
         spacing_after: style.space_after,
         line_height: style.line_height,
+        // OOXML `w:pageBreakBefore` and `w:keepLines` are not yet parsed by the
+        // import adapter. Round-trip them as `false` for now; the editor
+        // never inherits these from a DOCX until the parser knows them.
+        page_break_before: false,
+        keep_lines: false,
+        word_break: false,
         named_style: props
             .style_id
             .as_ref()
