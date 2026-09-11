@@ -293,9 +293,14 @@ export function useBlockSession(documentId: string): BlockSessionApi {
           .concat(projectionInvalidation.changedContainers
             .filter((entity) => entity.entityType === "document.container")
             .map((entity) => entity.entityId));
-        projection.applySnapshot(snapshot, changedIds, false);
+        // Notify so BlockEditor's structural subscription fires. The reload
+        // re-renders the block list, including the virtual-scroll mount set:
+        // history operations can change the root (undo of an insert) or the
+        // relative position of the active block, and a silent projection
+        // update left stale mounts in the DOM.
+        projection.applySnapshot(snapshot, changedIds, true);
       } else {
-        projection.replaceSnapshot(snapshot, false);
+        projection.replaceSnapshot(snapshot, true);
       }
       setSnapshot(snapshot);
       syncState(snapshot, {
