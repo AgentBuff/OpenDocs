@@ -14,7 +14,7 @@ mod props;
 mod styles;
 mod xml;
 
-pub use props::{ParaProps, TextProps};
+pub use props::{parse_shading_fill, ParaProps, TextProps};
 pub use styles::{parse_styles, StyleSheet};
 
 use std::collections::{HashMap, HashSet};
@@ -794,11 +794,11 @@ fn append_run_properties(xml: &mut String, style: &InlineStyle) {
         }
     }
     if let Some(highlight) = style.highlight.as_deref() {
-        let value = match highlight
-            .trim_start_matches('#')
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let hex = highlight.trim_start_matches('#').to_ascii_lowercase();
+        // `w:highlight` only accepts Word's sixteen named colours, so a palette
+        // colour would silently vanish on export. Everything else goes out as
+        // `w:shd`, which carries an arbitrary RGB fill.
+        let named = match hex.as_str() {
             "ffff00" | "yellow" => Some("yellow"),
             "00ff00" | "green" => Some("green"),
             "00ffff" | "cyan" => Some("cyan"),
@@ -809,8 +809,10 @@ fn append_run_properties(xml: &mut String, style: &InlineStyle) {
             "000000" | "black" => Some("black"),
             _ => None,
         };
-        if let Some(value) = value {
+        if let Some(value) = named {
             let _ = write!(properties, "<w:highlight w:val=\"{value}\"/>");
+        } else if hex.len() == 6 && hex.chars().all(|character| character.is_ascii_hexdigit()) {
+            let _ = write!(properties, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{hex}\"/>");
         }
     }
     match style.vertical_align {

@@ -123,6 +123,8 @@ pub struct TextProps {
     pub color: Option<String>,
     /// 文字高亮底色。`Some(None)` 表示显式取消高亮。
     pub highlight: Option<Option<String>>,
+    /// `w:shd` 的底色。具名高亮只能表达 16 种颜色，其余颜色以底色承载。
+    pub shading_fill: Option<String>,
     pub vertical_align: Option<VerticalAlign>,
 }
 
@@ -141,6 +143,10 @@ impl TextProps {
             strikethrough: over.strikethrough.or(self.strikethrough),
             color: over.color.clone().or_else(|| self.color.clone()),
             highlight: over.highlight.clone().or_else(|| self.highlight.clone()),
+            shading_fill: over
+                .shading_fill
+                .clone()
+                .or_else(|| self.shading_fill.clone()),
             vertical_align: over.vertical_align.or(self.vertical_align),
         }
     }
@@ -156,7 +162,11 @@ impl TextProps {
             underline: self.underline.unwrap_or(base.underline),
             strikethrough: self.strikethrough.unwrap_or(base.strikethrough),
             color: self.color.clone().unwrap_or(base.color),
-            highlight: self.highlight.clone().unwrap_or(base.highlight),
+            // `Some(None)` 是显式取消，优先于 shd；未声明时才回落到底色。
+            highlight: match self.highlight.clone() {
+                Some(value) => value,
+                None => self.shading_fill.clone().or(base.highlight),
+            },
             vertical_align: self.vertical_align.unwrap_or(base.vertical_align),
         }
     }
@@ -265,6 +275,18 @@ pub fn parse_highlight(val: &str) -> Option<String> {
         _ => return None,
     };
     Some(color.to_string())
+}
+
+/// 解析 `w:shd/@w:fill` 的十六进制底色。
+///
+/// 具名高亮只能表达 Word 的十六种颜色，其余颜色导出时写成 `w:shd`，这里把它
+/// 读回 highlight，保证任意调色板颜色在导入导出之间不丢。
+pub fn parse_shading_fill(val: &str) -> Option<String> {
+    let hex = val.trim().trim_start_matches('#').to_ascii_lowercase();
+    if hex.len() != 6 || !hex.chars().all(|character| character.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{hex}"))
 }
 
 /// 解析 `w:color w:val`。`auto` 表示由阅读器决定，按黑色处理。

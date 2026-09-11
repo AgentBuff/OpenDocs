@@ -448,3 +448,72 @@ fn export_reports_semantic_losses_instead_of_dropping_them_silently() {
         oo_docx::DocxError::UnsupportedBlock("table")
     ));
 }
+
+/// 取出导出包里的 `word/document.xml`，让断言能直接落在 OOXML 上。
+fn document_xml(bytes: &[u8]) -> String {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("导出包应当是可读的 zip");
+    let mut entry = archive
+        .by_name("word/document.xml")
+        .expect("导出包应当包含 word/document.xml");
+    let mut xml = String::new();
+    entry.read_to_string(&mut xml).unwrap();
+    xml
+}
+
+#[test]
+fn arbitrary_highlight_colours_survive_a_docx_round_trip() {
+    // `w:highlight` 只接受 Word 的十六种具名颜色，编辑器的调色板颜色过去会在
+    // 导出时被直接丢弃。其余颜色必须写成 `w:shd` 并能在导入时读回。
+    let mut original = parse("sample.docx");
+    let colours = ["#0fc6c2", "#fadc19", "#722ed1", "#ffff00"];
+    let mut index = 0usize;
+    for block in &mut original.blocks {
+        if let Some(content) = &mut block.content {
+            for run in &mut content.runs {
+                run.style.highlight = Some(
+                    oo_schema::Color::new(colours[index % colours.len()])
+                        .expect("测试用的颜色必须是合法 token"),
+                );
+                index += 1;
+            }
+        }
+    }
+    assert!(index >= colours.len(), "fixture 应当包含足够的文本 run");
+
+    let bytes = oo_docx::write_docx(&original).unwrap();
+    let xml = document_xml(&bytes);
+    assert!(
+        xml.contains("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"0fc6c2\"/>"),
+        "调色板高亮必须写成 w:shd：{xml}"
+    );
+    assert!(
+        xml.contains("<w:highlight w:val=\"yellow\"/>"),
+        "Word 具名颜色仍然用 w:highlight：{xml}"
+    );
+
+    let imported = oo_docx::parse_docx(&bytes, "highlight-roundtrip").unwrap();
+    let imported_colours: Vec<String> = imported
+        .blocks
+        .iter()
+        .filter_map(|block| block.content.as_ref())
+        .flat_map(|content| &content.runs)
+        .filter_map(|run| run.style.highlight.as_ref().map(|colour| colour.as_str().to_string()))
+        .collect();
+    assert_eq!(imported_colours.len(), index, "每个 run 的高亮都应当导出");
+    for colour in &imported_colours {
+        assert!(
+            colours.contains(&colour.as_str()),
+            "导出导入后出现了意外的颜色 {colour}"
+        );
+    }
+}
+
+#[test]
+fn shading_fill_parses_hex_and_rejects_placeholders() {
+    use oo_docx::parse_shading_fill;
+    assert_eq!(parse_shading_fill("0fc6c2").as_deref(), Some("#0fc6c2"));
+    assert_eq!(parse_shading_fill("#FADC19").as_deref(), Some("#fadc19"));
+    assert_eq!(parse_shading_fill("auto"), None);
+    assert_eq!(parse_shading_fill(""), None);
+}

@@ -5,8 +5,8 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::Reader;
 
 use crate::props::{
-    parse_alignment, parse_color, parse_highlight, parse_on_off, twips_to_pt, ParaProps, TextProps,
-    VerticalAlign,
+    parse_alignment, parse_color, parse_highlight, parse_on_off, parse_shading_fill, twips_to_pt,
+    ParaProps, TextProps, VerticalAlign,
 };
 use crate::DocxError;
 
@@ -144,6 +144,12 @@ pub fn apply_text_prop(props: &mut TextProps, e: &BytesStart<'_>) {
         b"dstrike" => props.strikethrough = Some(parse_on_off(attr(e, "val").as_deref())),
         b"highlight" => {
             props.highlight = Some(attr(e, "val").and_then(|v| parse_highlight(&v)));
+        }
+        // 任意底色以 w:shd 表达，只在没有具名高亮覆盖时才生效。
+        b"shd" => {
+            if let Some(fill) = attr(e, "fill").and_then(|v| parse_shading_fill(&v)) {
+                props.shading_fill = Some(fill);
+            }
         }
         b"vertAlign" => {
             props.vertical_align = Some(match attr(e, "val").as_deref() {
