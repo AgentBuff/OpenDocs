@@ -1,3 +1,4 @@
+import type { VerticalAlign } from "@open-office/schema/artifact";
 import { readBlockTextSelection } from "../utils/blockSelection.js";
 
 export interface ToolbarSelectionMarks {
@@ -15,6 +16,8 @@ export interface ToolbarSelectionState {
   fontSize: number | null;
   color: string | null;
   highlight: string | null;
+  /** Tri-state, so it cannot live in `marks`; null also means a mixed selection. */
+  verticalAlign: VerticalAlign | null;
 }
 
 export const EMPTY_TOOLBAR_SELECTION: ToolbarSelectionState = {
@@ -24,6 +27,7 @@ export const EMPTY_TOOLBAR_SELECTION: ToolbarSelectionState = {
   fontSize: null,
   color: null,
   highlight: null,
+  verticalAlign: null,
 };
 
 /**
@@ -62,6 +66,7 @@ export function readToolbarSelectionState(
     fontSize: commonValue(styles.map((style) => style.fontSize)),
     color: commonValue(styles.map((style) => style.color)),
     highlight: commonValue(styles.map((style) => style.highlight)),
+    verticalAlign: commonValue(styles.map((style) => style.verticalAlign)),
   };
 }
 
@@ -74,6 +79,7 @@ interface SelectedStyle {
   fontSize: number | null;
   color: string | null;
   highlight: string | null;
+  verticalAlign: VerticalAlign | null;
 }
 
 function collectSelectedStyles(page: HTMLElement, range: Range): SelectedStyle[] {
@@ -105,7 +111,27 @@ function readDomStyle(element: HTMLElement): SelectedStyle {
     fontSize: Number.isFinite(Number.parseFloat(computed.fontSize)) ? Number.parseFloat(computed.fontSize) : null,
     color: normaliseColor(computed.color),
     highlight: background === "transparent" ? null : background,
+    verticalAlign: readVerticalAlign(element),
   };
+}
+
+/**
+ * The renderer writes `vertical-align` as an inline style on the run span, and the
+ * property is not inherited, so the span itself is authoritative.  A range the
+ * browser normalised may still land on a nested node, and a paste may bring real
+ * `<sup>`/`<sub>` tags, so both are handled before falling back to computed style.
+ */
+function readVerticalAlign(element: HTMLElement): VerticalAlign | null {
+  for (let node: HTMLElement | null = element; node && !node.classList.contains("block-row__content"); node = node.parentElement) {
+    if (node.style.verticalAlign === "super") return "superscript";
+    if (node.style.verticalAlign === "sub") return "subscript";
+  }
+  if (element.closest("sup") !== null) return "superscript";
+  if (element.closest("sub") !== null) return "subscript";
+  const computed = window.getComputedStyle(element).verticalAlign;
+  if (computed === "super") return "superscript";
+  if (computed === "sub") return "subscript";
+  return null;
 }
 
 function commonValue<T>(values: readonly T[]): T | null {

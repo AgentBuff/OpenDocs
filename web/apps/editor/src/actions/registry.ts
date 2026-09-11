@@ -11,6 +11,11 @@ export interface EditorActionContext {
   onItalic: () => void;
   onUnderline: () => void;
   onStrike: () => void;
+  /**
+   * Tri-state, unlike the boolean marks: applying the align the selection already
+   * carries clears it, so the same button toggles and switches between the two.
+   */
+  onVerticalAlign: (value: "superscript" | "subscript") => void;
   onFormatPainter: () => void;
   onClearFormat: () => void;
   onFontSizeAdjust: (delta: -1 | 1) => void;
@@ -81,6 +86,18 @@ export const actionRegistry = {
     title: "删除线",
     isEnabled: textSelection,
     run: (context) => context.onStrike(),
+  },
+  superscript: {
+    id: "superscript",
+    title: "上标",
+    isEnabled: textSelection,
+    run: (context) => context.onVerticalAlign("superscript"),
+  },
+  subscript: {
+    id: "subscript",
+    title: "下标",
+    isEnabled: textSelection,
+    run: (context) => context.onVerticalAlign("subscript"),
   },
   clearFormat: {
     id: "clearFormat",

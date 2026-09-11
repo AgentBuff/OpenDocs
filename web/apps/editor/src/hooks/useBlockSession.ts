@@ -30,6 +30,7 @@ import type {
   TableBorder,
   TableBorderPreset,
   TextRange,
+  VerticalAlign,
 } from "@open-office/schema/artifact";
 import { defaultCodeBlockConfig, defaultImageTransform } from "@open-office/schema/artifact";
 
@@ -156,6 +157,8 @@ export interface BlockSessionApi {
   deleteTextSelection: () => string | null;
   clearDocument: () => void;
   toggleMark: (mark: "bold" | "italic" | "underline" | "strikethrough") => void;
+  /** Superscript/subscript share one slot, so this sets, switches, or clears. */
+  toggleVerticalAlign: (value: "superscript" | "subscript") => void;
   setInlineAttrs: (attrs: Record<string, unknown | null>) => void;
   captureInlineAttrs: () => Record<string, unknown> | null;
   adjustFontSize: (delta: -1 | 1) => void;
@@ -973,6 +976,31 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     if (commands.length > 0 && dispatchCommands(commands)) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
   }, [dispatchCommands]);
 
+  const toggleVerticalAlign = useCallback((value: "superscript" | "subscript") => {
+    const current = snapshotRef.current;
+    const ranges = readBlockTextSelection();
+    if (!current || current.artifact.payload.kind !== "document" || ranges.length === 0) return;
+    const blocks = new Map(ranges.map(({ blockId }) => [blockId, projection.getBlock(blockId)] as const));
+    // Re-applying the align the whole selection already carries removes it; any other
+    // state (baseline, the opposite align, or a mixed range) applies the requested one.
+    const enabled = ranges.some(({ blockId, start, end }) => {
+      const block = blocks.get(blockId);
+      return Boolean(block?.content && !isRichTextRangeVerticalAligned(block.content, start, end, value));
+    });
+    const commands = ranges.flatMap(({ blockId, start, end }) => {
+      const block = blocks.get(blockId);
+      return block?.content
+        ? [{
+            type: "patchInlineRange" as const,
+            blockId,
+            range: { start, end },
+            patch: { verticalAlign: enabled ? value : null },
+          }]
+        : [];
+    });
+    if (commands.length > 0 && dispatchCommands(commands)) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
+  }, [dispatchCommands]);
+
   const setInlineAttrs = useCallback((attrs: Record<string, unknown | null>) => {
     const current = snapshotRef.current;
     const ranges = readBlockTextSelection();
@@ -1147,6 +1175,7 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     deleteTextSelection,
     clearDocument,
     toggleMark,
+    toggleVerticalAlign,
     setInlineAttrs,
     captureInlineAttrs,
     adjustFontSize,
@@ -1266,6 +1295,12 @@ function toInlineStylePatch(attrs: Record<string, unknown | null>): InlineStyleP
         if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) return null;
         patch.fontSize = value;
         break;
+      case "verticalAlign": {
+        const align = readVerticalAlign(value);
+        if (align === undefined) return null;
+        patch.verticalAlign = align;
+        break;
+      }
       default:
         // Future/extension attrs remain opaque in the snapshot but are not
         // allowed to leak into this typed command. The painter simply copies
@@ -1274,6 +1309,13 @@ function toInlineStylePatch(attrs: Record<string, unknown | null>): InlineStyleP
     }
   }
   return Object.keys(patch).length > 0 ? patch : null;
+}
+
+/** Narrow an opaque painter attribute to the schema's tri-state align slot. */
+function readVerticalAlign(value: unknown): VerticalAlign | null | undefined {
+  if (value === null) return null;
+  if (value === "baseline" || value === "superscript" || value === "subscript") return value;
+  return undefined;
 }
 
 function nextInlineFontSize(content: RichText, start: number, delta: -1 | 1): number {
@@ -1314,6 +1356,21 @@ function isRichTextRangeMarked(
   return chars.slice(start, end).every((_, index) => {
     const offset = start + index;
     return runs.find((run) => offset >= run.start && offset < run.end)?.style[mark] === true;
+  });
+}
+
+function isRichTextRangeVerticalAligned(
+  content: RichText,
+  start: number,
+  end: number,
+  value: "superscript" | "subscript",
+): boolean {
+  if (start >= end) return false;
+  const chars = Array.from(content.text);
+  const runs = content.runs.length > 0 ? content.runs : [{ start: 0, end: chars.length, style: emptyInlineStyle() }];
+  return chars.slice(start, end).every((_, index) => {
+    const offset = start + index;
+    return runs.find((run) => offset >= run.start && offset < run.end)?.style.verticalAlign === value;
   });
 }
 

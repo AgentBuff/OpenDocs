@@ -86,7 +86,11 @@ export function BlockToolbar({
             ? toolbarSelection.marks.underline
             : item.action === "strike"
               ? toolbarSelection.marks.strikethrough
-              : item.action === "alignLeft"
+              : item.action === "superscript"
+                ? toolbarSelection.verticalAlign === "superscript"
+                : item.action === "subscript"
+                  ? toolbarSelection.verticalAlign === "subscript"
+                  : item.action === "alignLeft"
                 ? activePresentation.align === "left"
                 : item.action === "alignCenter"
                   ? activePresentation.align === "center"

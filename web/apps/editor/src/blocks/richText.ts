@@ -1,4 +1,4 @@
-import type { InlineStyle, RichText } from "@open-office/schema/artifact";
+import type { InlineStyle, RichText, VerticalAlign } from "@open-office/schema/artifact";
 
 export function richTextToDom(content: RichText | null): DocumentFragment {
   const fragment = document.createDocumentFragment();
@@ -54,6 +54,8 @@ export function richTextFromHtml(element: HTMLElement): RichText {
     if (node.tagName === "EM" || node.tagName === "I") next.italic = true;
     if (node.tagName === "U") next.underline = true;
     if (node.tagName === "S" || node.tagName === "STRIKE") next.strikethrough = true;
+    if (node.tagName === "SUP") next.verticalAlign = "superscript";
+    if (node.tagName === "SUB") next.verticalAlign = "subscript";
     readRunStyles(node, next);
     node.childNodes.forEach((child) => visit(child, next));
   };
@@ -125,6 +127,8 @@ function applyRunStyles(element: HTMLSpanElement, style: InlineStyle): void {
   }
   if (style.color) element.style.color = style.color;
   if (style.highlight) element.style.backgroundColor = style.highlight;
+  const verticalAlign = cssVerticalAlign(style.verticalAlign);
+  if (verticalAlign) element.style.verticalAlign = verticalAlign;
 }
 
 function readRunStyles(node: HTMLElement, style: InlineStyle): void {
@@ -135,6 +139,28 @@ function readRunStyles(node: HTMLElement, style: InlineStyle): void {
   }
   if (node.style.color) style.color = node.style.color;
   if (node.style.backgroundColor) style.highlight = node.style.backgroundColor;
+  const verticalAlign = schemaVerticalAlign(node.style.verticalAlign);
+  if (verticalAlign !== undefined) style.verticalAlign = verticalAlign;
+}
+
+/**
+ * Superscript/subscript is modelled as `vertical-align` rather than `<sup>`/`<sub>`
+ * so it survives the same DOM-first round trip as the other inline presentation
+ * attributes.  `null` means "inherit from the surrounding run", which is the
+ * absence of an inline declaration — not the explicit `baseline` value.
+ */
+function cssVerticalAlign(value: VerticalAlign | null | undefined): string | null {
+  if (value === "superscript") return "super";
+  if (value === "subscript") return "sub";
+  if (value === "baseline") return "baseline";
+  return null;
+}
+
+function schemaVerticalAlign(cssValue: string): VerticalAlign | null | undefined {
+  if (cssValue === "super") return "superscript";
+  if (cssValue === "sub") return "subscript";
+  if (cssValue === "baseline") return "baseline";
+  return undefined;
 }
 
 function wrapDom(tag: "strong" | "em" | "u" | "s", child: HTMLElement): HTMLElement {

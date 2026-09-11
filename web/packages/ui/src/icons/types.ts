@@ -60,6 +60,8 @@ export type IconName =
   | "shape"
   | "settings"
   | "strikethrough"
+  | "subscript"
+  | "superscript"
   | "table"
   | "todo"
   | "text-extract"

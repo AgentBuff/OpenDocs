@@ -141,6 +141,8 @@ export const builtinIcons: Record<IconName, IconRenderer> = {
   shape: (props) => svg({ ...props, children: <><rect x="2.5" y="3" width="11" height="10" rx="1" /><circle cx="5.3" cy="6" r="1" /><path d="m3 11 3.1-3 2.2 2 1.6-1.5 3.3 2.5" /></> }),
   settings: (props) => svg({ ...props, children: <><circle cx="8" cy="8" r="2.2" /><path d="m8 2.5.7 1.4 1.5.5 1.4-.6 1.1 1.1-.6 1.4.5 1.5 1.4.7v1.6l-1.4.7-.5 1.5.6 1.4-1.1 1.1-1.4-.6-1.5.5-.7 1.4H6.4l-.7-1.4-1.5-.5-1.4.6-1.1-1.1.6-1.4-.5-1.5-1.4-.7V8.4l1.4-.7.5-1.5-.6-1.4 1.1-1.1 1.4.6 1.5-.5.7-1.4H8Z" /></> }),
   strikethrough: (props) => svg({ ...props, children: <><path d="M3 8h10M5 5.5c.6-2.6 5.4-2.7 6.2-.2M11 10.5c-.6 2.6-5.4 2.7-6.2.2" /></> }),
+  superscript: (props) => svg({ ...props, children: <><path d="M2.6 8.6 6.9 13.4M6.9 8.6 2.6 13.4" /><path d="M9.7 5.7c0-1.3 1-2.2 2.3-2.2 1.3 0 2.3.9 2.3 2.1 0 2.6-4.6 3.1-4.6 5.4h4.7" /></> }),
+  subscript: (props) => svg({ ...props, children: <><path d="M2.6 2.6 6.9 7.4M6.9 2.6 2.6 7.4" /><path d="M9.7 9.3c0-1.3 1-2.2 2.3-2.2 1.3 0 2.3.9 2.3 2.1 0 2.6-4.6 3.1-4.6 5.4h4.7" /></> }),
   table: (props) => svg({ ...props, children: <><rect x="2.5" y="3" width="11" height="10" rx="1" /><path d="M2.5 6.5h11M2.5 9.5h11M6.2 3v10M9.8 3v10" /></> }),
   "table-borders": (props) => svg({ ...props, children: <><rect x="2.5" y="2.5" width="11" height="11" rx=".75" /><path d="M2.5 6.2h11M2.5 9.8h11M6.2 2.5v11M9.8 2.5v11" /><path d="M2.5 2.5h11v11h-11z" strokeWidth="2" /></> }),
   todo: (props) => svg({ ...props, children: <><rect x="2.5" y="2.5" width="11" height="11" rx="1.25" /><path d="m5 8 2 2 4-4" /></> }),

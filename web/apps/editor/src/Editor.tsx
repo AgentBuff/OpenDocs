@@ -217,6 +217,7 @@ export function Editor({ id, title, onBack }: Props) {
     onItalic: () => session.toggleMark("italic"),
     onUnderline: () => session.toggleMark("underline"),
     onStrike: () => session.toggleMark("strikethrough"),
+    onVerticalAlign: (value) => session.toggleVerticalAlign(value),
     onFormatPainter: () => {
       if (formatPainterRef.current) {
         session.setInlineAttrs(formatPainterRef.current);
@@ -237,6 +238,7 @@ export function Editor({ id, title, onBack }: Props) {
       fontSize: null,
       color: null,
       highlight: null,
+      verticalAlign: null,
     }),
     onFontSizeAdjust: (delta) => session.adjustFontSize(delta),
     onKind: applyKind,

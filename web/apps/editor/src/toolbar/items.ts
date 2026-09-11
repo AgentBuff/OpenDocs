@@ -49,6 +49,8 @@ export const blockToolbarSections: ToolbarSection[] = [
       { id: "italic", group: "text", kind: "toggle", action: "italic", label: "斜体", icon: "italic" },
       { id: "underline", group: "text", kind: "toggle", action: "underline", label: "下划线", icon: "underline" },
       { id: "strike", group: "text", kind: "toggle", action: "strike", label: "删除线", icon: "strikethrough" },
+      { id: "superscript", group: "text", kind: "toggle", action: "superscript", label: "上标", icon: "superscript" },
+      { id: "subscript", group: "text", kind: "toggle", action: "subscript", label: "下标", icon: "subscript" },
     ],
   },
   {
