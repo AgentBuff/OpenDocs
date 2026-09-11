@@ -14,6 +14,7 @@ import { createGutterActions } from "./behaviors/gutterActions.js";
 import { useBlockContextMenu } from "./behaviors/useBlockContextMenu.js";
 import type { TableSelection } from "./table/model.js";
 import { readDomTextSelection } from "../interaction/domSelection.js";
+import { replaceChildrenPreservingSelection } from "../utils/blockSelection.js";
 import {
   contentClassName,
   contentPlaceholder,
@@ -78,7 +79,9 @@ function BlockNodeImpl({
     // without changing text. Comparing runs lets us preserve the former and
     // visibly apply the latter even while the editor remains focused.
     if (richTextEquals(richTextFromHtml(element), block.content)) return;
-    element.replaceChildren(richTextToDom(block.content));
+    // Rebuilding wipes the text nodes, which also wipes the range the toolbar
+    // command was aimed at. Re-apply it so a second command still has a target.
+    replaceChildrenPreservingSelection(element, () => element.replaceChildren(richTextToDom(block.content)));
   }, [block?.content, block?.data.type]);
 
   const contentBehavior = useMemo(

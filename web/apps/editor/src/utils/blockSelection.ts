@@ -77,6 +77,57 @@ export function readBlockTextSelection(page: HTMLElement | null = document.query
   return ranges;
 }
 
+export interface DomTextRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * Capture the native selection as offsets relative to one editable root.
+ *
+ * Renderers rebuild their subtree from the model in a passive effect, which
+ * replaces every text node. Without capturing first, a semantic format command
+ * (bold, colour, highlight…) would silently drop the selection, so the next
+ * command in the same gesture becomes a no-op.
+ */
+export function captureDomTextRange(root: HTMLElement): DomTextRange | null {
+  const selection = typeof window === "undefined" ? null : window.getSelection();
+  if (!selection || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!containsBoundary(root, range.startContainer) || !containsBoundary(root, range.endContainer)) return null;
+  const start = scalarOffsetWithin(root, range.startContainer, range.startOffset);
+  const end = scalarOffsetWithin(root, range.endContainer, range.endOffset);
+  return end >= start ? { start, end } : null;
+}
+
+/** Re-apply a previously captured range after the root's text nodes were rebuilt. */
+export function restoreDomTextRange(root: HTMLElement, captured: DomTextRange | null): void {
+  if (!captured) return;
+  const selection = typeof window === "undefined" ? null : window.getSelection();
+  if (!selection) return;
+  const start = scalarBoundaryAtOffset(root, captured.start);
+  const end = scalarBoundaryAtOffset(root, captured.end);
+  if (!start || !end) return;
+  const range = document.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/**
+ * Rebuild an editable root while keeping the caret/selection the user had.
+ *
+ * Office editors keep the range selected after a toolbar command so the next
+ * command in the same gesture still has a target.
+ */
+export function replaceChildrenPreservingSelection<T>(root: HTMLElement, build: () => T): T {
+  const captured = captureDomTextRange(root);
+  const result = build();
+  restoreDomTextRange(root, captured);
+  return result;
+}
+
 /** Restore a previously captured multi-block range after React refreshes the DOM. */
 export function restoreBlockTextSelection(ranges: readonly BlockTextSelection[], page: HTMLElement | null = document.querySelector<HTMLElement>(".block-editor__page")): void {
   if (!page || ranges.length === 0) return;

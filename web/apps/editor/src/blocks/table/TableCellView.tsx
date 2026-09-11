@@ -4,6 +4,7 @@ import type { RichText, TableCellStyle } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { richTextFromHtml, richTextToDom } from "../richText.js";
+import { replaceChildrenPreservingSelection } from "../../utils/blockSelection.js";
 
 export interface TableCellViewProps {
   blockId: string;
@@ -53,7 +54,7 @@ export function TableCellView({
   useEffect(() => {
     const element = ref.current;
     if (!element || document.activeElement === element) return;
-    element.replaceChildren(richTextToDom(content));
+    replaceChildrenPreservingSelection(element, () => element.replaceChildren(richTextToDom(content)));
   }, [content]);
   const borderStyle = (edge: "top" | "right" | "bottom" | "left"): string | undefined => {
     const border = style?.borders?.[edge];
