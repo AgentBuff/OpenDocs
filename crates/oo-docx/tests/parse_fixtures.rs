@@ -78,13 +78,14 @@ fn image_docx_fixture() -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-fn import_reports_unmapped_header_and_note_parts() {
+fn import_reports_unmapped_note_parts() {
     let document = br#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>body</w:t></w:r></w:p></w:body></w:document>"#;
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in [
         ("word/document.xml", document.as_slice()),
-        ("word/header1.xml", b"<w:hdr/>".as_slice()),
+        // header2 属于多节文档，导入端只认 header1。
+        ("word/header2.xml", b"<w:hdr/>".as_slice()),
         ("word/footnotes.xml", b"<w:footnotes/>".as_slice()),
         ("word/endnotes.xml", b"<w:endnotes/>".as_slice()),
     ] {
@@ -102,6 +103,90 @@ fn import_reports_unmapped_header_and_note_parts() {
         .map(|loss| loss.capability)
         .collect::<Vec<_>>();
     assert_eq!(capabilities, ["headerFooter", "footnotes", "endnotes"]);
+}
+
+#[test]
+fn header_and_footer_survive_a_docx_round_trip() {
+    // 页眉页脚是用户能在编辑器里设置的内容，导出后必须真的出现在文件里，
+    // 再导入回来也要能读回同一段文字和页码字段。
+    let mut original = parse("sample.docx");
+    let start_block_id = original.root.first().cloned().unwrap();
+    original.page_semantics.sections = vec![oo_schema::DocumentSection {
+        id: "section-roundtrip".into(),
+        start_block_id,
+        page_setup: original.page_setup.clone(),
+        header: Some(oo_schema::DocumentHeaderFooter {
+            default: oo_schema::HeaderFooterContent {
+                segments: vec![oo_schema::HeaderFooterSegment::Text {
+                    content: oo_schema::RichText {
+                        text: "审计文档页眉".into(),
+                        runs: vec![],
+                    },
+                }],
+            },
+            first_page: None,
+            even_pages: None,
+        }),
+        footer: Some(oo_schema::DocumentHeaderFooter {
+            default: oo_schema::HeaderFooterContent {
+                segments: vec![oo_schema::HeaderFooterSegment::PageNumber],
+            },
+            first_page: None,
+            even_pages: None,
+        }),
+        page_numbering: Some(oo_schema::DocumentPageNumbering {
+            start_at: 1,
+            format: oo_schema::PageNumberFormat::Decimal,
+        }),
+    }];
+
+    let bytes = oo_docx::write_docx(&original).unwrap();
+    let xml = document_xml(&bytes);
+    assert!(
+        xml.contains("<w:headerReference"),
+        "sectPr 必须引用页眉部件：{xml}"
+    );
+    assert!(
+        xml.contains("<w:footerReference"),
+        "sectPr 必须引用页脚部件：{xml}"
+    );
+
+    let imported = oo_docx::parse_docx(&bytes, "header-roundtrip").unwrap();
+    let section = imported
+        .page_semantics
+        .sections
+        .last()
+        .expect("导入后应当保留一节");
+    let header_text = section
+        .header
+        .as_ref()
+        .map(|header| {
+            header
+                .default
+                .segments
+                .iter()
+                .map(|segment| match segment {
+                    oo_schema::HeaderFooterSegment::Text { content } => content.text.clone(),
+                    oo_schema::HeaderFooterSegment::PageNumber => "PAGE".into(),
+                    oo_schema::HeaderFooterSegment::PageCount => "NUMPAGES".into(),
+                })
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    assert_eq!(header_text, "审计文档页眉");
+    let footer_kinds: Vec<_> = section
+        .footer
+        .as_ref()
+        .map(|footer| {
+            footer
+                .default
+                .segments
+                .iter()
+                .map(|segment| matches!(segment, oo_schema::HeaderFooterSegment::PageNumber))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(footer_kinds, vec![true], "页脚的页码字段应当读回");
 }
 
 #[test]

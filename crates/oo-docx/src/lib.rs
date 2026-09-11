@@ -22,16 +22,21 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Read};
 
 use oo_schema::{
-    BlockData, DocumentBlock, DocumentBlockKind, DocumentModel, InlineStyle, RichText,
+    BlockData, DocumentBlock, DocumentBlockKind, DocumentHeaderFooter, DocumentModel,
+    DocumentSection, HeaderFooterContent, HeaderFooterSegment, InlineStyle, RichText,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
+
+use crate::xml::{attr, end_local_name, local_name};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
 const DOCUMENT_PART: &str = "word/document.xml";
 const STYLES_PART: &str = "word/styles.xml";
+const HEADER_PART: &str = "word/header1.xml";
+const FOOTER_PART: &str = "word/footer1.xml";
 const DOCUMENT_RELATIONSHIPS_PART: &str = "word/_rels/document.xml.rels";
 
 #[derive(Debug, thiserror::Error)]
@@ -144,8 +149,9 @@ pub fn parse_docx_with_assets(
             });
         }
     }
-    let (model, losses) =
+    let (mut model, losses) =
         document::parse_document(&document_xml, &sheet, doc_id, &media_relations)?;
+    attach_header_footer_parts(&mut archive, &mut model)?;
     model.validate()?;
     let loss_report = collect_docx_import_losses(&part_names, &losses);
     Ok(DocxImport {
@@ -185,15 +191,20 @@ fn collect_docx_import_losses(
             detail: "DOCX 超链接文字已导入，链接目标（外部关系或书签锚点）未捕获".into(),
         });
     }
+    // header1/footer1 已经读回最终节；其余编号的部件（多节、首页、偶数页）仍会丢。
     let header_footer_count = part_names
         .iter()
-        .filter(|name| name.starts_with("word/header") || name.starts_with("word/footer"))
+        .filter(|name| {
+            (name.starts_with("word/header") || name.starts_with("word/footer"))
+                && name.as_str() != HEADER_PART
+                && name.as_str() != FOOTER_PART
+        })
         .count();
     if header_footer_count > 0 {
         unsupported.push(DocxLoss {
             capability: "headerFooter",
             count: header_footer_count,
-            detail: "DOCX 页眉/页脚部件尚未导入，正文与节页面设置已保留".into(),
+            detail: "只有 header1/footer1 会导入为最终节的页眉/页脚，其余部件丢失".into(),
         });
     }
     if part_names.contains("word/footnotes.xml") {
@@ -211,6 +222,121 @@ fn collect_docx_import_losses(
         });
     }
     DocxLossReport { unsupported }
+}
+
+/// 把 `word/header1.xml` / `word/footer1.xml` 读回最终节的页面语义。
+///
+/// 只认这一对部件：导出端也只写这一对，多节的页眉页脚仍然在 loss report 里上报。
+fn attach_header_footer_parts<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    model: &mut DocumentModel,
+) -> Result<(), DocxError> {
+    let header = read_part(archive, HEADER_PART)?
+        .map(|xml| parse_header_footer_content(&xml))
+        .transpose()?
+        .filter(|content| !content.segments.is_empty());
+    let footer = read_part(archive, FOOTER_PART)?
+        .map(|xml| parse_header_footer_content(&xml))
+        .transpose()?
+        .filter(|content| !content.segments.is_empty());
+    if header.is_none() && footer.is_none() {
+        return Ok(());
+    }
+    if model.page_semantics.sections.is_empty() {
+        let start_block_id = model.root.first().cloned().unwrap_or_default();
+        model.page_semantics.sections.push(DocumentSection {
+            id: format!("section-{}", start_block_id),
+            start_block_id,
+            page_setup: model.page_setup.clone(),
+            header: None,
+            footer: None,
+            page_numbering: None,
+        });
+    }
+    let section = model
+        .page_semantics
+        .sections
+        .last_mut()
+        .expect("刚保证至少有一节");
+    if let Some(content) = header {
+        section.header = Some(DocumentHeaderFooter {
+            default: content,
+            first_page: None,
+            even_pages: None,
+        });
+    }
+    if let Some(content) = footer {
+        section.footer = Some(DocumentHeaderFooter {
+            default: content,
+            first_page: None,
+            even_pages: None,
+        });
+    }
+    Ok(())
+}
+
+/// 解析页眉/页脚部件：`<w:t>` 收成文本片段，`PAGE`/`NUMPAGES` 字段收成页码片段。
+fn parse_header_footer_content(xml: &str) -> Result<HeaderFooterContent, DocxError> {
+    let mut reader = Reader::from_reader(xml.as_bytes());
+    reader.config_mut().trim_text(true);
+    let mut segments: Vec<HeaderFooterSegment> = Vec::new();
+    let mut buffer = Vec::new();
+    // fldSimple 里的 <w:t> 只是字段的缓存结果，不能当成正文文本读进来。
+    let mut field_depth = 0usize;
+    loop {
+        match reader.read_event_into(&mut buffer) {
+            Ok(Event::Empty(e)) => match local_name(&e).as_slice() {
+                b"fldSimple" => push_header_field(&mut segments, attr(&e, "instr").as_deref()),
+                b"tab" | b"br" => push_header_text(&mut segments, " "),
+                _ => {}
+            },
+            Ok(Event::Start(e)) => match local_name(&e).as_slice() {
+                b"fldSimple" => {
+                    push_header_field(&mut segments, attr(&e, "instr").as_deref());
+                    field_depth += 1;
+                }
+                b"t" if field_depth == 0 => {
+                    let text = reader.read_text(e.name())?.into_owned();
+                    push_header_text(&mut segments, &text);
+                }
+                _ => {}
+            },
+            Ok(Event::End(e)) => {
+                if end_local_name(&e).as_slice() == b"fldSimple" && field_depth > 0 {
+                    field_depth -= 1;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(error) => return Err(DocxError::Xml(error)),
+            _ => {}
+        }
+        buffer.clear();
+    }
+    Ok(HeaderFooterContent { segments })
+}
+
+fn push_header_field(segments: &mut Vec<HeaderFooterSegment>, instr: Option<&str>) {
+    match instr.map(str::trim) {
+        Some("PAGE") => segments.push(HeaderFooterSegment::PageNumber),
+        Some("NUMPAGES") => segments.push(HeaderFooterSegment::PageCount),
+        _ => {}
+    }
+}
+
+fn push_header_text(segments: &mut Vec<HeaderFooterSegment>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(HeaderFooterSegment::Text { content }) = segments.last_mut() {
+        content.text.push_str(text);
+        return;
+    }
+    segments.push(HeaderFooterSegment::Text {
+        content: RichText {
+            text: text.to_string(),
+            runs: Vec::new(),
+        },
+    });
 }
 
 fn parse_media_relationships(xml: &[u8]) -> Result<Vec<(String, String)>, DocxError> {
@@ -384,13 +510,22 @@ fn collect_docx_losses(document: &DocumentModel) -> DocxLossReport {
             detail: "当前 DOCX writer 只写出最终节属性，其余节边界会被展平".into(),
         });
     }
-    for section in &document.page_semantics.sections {
-        if section.header.is_some() || section.footer.is_some() {
-            push(
-                &mut unsupported,
-                "headerFooter",
-                "页眉/页脚已保留在 Artifact，但当前 DOCX writer 尚不写出关联部件",
-            );
+    // 只有 final 节的 default 变体会写进 DOCX 部件；其余变体与节边界仍会丢失。
+    if let Some(section) = document.page_semantics.sections.last() {
+        let variants = [
+            ("首页页眉", section.header.as_ref().and_then(|item| item.first_page.as_ref())),
+            ("偶数页页眉", section.header.as_ref().and_then(|item| item.even_pages.as_ref())),
+            ("首页页脚", section.footer.as_ref().and_then(|item| item.first_page.as_ref())),
+            ("偶数页页脚", section.footer.as_ref().and_then(|item| item.even_pages.as_ref())),
+        ];
+        for (label, content) in variants {
+            if content.is_some() {
+                push(
+                    &mut unsupported,
+                    "headerFooterVariants",
+                    &format!("{label}不写出，仅保留 default 变体"),
+                );
+            }
         }
     }
     if !document.page_semantics.footnotes.is_empty() {
@@ -491,21 +626,30 @@ fn write_docx_internal(
     {
         return Err(DocxError::UnsupportedBlock("extension"));
     }
-    let content_types = build_content_types_xml(media.iter().map(MediaExport::extension));
-    let document_xml = build_document_xml(document, media);
-    let relationships =
-        build_document_relationships_xml(media.iter().map(MediaExport::relationship));
-    let parts = [
-        ("[Content_Types].xml", content_types),
-        ("_rels/.rels", build_root_relationships_xml()),
-        ("word/document.xml", document_xml),
-        ("word/styles.xml", build_styles_xml()),
-        ("word/numbering.xml", build_numbering_xml()),
-        ("word/_rels/document.xml.rels", relationships),
+    // 只有最终节会落到 DOCX 的 sectPr 上，页眉/页脚也随之只取最终节。
+    let header_footer = build_header_footer_parts(document, media.len());
+    let content_types =
+        build_content_types_xml(media.iter().map(MediaExport::extension), header_footer.as_ref());
+    let document_xml = build_document_xml(document, media, header_footer.as_ref());
+    let relationships = build_document_relationships_xml(
+        media.iter().map(MediaExport::relationship),
+        header_footer.as_ref(),
+    );
+    let mut parts: Vec<(String, String)> = vec![
+        ("[Content_Types].xml".into(), content_types),
+        ("_rels/.rels".into(), build_root_relationships_xml()),
+        ("word/document.xml".into(), document_xml),
+        ("word/styles.xml".into(), build_styles_xml()),
+        ("word/numbering.xml".into(), build_numbering_xml()),
+        ("word/_rels/document.xml.rels".into(), relationships),
     ];
+    if let Some(parts_refs) = &header_footer {
+        parts.push(("word/header1.xml".into(), parts_refs.header_xml.clone()));
+        parts.push(("word/footer1.xml".into(), parts_refs.footer_xml.clone()));
+    }
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, content) in parts {
-        archive.start_file(name, SimpleFileOptions::default())?;
+    for (name, content) in &parts {
+        archive.start_file(name.as_str(), SimpleFileOptions::default())?;
         std::io::Write::write_all(&mut archive, content.as_bytes())?;
     }
     for item in media {
@@ -548,7 +692,72 @@ impl<'a> MediaExport for ExportMedia<'a> {
     }
 }
 
-fn build_document_xml<T: MediaExport>(document: &DocumentModel, media: &[T]) -> String {
+/// 最终节的页眉/页脚部件。rId 从图片之后开始分配，避免与媒体关系撞号。
+struct HeaderFooterParts {
+    header_xml: String,
+    footer_xml: String,
+    header_rid: String,
+    footer_rid: String,
+}
+
+impl HeaderFooterParts {
+    fn header_reference(&self) -> String {
+        format!("<w:headerReference w:type=\"default\" r:id=\"{}\"/>", xml_escape(&self.header_rid))
+    }
+
+    fn footer_reference(&self) -> String {
+        format!("<w:footerReference w:type=\"default\" r:id=\"{}\"/>", xml_escape(&self.footer_rid))
+    }
+}
+
+fn build_header_footer_parts(document: &DocumentModel, media_len: usize) -> Option<HeaderFooterParts> {
+    let section = document.page_semantics.sections.last()?;
+    let header = section.header.as_ref()?;
+    let footer = section.footer.as_ref()?;
+    if header.default.segments.is_empty() && footer.default.segments.is_empty() {
+        return None;
+    }
+    let header_rid = format!("rId{}", media_len + 3);
+    let footer_rid = format!("rId{}", media_len + 4);
+    Some(HeaderFooterParts {
+        header_xml: build_header_footer_xml("hdr", &header.default),
+        footer_xml: build_header_footer_xml("ftr", &footer.default),
+        header_rid,
+        footer_rid,
+    })
+}
+
+fn build_header_footer_xml(root: &str, content: &oo_schema::HeaderFooterContent) -> String {
+    let mut body = String::new();
+    append_header_footer_segments(&mut body, content);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:{root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>{body}</w:p></w:{root}>"#
+    )
+}
+
+fn append_header_footer_segments(xml: &mut String, content: &oo_schema::HeaderFooterContent) {
+    for segment in &content.segments {
+        match segment {
+            oo_schema::HeaderFooterSegment::Text { content } => {
+                append_rich_text(xml, content);
+            }
+            // 页码是字段而不是静态文本，Word 靠 fldSimple 在打开时刷新。
+            oo_schema::HeaderFooterSegment::PageNumber => xml.push_str(
+                r#"<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:noProof/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>"#,
+            ),
+            oo_schema::HeaderFooterSegment::PageCount => xml.push_str(
+                r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:rPr><w:noProof/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>"#,
+            ),
+        }
+    }
+}
+
+fn build_document_xml<T: MediaExport>(
+    document: &DocumentModel,
+    media: &[T],
+    header_footer: Option<&HeaderFooterParts>,
+) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>"#,
@@ -568,6 +777,7 @@ fn build_document_xml<T: MediaExport>(document: &DocumentModel, media: &[T]) -> 
             .and_then(|section| section.page_setup.as_ref())
             .or(document.page_setup.as_ref()),
         final_section.and_then(|section| section.page_numbering.as_ref()),
+        header_footer,
     );
     xml.push_str("</w:body></w:document>");
     xml
@@ -847,6 +1057,7 @@ fn append_section_properties(
     xml: &mut String,
     page_setup: Option<&oo_schema::PageSetup>,
     page_numbering: Option<&oo_schema::DocumentPageNumbering>,
+    header_footer: Option<&HeaderFooterParts>,
 ) {
     let page = page_setup.cloned().unwrap_or(oo_schema::PageSetup {
         width: 612.0,
@@ -879,6 +1090,10 @@ fn append_section_properties(
             "<w:pgNumType w:start=\"{}\" w:fmt=\"{}\"/>",
             numbering.start_at, format
         );
+    }
+    if let Some(parts) = header_footer {
+        xml.push_str(&parts.header_reference());
+        xml.push_str(&parts.footer_reference());
     }
     xml.push_str("</w:sectPr>");
 }
@@ -953,7 +1168,10 @@ fn build_numbering_xml() -> String {
     xml
 }
 
-fn build_content_types_xml<'a>(extensions: impl Iterator<Item = &'a str>) -> String {
+fn build_content_types_xml<'a>(
+    extensions: impl Iterator<Item = &'a str>,
+    header_footer: Option<&HeaderFooterParts>,
+) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#,
@@ -975,6 +1193,11 @@ fn build_content_types_xml<'a>(extensions: impl Iterator<Item = &'a str>) -> Str
             "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
         );
     }
+    if header_footer.is_some() {
+        xml.push_str(
+            r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#,
+        );
+    }
     xml.push_str("</Types>");
     xml
 }
@@ -988,6 +1211,7 @@ fn build_root_relationships_xml() -> String {
 
 fn build_document_relationships_xml<'a>(
     relationships: impl Iterator<Item = (&'a str, &'a str)>,
+    header_footer: Option<&HeaderFooterParts>,
 ) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -995,6 +1219,18 @@ fn build_document_relationships_xml<'a>(
     );
     for (id, target) in relationships {
         let _ = write!(xml, "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{}\"/>", xml_escape(id), xml_escape(target));
+    }
+    if let Some(parts) = header_footer {
+        let _ = write!(
+            xml,
+            "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>",
+            xml_escape(&parts.header_rid)
+        );
+        let _ = write!(
+            xml,
+            "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>",
+            xml_escape(&parts.footer_rid)
+        );
     }
     xml.push_str("</Relationships>");
     xml
