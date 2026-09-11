@@ -110,6 +110,8 @@
   --oo-color-warning: #d99000;
   --oo-color-danger: #c94b45;
   --oo-color-danger-soft: #fff0ef;
+  --oo-color-search-highlight: #ffe58f;
+  --oo-color-search-highlight-current: #ff9a2e;
   --oo-shadow-popover: var(--oo-shadow-3);
   color: var(--oo-color-text);
   background: var(--oo-color-canvas);
@@ -176,6 +178,8 @@
   --oo-color-warning: #e5ac3d;
   --oo-color-danger: #f2756d;
   --oo-color-danger-soft: #4a2526;
+  --oo-color-search-highlight: #6b5a1f;
+  --oo-color-search-highlight-current: #e08b21;
   --oo-shadow-popover: 0 16px 38px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.24);
   color-scheme: dark;
 }

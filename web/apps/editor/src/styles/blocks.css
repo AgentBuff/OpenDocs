@@ -69,6 +69,21 @@
 .document-find > label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .document-find__notice { min-width: 6em; color: var(--oo-color-accent); }
 
+/*
+ * Find-bar match painting. `::highlight()` deliberately lives outside the
+ * editable DOM so search state never round-trips into the document model.
+ * Only a small set of properties is legal here — colour and decoration.
+ */
+::highlight(oo-search-hit) {
+  background-color: var(--oo-color-search-highlight, #ffe58f);
+  color: var(--oo-color-text, inherit);
+}
+
+::highlight(oo-search-hit-current) {
+  background-color: var(--oo-color-search-highlight-current, #ff9a2e);
+  color: #1d2129;
+}
+
 .document-toc {
   flex: 0 0 236px;
   min-width: 0;

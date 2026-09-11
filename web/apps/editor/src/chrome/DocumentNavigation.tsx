@@ -4,6 +4,7 @@ import type { DocumentSearchMatch, DocumentSearchOptions } from "@open-office/do
 
 import type { BlockSessionApi } from "../hooks/useBlockSession.js";
 import { applyDomTextSelection } from "../interaction/domSelection.js";
+import { clearSearchHighlights, paintSearchHighlights, resolveMatchElement } from "./documentSearchHighlight.js";
 
 interface FindProps {
   session: BlockSessionApi;
@@ -29,13 +30,31 @@ export function DocumentFindBar({ session, revision, onClose }: FindProps) {
   );
 
   useEffect(() => { inputRef.current?.focus(); }, []);
+  // A new search invalidates any previous "已替换 N 处" notice. Splitting this from
+  // the cursor reset below keeps the notice alive when a replacement shrinks the
+  // match list, which would otherwise clear the status the user just triggered.
   useEffect(() => {
-    setCursor(matches.length ? 0 : -1);
     setNotice("");
-  }, [matches.length, query, caseSensitive, wholeWord]);
+    setCursor(0);
+  }, [query, caseSensitive, wholeWord]);
+  // Clamped rather than reset: replacing the active match shrinks the list by
+  // one, and Tencent Docs keeps you parked on the following match instead of
+  // throwing you back to the top of the document.
+  useEffect(() => {
+    setCursor((current) => (matches.length === 0
+      ? -1
+      : Math.min(Math.max(current, 0), matches.length - 1)));
+  }, [matches.length]);
   useEffect(() => {
     if (cursor >= 0 && matches[cursor]) revealDocumentMatch(matches[cursor], session.setActiveBlock);
   }, [cursor, matches, session.setActiveBlock]);
+  // Painted on the next frame so block rows have already been rebuilt from the
+  // committed model; highlights created against detached nodes would be dropped.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => paintSearchHighlights(matches, cursor));
+    return () => cancelAnimationFrame(frame);
+  }, [cursor, matches]);
+  useEffect(() => () => clearSearchHighlights(), []);
 
   const move = (delta: -1 | 1) => {
     if (!matches.length) return;
@@ -73,7 +92,7 @@ export function DocumentFindBar({ session, revision, onClose }: FindProps) {
           if (event.key === "Escape") { event.preventDefault(); onClose(); }
         }}
       />
-      <output aria-live="polite">{query ? `${cursor < 0 ? 0 : cursor + 1}/${matches.length}` : "0/0"}</output>
+      <output aria-live="polite">{!query ? "0/0" : matches.length ? `${cursor + 1}/${matches.length}` : "无匹配"}</output>
       <button type="button" disabled={!matches.length} onClick={() => move(-1)} aria-label="上一个匹配">↑</button>
       <button type="button" disabled={!matches.length} onClick={() => move(1)} aria-label="下一个匹配">↓</button>
       <input
@@ -131,13 +150,7 @@ export function revealDocumentMatch(
   matched: DocumentSearchMatch,
   setActiveBlock: (id: string) => void,
 ): boolean {
-  const target = matched.target.type === "tableCell"
-    ? document.querySelector<HTMLElement>(
-        `[data-block-id="${CSS.escape(matched.target.blockId)}"] [data-table-row-id="${CSS.escape(matched.target.rowId)}"][data-table-cell-id="${CSS.escape(matched.target.cellId)}"]`,
-      )
-    : document.querySelector<HTMLElement>(
-        `[data-block-id="${CSS.escape(matched.target.blockId)}"] .block-row__content[contenteditable='true']`,
-      );
+  const target = resolveMatchElement(matched);
   if (!target) return false;
   target.scrollIntoView({ block: "center", behavior: "smooth" });
   target.focus();
