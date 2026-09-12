@@ -351,13 +351,17 @@ describe("editor UI contracts", () => {
     expect(blocksCss).toContain(".block-row__context-menu");
   });
 
-  it("continues list semantics when creating the next block with Enter", () => {
+  it("treats quote, callout, todo and lists as Enter containers like Tencent Docs", () => {
     const contentBehavior = readSource("../src/blocks/behaviors/contentBehavior.ts");
     expect(contentRenderer).toContain("onKeyDown={onKeyDown}");
-    expect(contentBehavior).toContain('const nextAttrs = listKind && block.content?.text.trim()');
-    expect(contentBehavior).toContain('session.insertAfter(blockId, { type: "paragraph" }, nextAttrs)');
+    // List continues with another list item on Enter.
+    expect(contentBehavior).toContain("nextAttrs = { list: { kind: listKind, level: list?.level ?? 0 } }");
     expect(contentBehavior).toContain('session.setBlockPresentation(blockId, { listType: null, listLevel: null, indentLevel: null })');
-    expect(blockNode).toContain('listOrdinalFor(block.children, childIndex, store)');
+    // Quote / callout / todo continue with another block of the same kind;
+    // empty blocks step back out to a paragraph.
+    expect(contentBehavior).toContain('block.kind.type === "quote" || block.kind.type === "callout" || block.kind.type === "todo"');
+    expect(contentBehavior).toContain("nextKind = { type: containerKind }");
+    expect(contentBehavior).toContain("session.convertBlock(blockId, { type: \"paragraph\" })");
     expect(blockSession).toContain('type: "setBlockPresentation"');
   });
 
