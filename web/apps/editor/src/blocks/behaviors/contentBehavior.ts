@@ -1,10 +1,28 @@
 import type { KeyboardEvent } from "react";
 
-import type { DocumentBlock, DocumentBlockKind, DocumentCommand } from "@open-office/schema/artifact";
+import type { DocumentBlock } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { focusBlock } from "../focus.js";
-import { richTextFromHtml } from "../richText.js";
+import { isBlockLevelElement, richTextFromHtml, sliceRichText } from "../richText.js";
+
+/**
+ * True when the line the caret sits on has no text — not when the whole block
+ * is empty. A quote that grew to `ab` + a blank line must still exit on a
+ * second Enter, while `textContent` of that block is still `"ab"`.
+ */
+function isCurrentLineEmpty(element: HTMLElement): boolean {
+  const selection = typeof window === "undefined" ? null : window.getSelection();
+  const anchor = selection?.anchorNode ?? null;
+  let line: HTMLElement = element;
+  for (let node: Node | null = anchor; node && node !== element; node = node.parentNode) {
+    if (node instanceof HTMLElement && isBlockLevelElement(node)) {
+      line = node;
+      break;
+    }
+  }
+  return (line.textContent ?? "").trim().length === 0;
+}
 
 interface ContentBehaviorOptions {
   block: DocumentBlock;
@@ -41,38 +59,49 @@ export function createContentBehavior({ block, blockId, depth, session }: Conten
     onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
       if (event.defaultPrevented) return;
       if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
+        const element = event.currentTarget;
         // `block.content.text` can lag the DOM by a render — the user has
         // already typed into the contentEditable, but the engine's snapshot
         // may not have arrived yet. Read the empty signal from the live
         // contenteditable so a quick Enter keeps typing in the same style
         // instead of dropping out to a paragraph.
-        const liveText = event.currentTarget.textContent ?? "";
-        const empty = liveText.trim().length === 0;
-        if (empty) {
-          // Container + empty = drop the container styling and step out.
-          if (containerKind === "list") {
-            session.setBlockPresentation(blockId, { listType: null, listLevel: null, indentLevel: null });
-          } else if (containerKind === "quote" || containerKind === "callout" || containerKind === "todo") {
+        const empty = isCurrentLineEmpty(element);
+        // Quote / callout / todo grow as a single multi-line block the way
+        // Tencent Docs does it: the line break goes into the rich text
+        // (`\n`, painted as `<br>`) and the block visually grows. Only an
+        // empty line steps back out to a paragraph on Enter.
+        if (containerKind === "quote" || containerKind === "callout" || containerKind === "todo") {
+          if (empty) {
+            event.preventDefault();
+            // Drop the blank line the caret was sitting on so exiting does
+            // not leave a dangling break behind the text.
+            const content = richTextFromHtml(element);
+            const trimmed = content.text.replace(/\n+$/, "");
+            if (trimmed !== content.text) {
+              session.updateContent(blockId, sliceRichText(content, 0, Array.from(trimmed).length));
+            }
             session.convertBlock(blockId, { type: "paragraph" });
-          } else {
             const nextId = session.insertAfter(blockId, { type: "paragraph" });
             requestAnimationFrame(() => focusBlock(nextId ?? blockId));
-            return;
           }
-          const nextId = session.insertAfter(blockId, { type: "paragraph" });
-          requestAnimationFrame(() => focusBlock(nextId ?? blockId));
+          // Non-empty: let the contentEditable insert a soft line break.
+          // Chrome splits into <div> which richTextFromHtml reads back as
+          // "\n" and the renderer paints as <br>; do NOT preventDefault so
+          // the browser keeps the caret positioned correctly.
           return;
         }
-        // Non-empty container: keep typing in the same style.
-        let nextKind: DocumentBlockKind = { type: "paragraph" };
-        let nextAttrs: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'] | undefined = undefined;
+        event.preventDefault();
         if (containerKind === "list" && listKind) {
-          nextAttrs = { list: { kind: listKind, level: list?.level ?? 0 } };
-        } else if (containerKind === "quote" || containerKind === "callout" || containerKind === "todo") {
-          nextKind = { type: containerKind };
+          if (empty) {
+            session.setBlockPresentation(blockId, { listType: null, listLevel: null, indentLevel: null });
+          } else {
+            const nextAttrs = { list: { kind: listKind, level: list?.level ?? 0 } };
+            const nextId = session.insertAfter(blockId, { type: "paragraph" }, nextAttrs);
+            if (nextId) requestAnimationFrame(() => focusBlock(nextId));
+            return;
+          }
         }
-        const nextId = session.insertAfter(blockId, nextKind, nextAttrs);
+        const nextId = session.insertAfter(blockId, { type: "paragraph" });
         if (nextId) requestAnimationFrame(() => focusBlock(nextId));
       } else if (event.key === "Backspace" && !event.currentTarget.textContent && depth === 0) {
         event.preventDefault();

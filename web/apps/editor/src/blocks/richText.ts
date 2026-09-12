@@ -1,5 +1,22 @@
 import type { InlineStyle, RichText, VerticalAlign } from "@open-office/schema/artifact";
 
+/**
+ * Elements the browser uses to start a new line inside a contentEditable.
+ * Chrome's default paragraph separator is `div`, so pressing Enter inside a
+ * quote produces `a<div>b</div>` rather than `a<br>b`; the parser has to read
+ * those as line breaks or the break is silently lost on the way to the model.
+ */
+const BLOCK_LEVEL_TAGS = new Set([
+  "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DIV", "DL", "DT",
+  "FIGCAPTION", "FIGURE", "FOOTER", "H1", "H2", "H3", "H4", "H5", "H6",
+  "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION",
+  "TABLE", "TD", "TH", "TR", "UL",
+]);
+
+export function isBlockLevelElement(element: HTMLElement): boolean {
+  return BLOCK_LEVEL_TAGS.has(element.tagName);
+}
+
 export function richTextToDom(content: RichText | null): DocumentFragment {
   const fragment = document.createDocumentFragment();
   if (!content?.text) return fragment;
@@ -20,6 +37,11 @@ export function richTextToDom(content: RichText | null): DocumentFragment {
     if (run.style.strikethrough) wrapped = wrapDom("s", wrapped);
     fragment.append(wrapped);
   }
+  // A trailing break leaves the last visual line empty. Browsers only render
+  // that empty line — and give the caret somewhere to sit — when the break is
+  // followed by a "padding" <br>, which the parser drops again on the way
+  // back. Emitting it keeps the DOM round trip stable for text ending in "\n".
+  if (content.text.endsWith("\n")) fragment.append(document.createElement("br"));
   return fragment;
 }
 
@@ -39,6 +61,10 @@ export function richTextFromHtml(element: HTMLElement): RichText {
     }
     offset += length;
   };
+  /** Insert the single line break a block boundary stands for. */
+  const breakLine = (style: InlineStyle) => {
+    if (textParts.length > 0) append("\n", style);
+  };
   const visit = (node: Node, style: InlineStyle) => {
     if (node.nodeType === Node.TEXT_NODE) {
       append(node.textContent ?? "", style);
@@ -46,7 +72,13 @@ export function richTextFromHtml(element: HTMLElement): RichText {
     }
     if (!(node instanceof HTMLElement)) return;
     if (node.tagName === "BR") {
-      append("\n", style);
+      // Browsers append a "padding" <br> so an empty line is visible and the
+      // caret has somewhere to sit: as the very last node of the editable, or
+      // as the only child of an otherwise empty block. It is chrome, not user
+      // content — dropping just those keeps real breaks (`ab<br>` → "ab\n").
+      const parent = node.parentElement;
+      const emptyBlock = parent !== null && isBlockLevelElement(parent) && parent.childNodes.length === 1;
+      if (node !== paddingBreak && !emptyBlock) append("\n", style);
       return;
     }
     const next = { ...style };
@@ -57,10 +89,24 @@ export function richTextFromHtml(element: HTMLElement): RichText {
     if (node.tagName === "SUP") next.verticalAlign = "superscript";
     if (node.tagName === "SUB") next.verticalAlign = "subscript";
     readRunStyles(node, next);
+    if (isBlockLevelElement(node)) breakLine(next);
     node.childNodes.forEach((child) => visit(child, next));
   };
+  const paddingBreak = trailingPaddingBreak(element);
   element.childNodes.forEach((child) => visit(child, emptyInlineStyle()));
   return { text: textParts.join(""), runs };
+}
+
+/** The browser's caret placeholder: the last node of the editable, if a `<br>`. */
+function trailingPaddingBreak(element: HTMLElement): Node | null {
+  let node: Node = element;
+  while (node.lastChild) node = node.lastChild;
+  return node === element || node.nodeName !== "BR" ? null : node;
+}
+
+/** Length in Unicode scalars of the rich text `element` parses to. */
+export function richTextScalarLength(element: HTMLElement): number {
+  return Array.from(richTextFromHtml(element).text).length;
 }
 
 /**

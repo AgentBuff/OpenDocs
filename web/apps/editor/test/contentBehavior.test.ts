@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   BlockPresentation,
@@ -71,66 +71,127 @@ function makeSession(spies: Partial<Pick<BlockSessionApi, "insertAfter" | "conve
   } as unknown as BlockSessionApi;
 }
 
-function fireEnter(textContent = ""): React.KeyboardEvent<HTMLDivElement> {
-  // The handler reads `key`, `shiftKey`, `preventDefault`, and
-  // `currentTarget.textContent` (the live contenteditable) to decide
-  // whether the block is empty.
+/**
+ * Build an Enter keydown against a real contentEditable.
+ *
+ * The handler reads the live DOM — not `block.content` — so it can tell an
+ * empty block from a block whose last line is empty (`ab<div><br></div>` is
+ * what Chrome leaves behind after one Enter). `caret` places the selection
+ * where the browser would have put it.
+ */
+function fireEnter(html: string, caret?: { selector: string; offset?: number }): React.KeyboardEvent<HTMLDivElement> {
+  const element = document.createElement("div");
+  element.setAttribute("contenteditable", "true");
+  element.innerHTML = html;
+  document.body.append(element);
+  const selection = window.getSelection();
+  if (selection) {
+    const range = document.createRange();
+    if (caret) {
+      const target = element.querySelector(caret.selector);
+      if (target) range.setStart(target, caret.offset ?? 0);
+      else range.selectNodeContents(element);
+    } else {
+      range.selectNodeContents(element);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
   const preventDefault = vi.fn();
   const event = {
     key: "Enter",
     shiftKey: false,
     defaultPrevented: false,
     preventDefault,
-    currentTarget: { textContent },
+    currentTarget: element,
   };
   return event as unknown as React.KeyboardEvent<HTMLDivElement>;
 }
 
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
 /**
- * Quote / callout / todo (and lists) are containers: pressing Enter on a
- * non-empty block keeps typing in the same style; pressing it on an empty
- * block exits to a plain paragraph. Heading and paragraph stay one-shot.
+ * Quote / callout / todo grow as a single multi-line block: the line break
+ * stays inside the rich text (`\n` rendered as `<br>`), the block just
+ * becomes taller. Pressing Enter on an empty block steps back out to a
+ * paragraph. List items stay one-per-block like before.
  */
 describe("contentBehavior Enter handling", () => {
-  it("continues a non-empty quote with another quote", () => {
+  it("grows a non-empty quote with an in-place line break (no new block)", () => {
     const insertAfter = vi.fn(() => "quote-2");
-    const session = makeSession({ insertAfter });
+    const convertBlock = vi.fn();
+    const session = makeSession({ insertAfter, convertBlock });
     const behavior = createContentBehavior({
       block: makeBlock({ kind: { type: "quote" }, text: "你好" }),
       blockId: "quote-1",
       depth: 0,
       session,
     });
-    behavior.onKeyDown(fireEnter("你好"));
-    expect(insertAfter).toHaveBeenCalledWith("quote-1", { type: "quote" }, undefined);
+    const event = fireEnter("你好");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
+    expect(convertBlock).not.toHaveBeenCalled();
   });
 
   it("exits an empty quote back to a paragraph", () => {
     const convertBlock = vi.fn();
     const insertAfter = vi.fn(() => "para-1");
-    const session = makeSession({ convertBlock, insertAfter });
+    const updateContent = vi.fn();
+    const session = makeSession({ convertBlock, insertAfter, updateContent });
     const behavior = createContentBehavior({
       block: makeBlock({ kind: { type: "quote" } }),
       blockId: "quote-1",
       depth: 0,
       session,
     });
-    behavior.onKeyDown(fireEnter(""));
+    const event = fireEnter("");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(convertBlock).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
+    expect(insertAfter).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
+    expect(updateContent).not.toHaveBeenCalled();
+  });
+
+  it("exits the quote when Enter is pressed again on the blank trailing line", () => {
+    // Chrome leaves `ab<div><br></div>` after the first Enter. The block as a
+    // whole is not empty (`textContent === "ab"`), but the line the caret is
+    // on is — that is the signal to leave the quote, and the blank line is
+    // dropped so no dangling break is left behind the text.
+    const convertBlock = vi.fn();
+    const insertAfter = vi.fn(() => "para-1");
+    const updateContent = vi.fn();
+    const session = makeSession({ convertBlock, insertAfter, updateContent });
+    const behavior = createContentBehavior({
+      block: makeBlock({ kind: { type: "quote" }, text: "ab\n" }),
+      blockId: "quote-1",
+      depth: 0,
+      session,
+    });
+    const event = fireEnter("ab<div><br></div>", { selector: "div" });
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(updateContent).toHaveBeenCalledWith("quote-1", { text: "ab", runs: [{ start: 0, end: 2, style: plainInlineStyle() }] });
     expect(convertBlock).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
     expect(insertAfter).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
   });
 
-  it("continues a non-empty callout with another callout", () => {
+  it("grows a non-empty callout with an in-place line break", () => {
     const insertAfter = vi.fn(() => "callout-2");
-    const session = makeSession({ insertAfter });
+    const convertBlock = vi.fn();
+    const session = makeSession({ insertAfter, convertBlock });
     const behavior = createContentBehavior({
       block: makeBlock({ kind: { type: "callout" }, text: "提醒" }),
       blockId: "callout-1",
       depth: 0,
       session,
     });
-    behavior.onKeyDown(fireEnter("提醒"));
-    expect(insertAfter).toHaveBeenCalledWith("callout-1", { type: "callout" }, undefined);
+    const event = fireEnter("提醒");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
   });
 
   it("exits an empty todo back to a paragraph", () => {
@@ -143,8 +204,26 @@ describe("contentBehavior Enter handling", () => {
       depth: 0,
       session,
     });
-    behavior.onKeyDown(fireEnter(""));
+    const event = fireEnter("");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).toHaveBeenCalled();
     expect(convertBlock).toHaveBeenCalledWith("todo-1", { type: "paragraph" });
+    expect(insertAfter).toHaveBeenCalledWith("todo-1", { type: "paragraph" });
+  });
+
+  it("grows a non-empty todo with an in-place line break", () => {
+    const insertAfter = vi.fn(() => "todo-2");
+    const session = makeSession({ insertAfter });
+    const behavior = createContentBehavior({
+      block: makeBlock({ kind: { type: "todo" }, text: "买牛奶", data: { type: "todo", data: { checked: false } } }),
+      blockId: "todo-1",
+      depth: 0,
+      session,
+    });
+    const event = fireEnter("买牛奶");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
   });
 
   it("preserves the existing list behaviour: empty list → paragraph, non-empty list → another list item", () => {
@@ -158,7 +237,9 @@ describe("contentBehavior Enter handling", () => {
       depth: 0,
       session,
     });
-    emptyBehavior.onKeyDown(fireEnter(""));
+    const emptyEvent = fireEnter("");
+    emptyBehavior.onKeyDown(emptyEvent);
+    expect(emptyEvent.preventDefault).toHaveBeenCalled();
     expect(setBlockPresentation).toHaveBeenCalledWith("list-empty", { listType: null, listLevel: null, indentLevel: null });
     expect(insertAfter).toHaveBeenLastCalledWith("list-empty", { type: "paragraph" });
 
@@ -169,7 +250,9 @@ describe("contentBehavior Enter handling", () => {
       session,
     });
     insertAfter.mockClear();
-    filledBehavior.onKeyDown(fireEnter("第一项"));
+    const filledEvent = fireEnter("第一项");
+    filledBehavior.onKeyDown(filledEvent);
+    expect(filledEvent.preventDefault).toHaveBeenCalled();
     expect(insertAfter).toHaveBeenCalledWith(
       "list-1",
       { type: "paragraph" },
@@ -186,15 +269,18 @@ describe("contentBehavior Enter handling", () => {
       depth: 0,
       session,
     });
-    behavior.onKeyDown(fireEnter("章节"));
-    expect(insertAfter).toHaveBeenCalledWith("h-1", { type: "paragraph" }, undefined);
+    const event = fireEnter("章节");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(insertAfter).toHaveBeenCalledWith("h-1", { type: "paragraph" });
   });
 
   it("treats a quote with a stale list presentation as a quote, not a list", () => {
     // 块样式→引用块 never strips an existing list, so a quote can carry a
-    // leftover bullet / ordered list. The container resolution must look at
-    // the block kind, not at the list presentation.
-    const insertAfter = vi.fn(() => "quote-2");
+    // leftover bullet / ordered list. A non-empty such block must grow as a
+    // multi-line quote, not be treated as a list and split into a new
+    // list item.
+    const insertAfter = vi.fn(() => "next-id");
     const session = makeSession({ insertAfter });
     const behavior = createContentBehavior({
       block: makeBlock({
@@ -206,7 +292,9 @@ describe("contentBehavior Enter handling", () => {
       depth: 0,
       session,
     });
-    behavior.onKeyDown(fireEnter("你好"));
-    expect(insertAfter).toHaveBeenCalledWith("quote-1", { type: "quote" }, undefined);
+    const event = fireEnter("你好");
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
   });
 });

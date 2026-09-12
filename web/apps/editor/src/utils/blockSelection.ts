@@ -1,3 +1,5 @@
+import { richTextScalarLength } from "../blocks/richText.js";
+
 export interface BlockTextSelection {
   blockId: string;
   start: number;
@@ -160,13 +162,23 @@ function containsBoundary(root: Node, node: Node): boolean {
   return root === node || root.contains(node);
 }
 
-/** Convert a DOM boundary to the editor's Unicode scalar offset. */
+/**
+ * Convert a DOM boundary to the editor's Unicode scalar offset.
+ *
+ * `Range.toString()` concatenates text nodes only, so a `<br>` — and with it
+ * every soft line break — would be invisible here. Offsets are model offsets,
+ * where a break is one character, so the range is cloned and parsed with the
+ * exact same rules the model uses. Without that, applying a format command to
+ * a multi-line block shifts the range by one character per line break.
+ */
 export function scalarOffsetWithin(root: HTMLElement, node: Node, offset: number): number {
   try {
     const range = document.createRange();
     range.selectNodeContents(root);
     range.setEnd(node, offset);
-    return Array.from(range.toString()).length;
+    const probe = document.createElement("div");
+    probe.append(range.cloneContents());
+    return richTextScalarLength(probe);
   } catch {
     return 0;
   }
