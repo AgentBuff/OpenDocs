@@ -6,6 +6,8 @@
 //! same supported range as a valid XLSX package. Unsupported package parts are reported in the
 //! import report; unsupported model attributes fail export instead of being silently discarded.
 
+mod archive;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::{Cursor, Read, Write};
@@ -19,6 +21,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use serde_json::{Map, Number, Value};
 use zip::write::SimpleFileOptions;
+
+use archive::ImportArchive;
 
 const CONTENT_TYPES: &str = "[Content_Types].xml";
 const ROOT_RELS: &str = "_rels/.rels";
@@ -95,6 +99,8 @@ pub enum XlsxError {
     Schema(#[from] oo_schema::SchemaValidationError),
     #[error("XLSX XML 提前结束：{0}")]
     UnexpectedEof(&'static str),
+    #[error("XLSX 导入资源超限：{0}")]
+    ResourceLimit(String),
 }
 
 /// Parse an XLSX package and return its canonical sparse spreadsheet model.
@@ -111,7 +117,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<SpreadsheetModel, XlsxError> {
 
 /// Parse an XLSX package while making unsupported ZIP parts explicit to the caller.
 pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    let mut archive = ImportArchive::new(Cursor::new(bytes))?;
     let all_parts = archive
         .file_names()
         .filter(|name| !name.ends_with('/'))
@@ -737,13 +743,12 @@ fn require_part(parts: &[String], part: &'static str) -> Result<(), XlsxError> {
 }
 
 fn read_part<R: Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+    archive: &mut ImportArchive<R>,
     name: &str,
 ) -> Result<Vec<u8>, XlsxError> {
-    let mut file = archive.by_name(name)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    archive
+        .read_xml_part(name)?
+        .ok_or_else(|| XlsxError::Zip(zip::result::ZipError::FileNotFound))
 }
 
 fn normalize_target(target: &str) -> Result<String, XlsxError> {

@@ -485,20 +485,34 @@ fn export_reports_semantic_losses_instead_of_dropping_them_silently() {
         document.blocks.push(make_block(id, kind, content));
         document.root.push(id.to_string());
     }
+    document.blocks.push(oo_schema::DocumentBlock {
+        id: "file".into(),
+        kind: oo_schema::DocumentBlockKind::Attachment,
+        presentation: Default::default(),
+        content: None,
+        children: vec![],
+        data: oo_schema::BlockData::Attachment(oo_schema::AttachmentBlock {
+            asset_id: "asset-file".into(),
+            file_name: "报价单 & 说明.pdf".into(),
+            size: 30,
+        }),
+    });
+    document.root.push("file".into());
     document.validate().expect("测试模型应通过 schema 校验");
 
     let exported = oo_docx::write_docx_with_report(&document, &[]).expect("导出失败");
     assert!(!exported.loss_report.is_empty());
     assert_eq!(
         exported.loss_report.header_summary().as_deref(),
-        Some("todoState:1,linkTarget:1,calloutStyle:1,structuralContainer:2")
+        Some("todoState:1,linkTarget:1,calloutStyle:1,structuralContainer:2,attachmentBinary:1")
     );
     // Text content survives every approximation.
     let roundtrip = oo_docx::parse_docx(&exported.bytes, "loss-roundtrip").unwrap();
     assert!(roundtrip.plain_text().contains("买牛奶"));
     assert!(roundtrip.plain_text().contains("示例链接"));
+    assert!(roundtrip.plain_text().contains("报价单 & 说明.pdf"));
 
-    // Tables keep the hard-error discipline and never enter the report.
+    // Native tables now retain their grid instead of being rejected or flattened.
     let mut with_table = parse("minimal.docx");
     with_table
         .blocks
@@ -527,11 +541,9 @@ fn export_reports_semantic_losses_instead_of_dropping_them_silently() {
             merged_ranges: Vec::<TableRange>::new(),
         })
     };
-    let error = oo_docx::write_docx_with_assets(&with_table, &[]).unwrap_err();
-    assert!(matches!(
-        error,
-        oo_docx::DocxError::UnsupportedBlock("table")
-    ));
+    let exported = oo_docx::write_docx_with_assets(&with_table, &[]).unwrap();
+    let imported = oo_docx::parse_docx(&exported, "table-roundtrip").unwrap();
+    assert!(imported.blocks.iter().any(|block| matches!(&block.data, oo_schema::BlockData::Table(table) if table.rows[0].cells[0].content.text == "cell")));
 }
 
 /// 取出导出包里的 `word/document.xml`，让断言能直接落在 OOXML 上。
@@ -583,7 +595,12 @@ fn arbitrary_highlight_colours_survive_a_docx_round_trip() {
         .iter()
         .filter_map(|block| block.content.as_ref())
         .flat_map(|content| &content.runs)
-        .filter_map(|run| run.style.highlight.as_ref().map(|colour| colour.as_str().to_string()))
+        .filter_map(|run| {
+            run.style
+                .highlight
+                .as_ref()
+                .map(|colour| colour.as_str().to_string())
+        })
         .collect();
     assert_eq!(imported_colours.len(), index, "每个 run 的高亮都应当导出");
     for colour in &imported_colours {

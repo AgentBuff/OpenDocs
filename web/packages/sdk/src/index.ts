@@ -183,8 +183,8 @@ export class OpenOfficeSdk {
     return this.api.createDocumentSuggestion(artifactId, suggestion);
   }
 
-  updateDocumentReview(artifactId: string, threadId: string, state: DocumentReviewThread["state"]): Promise<void> {
-    return this.api.updateDocumentReview(artifactId, threadId, state);
+  updateDocumentReview(artifactId: string, threadId: string, state: DocumentReviewThread["state"], expectedStateVersion?: number): Promise<void> {
+    return this.api.updateDocumentReview(artifactId, threadId, state, expectedStateVersion);
   }
 
   history(artifactId: string): Promise<ArtifactTransactionHistoryState> {

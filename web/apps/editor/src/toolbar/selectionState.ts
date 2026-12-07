@@ -1,5 +1,9 @@
-import type { VerticalAlign } from "@open-office/schema/artifact";
-import { readBlockTextSelection } from "../utils/blockSelection.js";
+import { readMixedTextRange } from "../interaction/mixedDocumentSelection.js";
+import type { InlineStyle, TableBlock, VerticalAlign } from "@open-office/schema/artifact";
+import { documentSelectionRoot, readBlockTextSelection, type TableCellTextSelection } from "../utils/blockSelection.js";
+import { readTypingCaret } from "../utils/typingCaret.js";
+import { readNativeTableInlineTarget, tableInlineStyles } from "./inlineCommands.js";
+import type { TableSelection } from "../blocks/table/model.js";
 
 export interface ToolbarSelectionMarks {
   bold: boolean;
@@ -9,8 +13,9 @@ export interface ToolbarSelectionMarks {
 }
 
 export interface ToolbarSelectionState {
-  /** A non-empty native selection that can be addressed by patchInlineRange. */
+  /** A non-empty text range or a stable table scope that accepts canonical inline formatting. */
   hasTextSelection: boolean;
+  hasTextCaret: boolean;
   marks: ToolbarSelectionMarks;
   fontFamily: string | null;
   fontSize: number | null;
@@ -22,6 +27,7 @@ export interface ToolbarSelectionState {
 
 export const EMPTY_TOOLBAR_SELECTION: ToolbarSelectionState = {
   hasTextSelection: false,
+  hasTextCaret: false,
   marks: { bold: false, italic: false, underline: false, strikethrough: false },
   fontFamily: null,
   fontSize: null,
@@ -41,21 +47,43 @@ export const EMPTY_TOOLBAR_SELECTION: ToolbarSelectionState = {
  * selected fragment carries that mark.
  */
 export function readToolbarSelectionState(
-  page: HTMLElement | null = document.querySelector<HTMLElement>(".block-editor__page"),
+  page: HTMLElement | null = documentSelectionRoot(),
+  pendingStyle: InlineStyle | null = null,
 ): ToolbarSelectionState {
   if (!page || typeof window === "undefined") return EMPTY_TOOLBAR_SELECTION;
-  const ranges = readBlockTextSelection(page);
-  if (ranges.length === 0) return EMPTY_TOOLBAR_SELECTION;
   const nativeSelection = window.getSelection();
-  if (!nativeSelection || nativeSelection.rangeCount === 0 || nativeSelection.isCollapsed) {
-    return EMPTY_TOOLBAR_SELECTION;
+  if (!nativeSelection?.rangeCount) return EMPTY_TOOLBAR_SELECTION;
+  if (nativeSelection.isCollapsed) {
+    if (!readTypingCaret(page)) return EMPTY_TOOLBAR_SELECTION;
+    const node = nativeSelection.getRangeAt(0).startContainer;
+    const element = node instanceof HTMLElement ? node : node.parentElement;
+    if (!element) return EMPTY_TOOLBAR_SELECTION;
+    const style = pendingStyle ?? readDomStyle(element);
+    return {
+      ...style,
+      hasTextSelection: false,
+      hasTextCaret: true,
+      marks: { bold: style.bold, italic: style.italic, underline: style.underline, strikethrough: style.strikethrough },
+    };
   }
+  const ranges = readBlockTextSelection(page);
+  if (ranges.length === 0 && !readNativeTableInlineTarget(page) && !readMixedTextRange()) return EMPTY_TOOLBAR_SELECTION;
   const nativeRange = nativeSelection.getRangeAt(0);
   const styles = collectSelectedStyles(page, nativeRange);
   if (styles.length === 0) return EMPTY_TOOLBAR_SELECTION;
 
+  return selectionStylesState(styles);
+}
+
+export function readTableToolbarSelectionState(table: TableBlock, selection: TableSelection, textRange?: TableCellTextSelection): ToolbarSelectionState {
+  return selectionStylesState(tableInlineStyles(table, { selection, textRange }));
+}
+
+function selectionStylesState(styles: readonly SelectedStyle[]): ToolbarSelectionState {
+  if (styles.length === 0) return EMPTY_TOOLBAR_SELECTION;
   return {
     hasTextSelection: true,
+    hasTextCaret: false,
     marks: {
       bold: styles.every((style) => style.bold),
       italic: styles.every((style) => style.italic),
@@ -64,8 +92,8 @@ export function readToolbarSelectionState(
     },
     fontFamily: commonValue(styles.map((style) => style.fontFamily)),
     fontSize: commonValue(styles.map((style) => style.fontSize)),
-    color: commonValue(styles.map((style) => style.color)),
-    highlight: commonValue(styles.map((style) => style.highlight)),
+    color: commonValue(styles.map((style) => normaliseColor(style.color ?? ""))),
+    highlight: commonValue(styles.map((style) => normaliseColor(style.highlight ?? ""))),
     verticalAlign: commonValue(styles.map((style) => style.verticalAlign)),
   };
 }
@@ -84,7 +112,7 @@ interface SelectedStyle {
 
 function collectSelectedStyles(page: HTMLElement, range: Range): SelectedStyle[] {
   const styles: SelectedStyle[] = [];
-  for (const content of page.querySelectorAll<HTMLElement>(".block-row__content[contenteditable]") ) {
+  for (const content of page.querySelectorAll<HTMLElement>(".block-row__content[contenteditable], [data-table-cell-id][contenteditable]") ) {
     if (!intersects(range, content)) continue;
     const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
     let node: Node | null;
@@ -149,7 +177,10 @@ function intersects(range: Range, node: Node): boolean {
 
 function normaliseColor(value: string): string | null {
   if (!value || value === "transparent" || value === "rgba(0, 0, 0, 0)") return null;
-  const match = value.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*[\d.]+)?\s*\)$/);
+  if (/^#[\da-f]{3,4}$/i.test(value)) return normaliseColor(`#${[...value.slice(1)].map((part) => part + part).join("")}`);
+  if (/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value)) return value.length === 9 && value.slice(-2).toLowerCase() === "ff" ? value.slice(0, -2).toLowerCase() : value.toLowerCase();
+  const match = value.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/);
   if (!match) return value;
-  return `#${[match[1], match[2], match[3]].map((part) => Number(part).toString(16).padStart(2, "0")).join("")}`;
+  const alpha = Math.round(Number(match[4] ?? 1) * 255);
+  return `#${[match[1], match[2], match[3]].map((part) => Number(part).toString(16).padStart(2, "0")).join("")}${alpha === 255 ? "" : alpha.toString(16).padStart(2, "0")}`;
 }

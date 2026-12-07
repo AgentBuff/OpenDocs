@@ -1,3 +1,4 @@
+import { ReferenceAdornment } from "../interaction/documentReferences.js";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 
@@ -6,9 +7,10 @@ import { useBlockProjection } from "../store/blockProjectionStore.js";
 import type { BlockProjectionStore } from "../store/blockProjectionStore.js";
 import { BlockContextMenu } from "./BlockContextMenu.js";
 import { BlockGutter } from "./BlockGutter.js";
+import { LinkBlockControls } from "./LinkBlockControls.js";
 import type { InteractionStore } from "../interaction/interactionStore.js";
 import { useEditorSelection } from "../interaction/interactionStore.js";
-import { richTextFromHtml, richTextToDom } from "./richText.js";
+import { richTextEquals, richTextFromHtml, richTextToDom } from "./richText.js";
 import { createContentBehavior } from "./behaviors/contentBehavior.js";
 import { createGutterActions } from "./behaviors/gutterActions.js";
 import { useBlockContextMenu } from "./behaviors/useBlockContextMenu.js";
@@ -68,11 +70,11 @@ function BlockNodeImpl({
   const activeListType = block?.presentation.list?.kind === "ordered" || block?.presentation.list?.kind === "bullet"
     ? block.presentation.list.kind
     : null;
-  const { contextMenu, setContextMenu, openContextMenu, copySelection, cutSelection } = useBlockContextMenu({ blockId, session, contentRef });
+  const { contextMenu, setContextMenu, openContextMenu, copySelection, cutSelection, pasteSelection, clearFormat, insertLink, openSettings } = useBlockContextMenu({ blockId, session, contentRef });
 
   useEffect(() => {
     const element = contentRef.current;
-    if (!block || !element || block.data.type !== "none") return;
+    if (!block || !element || registry.resolve(block).key !== "content") return;
     // Text entry is browser/IME-owned and must not be rebuilt on every
     // character. A plain text input command produces the same RichText as
     // the active DOM, while a semantic inline-format command changes runs
@@ -82,7 +84,7 @@ function BlockNodeImpl({
     // Rebuilding wipes the text nodes, which also wipes the range the toolbar
     // command was aimed at. Re-apply it so a second command still has a target.
     replaceChildrenPreservingSelection(element, () => element.replaceChildren(richTextToDom(block.content)));
-  }, [block?.content, block?.data.type]);
+  }, [block?.content, block?.kind.type, registry]);
 
   const contentBehavior = useMemo(
     () => block ? createContentBehavior({ block, blockId, depth, session }) : null,
@@ -109,9 +111,11 @@ function BlockNodeImpl({
   }, [blockId, interaction, session]);
 
   const onSelectObject = useCallback(() => {
-    interaction.select({ kind: "object", blockId, objectType: "image" });
+    const objectType = block?.kind.type;
+    if (objectType !== "image" && objectType !== "attachment" && objectType !== "code") return;
+    interaction.select({ kind: "object", blockId, objectType });
     session.setActiveBlock(blockId);
-  }, [blockId, interaction, session]);
+  }, [blockId, block?.kind.type, interaction, session]);
 
   const onTableSelection = useCallback((tableSelection: TableSelection | null) => {
     const currentBlock = store.getBlock(blockId);
@@ -215,6 +219,7 @@ function BlockNodeImpl({
             className="block-row__content-frame"
             style={textIndent ? { textIndent: `${textIndent}em` } : undefined}
           >
+            <ReferenceAdornment placement="before" blockId={block.id} locate={(id) => { session.setActiveBlock(id); requestAnimationFrame(() => document.querySelector(`[data-block-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" })); }} />
             <Renderer
             block={block}
             session={session}
@@ -231,6 +236,8 @@ function BlockNodeImpl({
             onTableSelection={onTableSelection}
             editorSelection={interactionSelection}
           />
+          <ReferenceAdornment placement="after" blockId={block.id} locate={(id) => { session.setActiveBlock(id); requestAnimationFrame(() => document.querySelector(`[data-block-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" })); }} />
+          {block.data.type === "link" && <LinkBlockControls blockId={block.id} url={block.data.data.url} session={session} />}
           </div>
         </div>
         {block.children.map((childId, childIndex) => store.getBlock(childId) ? (
@@ -248,15 +255,9 @@ function BlockNodeImpl({
           />
         ) : null)}
       </div>
-      {contextMenu && <BlockContextMenu target={contextMenu} onDismiss={() => setContextMenu(null)} onCut={cutSelection} onCopy={() => void copySelection()} />}
+      {contextMenu && <BlockContextMenu target={contextMenu} onDismiss={() => setContextMenu(null)} onCut={cutSelection} onCopy={() => void copySelection()} onPaste={(plainOnly) => void pasteSelection(plainOnly)} onClearFormat={clearFormat} onLink={insertLink} onSettings={openSettings} />}
     </section>
   );
-}
-
-function richTextEquals(left: NonNullable<ReturnType<typeof richTextFromHtml>>, right: typeof left | null): boolean {
-  return right !== null
-    && left.text === right.text
-    && JSON.stringify(left.runs) === JSON.stringify(right.runs);
 }
 
 /** Stable block subscription boundary; unrelated blocks do not re-render. */
@@ -267,6 +268,7 @@ export const BlockNode = memo(BlockNodeImpl, (previous, next) => (
   && previous.sessionKey === next.sessionKey
   && previous.interaction === next.interaction
   && previous.activeBlockId === next.activeBlockId
+  && previous.session.state.editingLocked === next.session.state.editingLocked
   && previous.depth === next.depth
   && previous.listOrdinal === next.listOrdinal
 ));

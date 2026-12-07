@@ -10,12 +10,9 @@ import type {
   DocumentBlock,
   DocumentMutation,
   DocumentCommand,
-  DocumentHeaderFooter,
-  DocumentNote,
-  DocumentPageNumbering,
-  ArtifactPageSetup,
   SnapshotEnvelope,
 } from "@open-office/schema/artifact";
+import { parseDocumentPrintProjection, type DocumentPrintProjection } from "@open-office/schema/api";
 import { parseSnapshot } from "@open-office/schema/artifact";
 
 export interface DocumentCommandBatch {
@@ -52,21 +49,8 @@ export interface DocumentTocItem {
   text: string;
 }
 
-export interface DocumentPrintProjection {
-  revision: number;
-  sections: DocumentPrintSection[];
-  footnotes: DocumentNote[];
-  endnotes: DocumentNote[];
-}
-
-export interface DocumentPrintSection {
-  sectionId: string | null;
-  rootBlockIds: string[];
-  pageSetup: ArtifactPageSetup | null;
-  header: DocumentHeaderFooter | null;
-  footer: DocumentHeaderFooter | null;
-  pageNumbering: DocumentPageNumbering | null;
-}
+export type { DocumentPrintProjection } from "@open-office/schema/api";
+export type DocumentPrintSection = DocumentPrintProjection["sections"][number];
 
 /** The generated wasm-bindgen module shape. */
 export interface DocumentEngineBinding {
@@ -208,41 +192,7 @@ export class DocumentEngineSession {
   }
 
   printProjection(): DocumentPrintProjection {
-    const value: unknown = JSON.parse(this.binding.printProjection());
-    if (!isRecord(value)) throw new Error("DocumentEngine 返回了无效的打印投影");
-    const revision = asNonNegativeInteger(value.revision, "printProjection.revision");
-    if (!Array.isArray(value.sections) || !Array.isArray(value.footnotes) || !Array.isArray(value.endnotes)) {
-      throw new Error("DocumentEngine 返回了无效的打印投影");
-    }
-    const sections = value.sections.map((item, index) => {
-      if (!isRecord(item) || !isNullableString(item.sectionId)) {
-        throw new Error(`printProjection.sections[${index}] 无效`);
-      }
-      const rootBlockIds = asStringArray(item.rootBlockIds, `printProjection.sections[${index}].rootBlockIds`);
-      if ((item.pageSetup !== null && !isRecord(item.pageSetup))
-        || (item.header !== null && !isRecord(item.header))
-        || (item.footer !== null && !isRecord(item.footer))
-        || (item.pageNumbering !== null && !isRecord(item.pageNumbering))) {
-        throw new Error(`printProjection.sections[${index}] 无效`);
-      }
-      return {
-        sectionId: item.sectionId,
-        rootBlockIds,
-        pageSetup: item.pageSetup as ArtifactPageSetup | null,
-        header: item.header as DocumentHeaderFooter | null,
-        footer: item.footer as DocumentHeaderFooter | null,
-        pageNumbering: item.pageNumbering as DocumentPageNumbering | null,
-      };
-    });
-    if ([...value.footnotes, ...value.endnotes].some((note) => !isRecord(note) || typeof note.id !== "string" || !isRecord(note.anchor) || !Array.isArray(note.content))) {
-      throw new Error("DocumentEngine 返回了无效的 note 投影");
-    }
-    return {
-      revision,
-      sections,
-      footnotes: value.footnotes as unknown as DocumentNote[],
-      endnotes: value.endnotes as unknown as DocumentNote[],
-    };
+    return parseDocumentPrintProjection(JSON.parse(this.binding.printProjection()) as unknown);
   }
 
   readChangeSet(): DocumentChangeSet | null {
@@ -338,6 +288,10 @@ function isDocumentMutation(value: unknown): value is DocumentMutation {
     case "setPageSetup":
       return (value.before === null || isRecord(value.before))
         && (value.after === null || isRecord(value.after));
+    case "setReferences":
+      return isRecord(value.before) && isRecord(value.after)
+        && Array.isArray(value.before.bookmarks) && Array.isArray(value.before.captions) && Array.isArray(value.before.crossReferences)
+        && Array.isArray(value.after.bookmarks) && Array.isArray(value.after.captions) && Array.isArray(value.after.crossReferences);
     case "setPageSemantics":
       return isRecord(value.before) && isRecord(value.after)
         && Array.isArray(value.before.sections) && Array.isArray(value.before.footnotes) && Array.isArray(value.before.endnotes)

@@ -225,5 +225,5 @@ function contentWithRuns(content: RichText): RichText {
 }
 
 function plainStyle() {
-  return { bold: false, italic: false, underline: false, strikethrough: false, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null };
+  return { bold: false, italic: false, underline: false, strikethrough: false, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null, link: null };
 }

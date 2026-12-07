@@ -55,11 +55,13 @@ test('failed font downloads keep the saved font and support a keyboard retry', a
     await page.goto(`/?doc=${id}`);
     await page.getByRole('button', { name: '添加文字', exact: true }).click();
     await expect(page.getByRole('textbox', { name: '白板文字' })).toBeVisible();
-    await page.route('**/fonts/lora/**', route => route.abort());
+    let blockedRequests = 0;
+    await page.context().route('**/fonts/lora/**', async route => { blockedRequests += 1; await route.abort(); });
     await choose(page);
     await expect(page.getByRole('status')).toContainText('无法加载 Lora');
+    expect(blockedRequests).toBeGreaterThan(0);
     await expect(page.locator('.wb-element')).toHaveCSS('font-family', '"Noto Sans SC", sans-serif');
-    await page.unroute('**/fonts/lora/**');
+    await page.context().unroute('**/fonts/lora/**');
     const search = page.getByRole('textbox', { name: '搜索字体' });
     await search.focus();
     await search.press('ArrowDown');

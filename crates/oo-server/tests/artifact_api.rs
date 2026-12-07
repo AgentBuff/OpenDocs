@@ -172,6 +172,151 @@ impl Drop for TestApp {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_reads_stay_consistent_during_edits_undo_and_redo() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let app = Arc::new(TestApp::new().await);
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "kind": "document", "title": "Concurrent snapshots" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap().to_owned();
+    let (_, initial) = app
+        .json(
+            Request::get(format!("/api/artifacts/{id}/snapshot"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let block_id = initial["artifact"]["payload"]["data"]["root"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let finished = Arc::new(AtomicBool::new(false));
+    let start = Arc::new(tokio::sync::Barrier::new(7));
+    let mut readers = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let app = app.clone();
+        let id = id.clone();
+        let block_id = block_id.clone();
+        let finished = finished.clone();
+        let start = start.clone();
+        readers.spawn(async move {
+            start.wait().await;
+            let mut count = 0;
+            while !finished.load(Ordering::Acquire) || count < 80 {
+                let (status, snapshot) = app
+                    .json(
+                        Request::get(format!("/api/artifacts/{id}/snapshot"))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await;
+                assert_eq!(status, StatusCode::OK, "concurrent snapshot: {snapshot}");
+                let artifact = &snapshot["artifact"];
+                let revision = artifact["revision"].as_u64().unwrap();
+                let expected = if revision == 1 || revision == 3 {
+                    String::new()
+                } else {
+                    let cycle = (revision - 2) / 3;
+                    let index = if (revision - 2) % 3 == 1 {
+                        cycle - 1
+                    } else {
+                        cycle
+                    };
+                    format!("edit-{index}")
+                };
+                let block = artifact["payload"]["data"]["blocks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|block| block["id"] == block_id)
+                    .unwrap();
+                assert_eq!(block["content"]["text"], expected, "revision {revision}");
+                count += 1;
+            }
+            count
+        });
+    }
+    start.wait().await;
+    let mut revision = 1_u64;
+    for cycle in 0..24 {
+        for action in ["edit", "undo", "redo"] {
+            let transaction_id = format!("concurrent-{cycle}-{action}");
+            let command = if action == "edit" {
+                json!({ "commandId": transaction_id, "typeId": "document.replaceBlockText", "payload": { "type": "replaceBlockText", "blockId": block_id, "content": { "text": format!("edit-{cycle}"), "runs": [] } } })
+            } else {
+                json!({ "commandId": transaction_id, "typeId": "document.history", "payload": { "action": action } })
+            };
+            let (status, commit) = app.json(
+                Request::post(format!("/api/artifacts/{id}/transactions"))
+                    .header("content-type", "application/json")
+                    .header("if-match", format!("\"{revision}\""))
+                    .header("x-transaction-id", &transaction_id)
+                    .body(Body::from(json!({ "protocolVersion": 1, "transactionId": transaction_id, "intentId": transaction_id, "artifactId": id, "actorId": "concurrent-test", "baseRevision": revision, "origin": if action == "edit" { "local" } else { action }, "commands": [command] }).to_string()))
+                    .unwrap(),
+            ).await;
+            assert_eq!(status, StatusCode::OK, "concurrent write: {commit}");
+            revision += 1;
+            assert_eq!(commit["revision"], revision);
+        }
+    }
+    finished.store(true, Ordering::Release);
+    while let Some(result) = readers.join_next().await {
+        assert!(result.unwrap() >= 80);
+    }
+}
+
+#[tokio::test]
+async fn snapshot_load_still_rejects_a_corrupt_revision_pointer() {
+    let app = TestApp::new().await;
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "kind": "document", "title": "Corrupt snapshot" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    let keys = db::get_artifact_blob_keys(&app.pool, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let bytes = app.store.get(&keys.snapshot_key).await.unwrap();
+    let mut artifact: ArtifactEnvelope = serde_json::from_slice(&bytes).unwrap();
+    artifact.revision += 1;
+    app.store
+        .put(&keys.snapshot_key, &serde_json::to_vec(&artifact).unwrap())
+        .await
+        .unwrap();
+
+    // This is actual persisted corruption, unlike a reader crossing a valid
+    // commit. Both the snapshot endpoint and projection loader must reject it.
+    for path in ["snapshot", "outline"] {
+        let (status, body) = app
+            .json(
+                Request::get(format!("/api/artifacts/{id}/{path}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}: {body}");
+        assert_eq!(body["code"], "internal");
+    }
+}
+
 /// Build an application against durable local storage rather than the normal
 /// in-memory test database.  Keeping this outside `TestApp` is intentional:
 /// a restart must drop the complete router and its connection pool before the
@@ -1001,7 +1146,7 @@ async fn presentation_image_asset_registration_requires_verified_binary_metadata
         })
     };
     for (action, base_revision, expected_ref_count) in
-        [("undo", 2_u64, 0_i64), ("redo", 3_u64, 1_i64)]
+        [("undo", 2_u64, 1_i64), ("redo", 3_u64, 2_i64)]
     {
         let transaction_id = format!("presentation-image-{action}");
         let (status, history_result) = app
@@ -2373,4 +2518,722 @@ async fn mindmap_event_stream_pushes_durable_revision_and_ephemeral_presence() {
         streamed.contains("\"structureChanged\":true"),
         "stream: {streamed}"
     );
+}
+
+#[tokio::test]
+async fn transaction_ids_are_scoped_to_each_artifact_across_all_five_engines() {
+    let app = TestApp::new().await;
+    let cases = [
+        (
+            "document",
+            "document.insertBlock",
+            json!({"type": "insertBlock", "index": 0, "block": {"id": "scope-added-paragraph", "kind": {"type": "paragraph"}, "content": {"text": "Saved", "runs": []}}}),
+        ),
+        (
+            "spreadsheet",
+            "spreadsheet.createSheet",
+            json!({"type": "createSheet", "id": "extra-sheet", "name": "Extra"}),
+        ),
+        (
+            "presentation",
+            "presentation.createSlide",
+            json!({"type": "createSlide", "index": 0, "slide": {"id": "slide-1", "orderKey": "0", "name": "Slide 1", "nodes": [], "timeline": {"entries": []}}}),
+        ),
+        (
+            "mindmap",
+            "mindmap.addNode",
+            json!({"type": "addNode", "nodeId": "root", "index": 0}),
+        ),
+        (
+            "whiteboard",
+            "whiteboard.addElement",
+            json!({"type": "addElement", "index": 0, "element": {"id": "element-1", "typeId": "rect"}}),
+        ),
+    ];
+    let mut event_ids = std::collections::HashSet::new();
+    for (kind, type_id, payload) in cases {
+        // Repeating each kind covers both same-engine and cross-engine collisions.
+        for _ in 0..2 {
+            let (status, created) = app
+                .json(
+                    Request::post("/api/artifacts")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"kind": kind}).to_string()))
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{kind}: {created}");
+            let id = created["id"].as_str().unwrap();
+            let transaction = json!({
+                "protocolVersion": 1, "transactionId": "shared:transaction", "intentId": "intent", "artifactId": id,
+                "actorId": "test", "baseRevision": 1, "origin": "local",
+                "commands": [{"commandId": "command", "typeId": type_id, "payload": payload}]
+            });
+            let request = || {
+                Request::post(format!("/api/artifacts/{id}/transactions"))
+                    .header("content-type", "application/json")
+                    .header("if-match", "\"1\"")
+                    .header("x-transaction-id", "shared:transaction")
+                    .body(Body::from(transaction.to_string()))
+                    .unwrap()
+            };
+            let (status, committed) = app.json(request()).await;
+            assert_eq!(status, StatusCode::OK, "{kind}: {committed}");
+            assert_eq!(committed["revision"], 2);
+            assert!(!committed["events"].as_array().unwrap().is_empty());
+            for event in committed["events"].as_array().unwrap() {
+                assert!(
+                    event_ids.insert(event["eventId"].as_str().unwrap().to_owned()),
+                    "duplicate event: {event}"
+                );
+            }
+            let (status, retry) = app.json(request()).await;
+            assert_eq!(status, StatusCode::OK, "{kind} retry: {retry}");
+            assert!(retry["events"].as_array().unwrap().is_empty());
+            assert_eq!(
+                db::get_artifact(&app.pool, id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                2
+            );
+        }
+    }
+}
+
+fn document_transaction(
+    id: &str,
+    tx: &str,
+    revision: u64,
+    type_id: &str,
+    payload: Value,
+) -> Request<Body> {
+    let origin = if type_id == "document.history" {
+        payload["action"].as_str().unwrap().to_owned()
+    } else {
+        "local".to_owned()
+    };
+    Request::post(format!("/api/artifacts/{id}/transactions"))
+        .header("content-type", "application/json")
+        .header("if-match", format!("\"{revision}\""))
+        .header("x-transaction-id", tx)
+        .body(Body::from(
+            json!({
+                "protocolVersion": 1, "transactionId": tx, "intentId": tx, "artifactId": id,
+                "actorId": "test", "baseRevision": revision, "origin": origin,
+                "commands": [{"commandId": tx, "typeId": type_id, "payload": payload}]
+            })
+            .to_string(),
+        ))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn document_attachment_upload_commit_reopen_download_undo_and_redo() {
+    let app = TestApp::new().await;
+    let create = || {
+        Request::post("/api/artifacts")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"kind":"document"}"#))
+            .unwrap()
+    };
+    let (status, created) = app.json(create()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    let bytes = b"\0document attachment\xff\r\nend";
+    let name = "附件.dat";
+    let (status, asset) = app
+        .upload_artifact_asset(id, name, "application/octet-stream", bytes)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{asset}");
+    assert_eq!(asset["fileName"], name);
+    assert_eq!(asset["size"], bytes.len());
+    let asset_id = asset["assetId"].as_str().unwrap();
+    let attachment = json!({"assetId": asset_id, "fileName": name, "size": bytes.len()});
+    let insert = |doc: &str, tx: &str, metadata: Value| {
+        document_transaction(
+            doc,
+            tx,
+            1,
+            "document.insertAttachment",
+            json!({"type":"insertAttachment", "blockId":"file-block",
+            "index":1, "attachment": metadata}),
+        )
+    };
+    let snapshot = |doc: &str| {
+        Request::get(format!("/api/artifacts/{doc}/snapshot"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let (status, second) = app.json(create()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let other = second["id"].as_str().unwrap();
+    let (status, failure) = app
+        .json(insert(other, "foreign-asset", attachment.clone()))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{failure}");
+    let (status, second_snapshot) = app.json(snapshot(other)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second_snapshot["artifact"]["revision"], 1);
+    for (field, wrong) in [("size", json!(1)), ("fileName", json!("other.png"))] {
+        let mut forged = attachment.clone();
+        forged[field] = wrong;
+        let (status, failure) = app.json(insert(id, field, forged)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{failure}");
+    }
+
+    // Retry the same committed request after a lost response. Only one file block may appear.
+    for _ in 0..2 {
+        let (status, commit) = app
+            .json(insert(id, "insert-file", attachment.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{commit}");
+        assert_eq!(commit["revision"], 2);
+    }
+    let asset_path = format!("/api/artifacts/{id}/assets/{asset_id}");
+    for (revision, present) in [(2, true), (3, false), (4, true)] {
+        if revision > 2 {
+            let action = if present { "redo" } else { "undo" };
+            let (status, commit) = app
+                .json(document_transaction(
+                    id,
+                    action,
+                    revision - 1,
+                    "document.history",
+                    json!({"action": action}),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{commit}");
+            assert_eq!(commit["revision"], revision);
+        }
+        let (status, reopened) = app.json(snapshot(id)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reopened["artifact"]["revision"], revision);
+        let model = &reopened["artifact"]["payload"]["data"];
+        let roots = model["root"].as_array().unwrap();
+        assert_eq!(roots.len(), if present { 2 } else { 1 });
+        let file = model["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["id"] == "file-block");
+        if present {
+            assert_eq!(roots[1], "file-block");
+            let file = file.expect("saved file block");
+            assert_eq!(file["kind"]["type"], "attachment");
+            assert_eq!(
+                file["data"],
+                json!({"type": "attachment", "data": attachment})
+            );
+            assert!(file["content"].is_null());
+        } else {
+            assert!(file.is_none());
+        }
+
+        // Undo removes the current reference, while revision 2 remains downloadable.
+        let (status, refused) = app
+            .json(Request::delete(&asset_path).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        let (status, headers, download) = app
+            .send_with_headers(Request::get(&asset_path).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "application/octet-stream");
+        assert!(headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .ends_with("filename*=UTF-8''%E9%99%84%E4%BB%B6.dat"));
+        assert_eq!(download, bytes);
+    }
+}
+
+#[tokio::test]
+async fn deleting_an_image_from_current_snapshot_preserves_asset_for_undo_and_gc() {
+    let app = TestApp::new().await;
+    let (status, imported) = app.upload_bytes("image.docx", &docx_with_image()).await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    let id = imported["id"].as_str().unwrap();
+    let (_, snapshot) = app
+        .json(
+            Request::get(format!("/api/artifacts/{id}/snapshot"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let block = snapshot["artifact"]["payload"]["data"]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["data"]["type"] == "image")
+        .unwrap();
+    let block_id = block["id"].as_str().unwrap();
+    let asset_id = block["data"]["data"]["assetId"].as_str().unwrap();
+    let (status, deleted) = app
+        .json(document_transaction(
+            id,
+            "remove-image",
+            1,
+            "document.deleteBlock",
+            json!({"type": "deleteBlock", "blockId": block_id}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(
+        db::get_artifact_asset(&app.pool, id, asset_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .ref_count,
+        1
+    );
+    // Simulate the upgrade's unindexed historical state, then exercise the
+    // offline backfill against both retained canonical snapshots.
+    sqlx::query("DELETE FROM artifact_snapshot_asset_indexes WHERE artifact_id = ?")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        db::get_artifact_asset(&app.pool, id, asset_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .ref_count,
+        0
+    );
+    assert!(!db::delete_artifact_asset(&app.pool, id, asset_id)
+        .await
+        .unwrap());
+    assert_eq!(
+        oo_server::asset_lifetime::rebuild_snapshot_asset_references(&app.pool, app.store.as_ref())
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        oo_server::asset_lifetime::rebuild_snapshot_asset_references(&app.pool, app.store.as_ref())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db::get_artifact_asset(&app.pool, id, asset_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .ref_count,
+        1
+    );
+    let (status, rejected) = app
+        .json(
+            Request::delete(format!("/api/artifacts/{id}/assets/{asset_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    sqlx::query("UPDATE artifact_assets SET updated_at = ? WHERE artifact_id = ?")
+        .bind(chrono::Utc::now() - chrono::Duration::hours(48))
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert!(
+        db::list_unreferenced_artifact_assets_before(&app.pool, chrono::Utc::now(), 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (status, restored) = app
+        .json(document_transaction(
+            id,
+            "undo-remove-image",
+            2,
+            "document.history",
+            json!({"action": "undo"}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, bytes) = app
+        .send(
+            Request::get(format!("/api/artifacts/{id}/assets/{asset_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"png-bytes");
+    assert_eq!(
+        db::get_artifact_asset(&app.pool, id, asset_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .ref_count,
+        2
+    );
+}
+
+#[tokio::test]
+async fn event_stream_replays_every_revision_batch_instead_of_skipping_the_tail() {
+    let app = TestApp::new().await;
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"kind": "mindmap"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    let initial_key = db::get_artifact_blob_keys(&app.pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .snapshot_key;
+    for index in 0..101 {
+        let entities = [format!("mindmap.edge\u{1f}edge-{index}")];
+        let transaction_id = format!("summary-{index}");
+        let key = format!("{id}/summary-{}", index + 2);
+        let before = if index == 0 {
+            initial_key.clone()
+        } else {
+            format!("{id}/summary-{}", index + 1)
+        };
+        db::commit_artifact_transaction(
+            &app.pool,
+            db::ArtifactTransactionCommit {
+                id,
+                expected_version: index + 1,
+                snapshot_key: &key,
+                transaction_id: &transaction_id,
+                author_id: "dev-user",
+                client_actor_id: "test",
+                changed_entities: &entities,
+                structure_changed: index == 100,
+                origin: "local",
+                commands_json: "[]",
+                before_snapshot_key: &before,
+                events: &[],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    let mut artifact = ArtifactEnvelope::new(id, ArtifactPayload::Mindmap(Default::default()));
+    artifact.revision = 102;
+    app.store
+        .put(
+            &format!("{id}/summary-102"),
+            &serde_json::to_vec(&artifact).unwrap(),
+        )
+        .await
+        .unwrap();
+    let response = app
+        .router
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/artifacts/{id}/event-stream?sinceRevision=1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let notices = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut notices = Vec::<Value>::new();
+        while let Some(frame) = body.frame().await {
+            if let Some(data) = frame.unwrap().data_ref() {
+                for line in String::from_utf8_lossy(data).lines() {
+                    if let Some(json) = line.strip_prefix("data: ") {
+                        let notice: Value = serde_json::from_str(json).unwrap();
+                        if notice["kind"] == "revision" {
+                            notices.push(notice);
+                        }
+                    }
+                }
+            }
+            if notices
+                .last()
+                .is_some_and(|notice| notice["revision"] == 102)
+            {
+                break;
+            }
+        }
+        notices
+    })
+    .await
+    .expect("revision batches timed out");
+    assert_eq!(notices.len(), 2);
+    assert_eq!(notices[0]["revision"], 101);
+    assert_eq!(notices[0]["changedEntities"].as_array().unwrap().len(), 100);
+    assert_eq!(notices[1]["revision"], 102);
+    assert_eq!(
+        notices[1]["changedEntities"],
+        json!(["mindmap.edge\u{1f}edge-100"])
+    );
+    assert_eq!(notices[1]["structureChanged"], true);
+}
+
+#[tokio::test]
+async fn asset_backfill_rejects_missing_history_bytes_and_keeps_gc_disabled() {
+    let app = TestApp::new().await;
+    let (status, imported) = app.upload_bytes("image.docx", &docx_with_image()).await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    let id = imported["id"].as_str().unwrap();
+    let asset = db::list_artifact_assets(&app.pool, id)
+        .await
+        .unwrap()
+        .remove(0);
+    sqlx::query("DELETE FROM artifact_snapshot_asset_indexes WHERE artifact_id = ?")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.store.delete(&asset.object_key).await.unwrap();
+    assert!(
+        oo_server::asset_lifetime::rebuild_snapshot_asset_references(&app.pool, app.store.as_ref())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db::unindexed_artifact_snapshot_keys(&app.pool)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!db::delete_artifact_asset(&app.pool, id, &asset.asset_id)
+        .await
+        .unwrap());
+    assert!(db::list_unreferenced_artifact_assets_before(
+        &app.pool,
+        chrono::Utc::now() + chrono::Duration::hours(48),
+        100
+    )
+    .await
+    .unwrap()
+    .is_empty());
+}
+
+#[tokio::test]
+async fn asset_backfill_rejects_a_snapshot_with_a_mismatched_registered_revision() {
+    let app = TestApp::new().await;
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"kind": "document"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    let key = db::get_artifact_blob_keys(&app.pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .snapshot_key;
+    let mut artifact = ArtifactEnvelope::new(
+        id,
+        ArtifactPayload::Document(oo_schema::DocumentModel::empty()),
+    );
+    artifact.revision = 2;
+    let bytes = serde_json::to_vec(&artifact).unwrap();
+    app.store.put(&key, &bytes).await.unwrap();
+    // Valid bytes and integrity metadata do not grant permission to relabel
+    // the immutable revision-1 registry entry as revision 2.
+    db::register_blob_integrity(
+        &app.pool,
+        id,
+        &key,
+        "snapshot",
+        &oo_server::store::checksum(&bytes),
+        bytes.len() as i64,
+    )
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM artifact_snapshot_asset_indexes WHERE artifact_id = ?")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let result =
+        oo_server::asset_lifetime::rebuild_snapshot_asset_references(&app.pool, app.store.as_ref())
+            .await;
+    assert!(result.is_err());
+    assert!(result.unwrap_err().to_string().contains("revision"));
+    assert_eq!(
+        db::unindexed_artifact_snapshot_keys(&app.pool)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(db::get_artifact_snapshot(&app.pool, id, 2)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn whiteboard_history_is_durable_idempotent_and_rejects_forged_origin() {
+    let app = TestApp::new().await;
+    let (_, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"kind":"whiteboard"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap();
+    let submit = |tx: &str, revision: u64, origin: &str, type_id: &str, payload: Value| {
+        Request::post(format!("/api/artifacts/{id}/transactions"))
+            .header("content-type", "application/json")
+            .header("if-match", format!("\"{revision}\""))
+            .header("x-transaction-id", tx)
+            .body(Body::from(json!({"protocolVersion":1,"transactionId":tx,"intentId":tx,"artifactId":id,"actorId":"dev-user","baseRevision":revision,"origin":origin,"commands":[{"commandId":tx,"typeId":type_id,"payload":payload}]}).to_string())).unwrap()
+    };
+    let (status, added) = app
+        .json(submit(
+            "add",
+            1,
+            "local",
+            "whiteboard.addElement",
+            json!({"type":"addElement","index":0,"element":{"id":"rect","typeId":"rect"}}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(added["canUndo"], true);
+    let (status, invalid) = app
+        .json(submit(
+            "forged",
+            2,
+            "undo",
+            "whiteboard.panCamera",
+            json!({"type":"panCamera","dx":10,"dy":0}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    let (status, undone) = app
+        .json(submit(
+            "undo",
+            2,
+            "undo",
+            "whiteboard.history",
+            json!({"action":"undo"}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{undone}");
+    assert_eq!(undone["revision"], 3);
+    assert_eq!(undone["canRedo"], true);
+    let (_, retry) = app
+        .json(submit(
+            "undo",
+            2,
+            "undo",
+            "whiteboard.history",
+            json!({"action":"undo"}),
+        ))
+        .await;
+    assert_eq!(retry["revision"], 3);
+    assert!(retry["events"].as_array().unwrap().is_empty());
+    let (_, snapshot) = app
+        .json(
+            Request::get(format!("/api/artifacts/{id}/snapshot"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert!(snapshot["artifact"]["payload"]["data"]["elements"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // No live engine survives an HTTP request: redo reconstructs its journal from durable records.
+    let (status, redone) = app
+        .json(submit(
+            "redo",
+            3,
+            "redo",
+            "whiteboard.history",
+            json!({"action":"redo"}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{redone}");
+    assert_eq!(redone["revision"], 4);
+    assert_eq!(redone["canRedo"], false);
+    let (_, snapshot) = app
+        .json(
+            Request::get(format!("/api/artifacts/{id}/snapshot"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        snapshot["artifact"]["payload"]["data"]["elements"][0]["id"],
+        "rect"
+    );
+    let (_, catalog) = app
+        .json(
+            Request::get("/api/capabilities")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let board = catalog["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "whiteboard")
+        .unwrap();
+    assert_eq!(board["features"]["history"], "stable");
+    assert!(board["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["typeId"] == "whiteboard.history"));
+}
+
+#[tokio::test]
+async fn artifact_title_compare_and_set_preserves_concurrent_rename() {
+    let app = TestApp::new().await;
+    let (_, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind":"document","title":"Original"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap();
+    let rename = |title: &str| {
+        Request::patch(format!("/api/artifacts/{id}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"title":title,"expectedTitle":"Original"}).to_string(),
+            ))
+            .unwrap()
+    };
+    let (status, first) = app.json(rename("Remote title")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, second) = app.json(rename("Local draft")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{second}");
+    let (status, retried) = app.json(rename("Remote title")).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    let (_, meta) = app
+        .json(
+            Request::get(format!("/api/artifacts/{id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(meta["title"], "Remote title");
 }

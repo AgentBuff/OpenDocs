@@ -52,6 +52,7 @@ export function PresentationThumbnailNavigator({
   slides,
   activeSlideId,
   dirtySlideIds,
+  localSlides,
   onOpen,
 }: {
   artifactId: string;
@@ -59,13 +60,16 @@ export function PresentationThumbnailNavigator({
   slides: readonly PresentationSlideOutlineItem[];
   activeSlideId: string | null;
   dirtySlideIds: readonly string[];
+  localSlides?: readonly PresentationSlideProjection[];
   onOpen(slideId: string): void;
 }) {
   const sdk = useMemo(() => new OpenOfficeSdk(), []);
   const store = useRef(new PresentationThumbnailProjectionStore()).current;
   const [version, setVersion] = useState(0);
+  const localById = useMemo(() => localSlides ? new Map(localSlides.map(slide => [slide.slideId, slide])) : null, [localSlides]);
 
   useEffect(() => {
+    if (localSlides) return;
     const slideIds = slides.map((slide) => slide.slideId);
     store.removeAbsent(slideIds);
     store.markDirty(dirtySlideIds);
@@ -83,9 +87,9 @@ export function PresentationThumbnailNavigator({
         setVersion((current) => current + 1);
       }
     };
-    void read();
+    void read().catch(() => undefined);
     return () => { cancelled = true; };
-  }, [artifactId, dirtySlideIds, sdk, slides, store]);
+  }, [artifactId, dirtySlideIds, sdk, slides, store, localSlides]);
 
   return <>
     {slides.map((item, index) => (
@@ -97,7 +101,7 @@ export function PresentationThumbnailNavigator({
       >
         <span className="presentation-studio__thumbnail-number">{index + 1}</span>
         <span className="presentation-studio__thumbnail-page">
-          <ThumbnailSurface key={`${item.slideId}:${version}`} slide={store.read(item.slideId)} deck={deck} label={item.name || `幻灯片 ${index + 1}`} />
+          <ThumbnailSurface key={`${item.slideId}:${version}`} slide={localById?.get(item.slideId) ?? store.read(item.slideId)} deck={deck} label={item.name || `幻灯片 ${index + 1}`} />
         </span>
       </button>
     ))}

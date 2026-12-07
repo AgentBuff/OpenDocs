@@ -21,6 +21,7 @@ mod formatting;
 mod formula;
 use formatting::apply_style_fields;
 pub use formatting::{CellStyleField, RangeRowPattern};
+pub mod projection;
 mod viewport;
 
 pub use calculation::{

@@ -1,0 +1,7 @@
+.offline-sync-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px; color: var(--text-primary, #253047); background: var(--surface-warning, #fff6df); border-bottom: 1px solid var(--border-color, #e8d9b3); font-size: 13px; }
+.offline-sync-panel button { border: 1px solid var(--border-color, #d1bb83); border-radius: 5px; padding: 5px 9px; background: var(--surface, white); color: inherit; cursor: pointer; }
+.offline-sync-panel button:disabled { opacity: .5; cursor: default; }
+.offline-sync-panel__versions { width: 100%; }
+.offline-sync-panel__comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.offline-sync-panel__comparison > strong { grid-column: 1 / -1; }
+.offline-sync-panel__comparison pre { margin: 4px 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: inherit; }

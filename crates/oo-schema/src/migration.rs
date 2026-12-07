@@ -15,7 +15,7 @@ use crate::{
 pub enum ArtifactMigrationError {
     #[error("迁移输入必须是 Artifact object")]
     InvalidEnvelope,
-    #[error("仅支持从 schema v1/v2/v3/v4/v5/v6/v7/v8/v9 迁移，实际为 {0}")]
+    #[error("当前迁移步骤不接受源 schema v{0}")]
     UnsupportedSourceVersion(u64),
     #[error("schema v4 的 Presentation 必须使用专用的 v4→v5 staging migration")]
     PresentationRequiresDedicatedMigration,
@@ -364,10 +364,166 @@ pub fn migrate_artifact_v9_to_v10(
                 .or_insert_with(|| Value::Array(Vec::new()));
         }
     }
-    envelope.insert(
-        "schemaVersion".into(),
-        Value::Number(serde_json::Number::from(CURRENT_SCHEMA_VERSION)),
-    );
+    envelope.insert("schemaVersion".into(), Value::Number(10.into()));
+    migrate_artifact_v10_to_v11(raw)
+}
+
+/// Offline-only v10 → v11 adds typed Document references and inline link targets.
+pub fn migrate_artifact_v10_to_v11(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let envelope = raw
+        .as_object_mut()
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    let version = envelope
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 10 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    fn add_link(content: &mut Value) {
+        if let Some(runs) = content.get_mut("runs").and_then(Value::as_array_mut) {
+            for run in runs {
+                if let Some(style) = run.get_mut("style").and_then(Value::as_object_mut) {
+                    style.entry("link").or_insert(Value::Null);
+                }
+            }
+        }
+    }
+    if let Some(document) = document_data_mut(envelope) {
+        document.insert(
+            "references".into(),
+            serde_json::json!({"bookmarks":[],"captions":[],"crossReferences":[]}),
+        );
+        if let Some(blocks) = document.get_mut("blocks").and_then(Value::as_array_mut) {
+            for block in blocks {
+                if let Some(content) = block.get_mut("content") {
+                    add_link(content);
+                }
+                if block
+                    .get("data")
+                    .and_then(|data| data.get("type"))
+                    .and_then(Value::as_str)
+                    == Some("table")
+                {
+                    if let Some(rows) = block
+                        .get_mut("data")
+                        .and_then(|data| data.get_mut("data"))
+                        .and_then(|data| data.get_mut("rows"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        for row in rows {
+                            if let Some(cells) = row.get_mut("cells").and_then(Value::as_array_mut)
+                            {
+                                for cell in cells {
+                                    if let Some(content) = cell.get_mut("content") {
+                                        add_link(content);
+                                    }
+                                    if let Some(cell) = cell.as_object_mut() {
+                                        let style = cell
+                                            .entry("style")
+                                            .or_insert_with(|| serde_json::json!({}));
+                                        if let Some(style) = style.as_object_mut() {
+                                            style.entry("defaultTextStyle").or_insert(Value::Null);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Extension payloads and unknown block kinds remain byte-equivalent JSON values.
+            }
+        }
+        if let Some(semantics) = document.get_mut("pageSemantics") {
+            if let Some(sections) = semantics.get_mut("sections").and_then(Value::as_array_mut) {
+                for section in sections {
+                    for side in ["header", "footer"] {
+                        if let Some(header) = section.get_mut(side) {
+                            for variant in ["default", "firstPage", "evenPages"] {
+                                if let Some(segments) = header
+                                    .get_mut(variant)
+                                    .and_then(|value| value.get_mut("segments"))
+                                    .and_then(Value::as_array_mut)
+                                {
+                                    for segment in segments {
+                                        if segment.get("type").and_then(Value::as_str)
+                                            == Some("text")
+                                        {
+                                            if let Some(content) = segment.get_mut("content") {
+                                                add_link(content);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for kind in ["footnotes", "endnotes"] {
+                if let Some(notes) = semantics.get_mut(kind).and_then(Value::as_array_mut) {
+                    for note in notes {
+                        if let Some(contents) =
+                            note.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            for content in contents {
+                                add_link(content);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    raw["schemaVersion"] = 11.into();
+    migrate_artifact_v11_to_v12(raw)
+}
+
+/// V11 could store a vendor-defined block using the newly reserved attachment discriminator.
+/// Keep its original kind and opaque payload together as an unknown block, so it continues
+/// to round-trip without claiming ownership of an artifact asset.
+pub fn migrate_artifact_v11_to_v12(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let envelope = raw
+        .as_object_mut()
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    let version = envelope
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 11 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if let Some(document) = document_data_mut(envelope) {
+        let blocks = document
+            .get_mut("blocks")
+            .and_then(Value::as_array_mut)
+            .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+        for block in blocks {
+            let kind = &block["kind"];
+            let legacy_attachment = match kind["type"].as_str() {
+                Some("attachment") => true,
+                Some("unknown") => kind["typeId"] == "attachment",
+                _ => false,
+            };
+            if legacy_attachment {
+                if block["data"]["type"] != "extension"
+                    || block["data"]["data"]["typeId"] != "attachment"
+                {
+                    return Err(ArtifactMigrationError::InvalidEnvelope);
+                }
+                const LEGACY_ATTACHMENT: &str = "legacy/v11/attachment";
+                let original_kind = block["kind"].take();
+                block["kind"] =
+                    serde_json::json!({ "type": LEGACY_ATTACHMENT, "originalKind": original_kind });
+                block["data"]["data"]["typeId"] = LEGACY_ATTACHMENT.into();
+            }
+        }
+    }
+    raw["schemaVersion"] = Value::Number(CURRENT_SCHEMA_VERSION.into());
     let artifact: ArtifactEnvelope = serde_json::from_value(raw)?;
     artifact.validate()?;
     Ok(artifact)
@@ -886,6 +1042,56 @@ fn migrate_document_block(value: &mut Value) -> Result<(), ArtifactMigrationErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v11_ordinary_snapshots_upgrade_without_changing_domain_data_or_revision() {
+        let mut artifact = ArtifactEnvelope::new(
+            "prior",
+            crate::ArtifactPayload::Document(crate::DocumentModel::empty()),
+        );
+        artifact.revision = 17;
+        let mut old = serde_json::to_value(&artifact).unwrap();
+        old["schemaVersion"] = 11.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(old.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v11_to_v12(old).unwrap(), artifact);
+    }
+
+    #[test]
+    fn v11_opaque_attachment_names_stay_extensions_and_do_not_create_asset_references() {
+        use crate::AssetReferenceSource;
+        for old_kind in [
+            serde_json::json!({ "type": "attachment", "vendor": { "rev": 3 } }),
+            serde_json::json!({ "type": "unknown", "typeId": "attachment", "raw": ["custom"] }),
+        ] {
+            let mut raw = serde_json::to_value(ArtifactEnvelope::new(
+                "legacy",
+                crate::ArtifactPayload::Document(crate::DocumentModel::empty()),
+            ))
+            .unwrap();
+            raw["schemaVersion"] = 11.into();
+            let payload =
+                serde_json::json!({ "assetId": "vendor-private", "arbitrary": [false, null] });
+            let block = &mut raw["payload"]["data"]["blocks"][0];
+            block["kind"] = old_kind.clone();
+            block["data"] = serde_json::json!({ "type": "extension", "data": { "typeId": "attachment", "raw": payload } });
+            let migrated = migrate_artifact_v11_to_v12(raw).unwrap();
+            let crate::ArtifactPayload::Document(ref document) = migrated.payload else {
+                panic!("document")
+            };
+            assert!(document.asset_references().is_empty());
+            let encoded = serde_json::to_value(&migrated).unwrap();
+            let block = &encoded["payload"]["data"]["blocks"][0];
+            assert_eq!(block["kind"]["originalKind"], old_kind);
+            assert_eq!(block["data"]["data"]["raw"], payload);
+            assert_eq!(
+                serde_json::from_value::<ArtifactEnvelope>(encoded).unwrap(),
+                migrated
+            );
+        }
+    }
 
     #[test]
     fn migrates_todo_and_link_data_without_runtime_fallback() {

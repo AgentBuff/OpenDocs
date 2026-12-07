@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { deleteFixture } from "../support/fixtures.js";
+import { CURRENT_SCHEMA_VERSION } from "@open-office/schema/artifact";
 
 async function performMindmapTransaction(page: Page, action: () => Promise<unknown>) {
   const responsePromise = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/transactions"));
@@ -64,12 +65,14 @@ test.describe("Mindmap canonical editing", () => {
     await expect(editor).toBeVisible();
     await editor.fill("产品路线图");
     await editor.press("Enter");
+    await expect(editor).toHaveCount(0);
     await expect(page.locator(".mindmap-node")).toContainText("产品路线图");
 
     await page.keyboard.press("Tab");
     await expect(editor).toBeVisible();
     await editor.fill("第一个里程碑");
     await editor.press("Enter");
+    await expect(editor).toHaveCount(0);
     await expect(page.locator(".mindmap-node")).toHaveCount(2);
 
     await page.getByLabel("形状").selectOption("pill");
@@ -162,7 +165,7 @@ test.describe("Mindmap canonical editing", () => {
     const portable = {
       format: "open-office-mindmap",
       version: 1,
-      schemaVersion: 10,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       model: { settings: { layout: "logicalRight", themeId: null, connector: { shape: "orthogonal", color: null, width: 2, dashed: false } }, root: "node-0", nodes, edges: [], summaries: [], boundaries: [], formulas: [] },
       assets: [],
     };
@@ -545,6 +548,9 @@ test.describe("Mindmap canonical editing", () => {
     await expect(page.getByRole("button", { name: "公式：E=mc^2" })).toHaveCount(2);
     await expect(page.getByRole("button", { name: "概要：阶段结论" })).toHaveCount(1);
 
+    // Paste centers the new copy. Bring the original back into the canvas before selecting it.
+    await page.getByRole("button", { name: "适合画布", exact: true }).click();
+    await expect(page.locator(".mindmap-node").filter({ hasText: "分支 A" }).first()).toBeInViewport();
     await page.locator(".mindmap-node").filter({ hasText: "分支 A" }).first().click();
     await performMindmapTransaction(page, () => page.getByRole("button", { name: "删除", exact: true }).click());
     await expect(page.getByRole("button", { name: "概要：阶段结论" })).toHaveCount(0);

@@ -1,0 +1,20 @@
+.block-link-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 2px 0 6px;
+  color: var(--text-secondary, #6b7280);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.block-link-controls a, .block-link-controls > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.block-link-controls a { color: var(--accent, #2563eb); }
+.block-link-controls form { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.block-link-controls input { flex: 1; min-width: 180px; padding: 4px 6px; color: inherit; background: transparent; border: 1px solid var(--border, #d1d5db); border-radius: 4px; }
+.block-link-controls button { flex-shrink: 0; padding: 3px 6px; border: 1px solid var(--border, #d1d5db); border-radius: 4px; color: inherit; background: transparent; cursor: pointer; }
+.block-link-controls [role="alert"] { width: 100%; color: var(--danger, #b91c1c); }

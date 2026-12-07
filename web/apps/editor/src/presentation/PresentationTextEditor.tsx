@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { PresentationV5Node, PresentationV5RichText, PresentationV5TextStyle } from "@open-office/schema";
+import { parsePresentationV5ProjectedNode, type PresentationV5Node, type PresentationV5RichText, type PresentationV5TextStyle } from "@open-office/schema";
+import { useArtifactInputDraft } from "../runtime/artifactInputDrafts.js";
 
 import { patchPresentationParagraphRange, patchPresentationTextRange, preservePresentationText, presentationRangeStyle, presentationTextStyle } from "./PresentationRichText.js";
 
-export function PresentationTextEditor({ node, body: initialBody, pointScale, onSave }: {
+export function PresentationTextEditor({ node, body: initialBody, pointScale, onSave, onCancel }: {
   pointScale: number;
   node: PresentationV5Node;
   body: PresentationV5RichText;
-  onSave: (node: PresentationV5Node, body: PresentationV5RichText) => void;
+  onSave: (node: PresentationV5Node, body: PresentationV5RichText) => boolean | Promise<boolean>;
+  onCancel: () => void;
 }) {
+  const draft = useArtifactInputDraft(`presentation:${node.id}`, initialBody, (value): value is PresentationV5RichText => {
+    try {
+      if (node.kind.type !== "text") return false;
+      parsePresentationV5ProjectedNode({ ...node, kind: { type: "text", data: { frame: { ...node.kind.data.frame, body: value } } } }, { assetIds: [], slideNodeIds: [node.id, ...(node.parentId ? [node.parentId] : [])] });
+      return true;
+    } catch { return false; }
+  });
   const [body, setBody] = useState(initialBody);
   const [, setSelectionVersion] = useState(0);
   const bodyRef = useRef(initialBody);
@@ -19,14 +28,17 @@ export function PresentationTextEditor({ node, body: initialBody, pointScale, on
   const cancelled = useRef(false);
 
   useEffect(() => {
-    setBody(initialBody);
-    bodyRef.current = initialBody;
-    selection.current = { start: 0, end: [...initialBody.text].length };
-  }, [initialBody, node.id]);
+    if (JSON.stringify(bodyRef.current) === JSON.stringify(draft.value)) return;
+    setBody(draft.value);
+    bodyRef.current = draft.value;
+    selection.current = { start: 0, end: [...draft.value.text].length };
+  }, [draft.value, node.id]);
 
-  const commit = useCallback(() => {
-    if (!cancelled.current) onSave(node, bodyRef.current);
-  }, [node, onSave]);
+  const commit = useCallback((force = false) => {
+    if (cancelled.current || (draft.conflicted && !force)) return;
+    const value = bodyRef.current;
+    void Promise.resolve(onSave(node, value)).then(accepted => { if (accepted) draft.clearIf(value); });
+  }, [node, onSave, draft]);
 
   const syncSelection = () => {
     const editor = editorRef.current;
@@ -42,6 +54,7 @@ export function PresentationTextEditor({ node, body: initialBody, pointScale, on
     const next = patchPresentationTextRange(bodyRef.current, selection.current.start, selection.current.end, patch);
     bodyRef.current = next;
     setBody(next);
+    draft.update(next);
   };
 
   const applyParagraph = (patch: Parameters<typeof patchPresentationParagraphRange>[3]) => {
@@ -49,11 +62,14 @@ export function PresentationTextEditor({ node, body: initialBody, pointScale, on
     const next = patchPresentationParagraphRange(bodyRef.current, selection.current.start, selection.current.end, patch);
     bodyRef.current = next;
     setBody(next);
+    draft.update(next);
   };
   const selectedStyle = presentationRangeStyle(body, selection.current.start, selection.current.end);
   const selectedParagraph = body.paragraphs.find((paragraph) => paragraph.start <= selection.current.start && selection.current.start <= paragraph.end);
 
   return <div className="presentation-studio__text-edit-surface" onPointerDown={(event) => event.stopPropagation()}>
+    {draft.conflicted && <div role="alert">远端文字已变化，你的输入草稿仍保留。<button onPointerDown={event => event.preventDefault()} onClick={() => { draft.acceptRemoteBaseline(); commit(true); }}>保留我的输入</button><button onPointerDown={event => event.preventDefault()} onClick={() => { draft.clear(); onCancel(); }}>使用远端文字</button></div>}
+    {draft.warning && <div role="alert">{draft.warning}</div>}
     <div className="presentation-studio__text-range-toolbar" role="toolbar" aria-label="所选文字格式">
       {(["bold", "italic", "underline"] as const).map((property) => <button
         key={property}
@@ -103,6 +119,7 @@ export function PresentationTextEditor({ node, body: initialBody, pointScale, on
       const next = preservePresentationText(bodyRef.current, event.currentTarget.value);
       bodyRef.current = next;
       setBody(next);
+      draft.update(next);
     }}
     onCompositionStart={() => {
       composing.current = true;
@@ -116,11 +133,17 @@ export function PresentationTextEditor({ node, body: initialBody, pointScale, on
       if (!composing.current) commit();
     }}
     onKeyDown={(event) => {
+      if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         cancelled.current = true;
-        event.currentTarget.blur();
+        draft.clear();
+        onCancel();
+        return;
       }
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
         event.currentTarget.blur();
       }
     }}

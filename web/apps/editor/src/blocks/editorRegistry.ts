@@ -1,8 +1,8 @@
 import type { BlockCommandContext, BlockRegistry } from "./registry.js";
 import { contentClassName, contentPlaceholder, createBlockRegistry } from "./registry.js";
-import { imageBehavior } from "./behaviors/imageBehavior.js";
+import { objectBehavior } from "./behaviors/objectBehavior.js";
 import { tableBehavior } from "./behaviors/tableBehavior.js";
-import { ContentBlockRenderer, CodeBlockRenderer, DividerBlockRenderer, ImageBlockRenderer, TableBlockRenderer } from "./renderers.js";
+import { AttachmentBlockRenderer, ContentBlockRenderer, CodeBlockRenderer, DividerBlockRenderer, ImageBlockRenderer, TableBlockRenderer } from "./renderers.js";
 
 export function createEditorBlockRegistry(): BlockRegistry {
   const deleteCommand = {
@@ -41,13 +41,22 @@ export function createEditorBlockRegistry(): BlockRegistry {
       behavior: tableBehavior,
     },
     {
+      key: "attachment",
+      matches: (block) => block.kind.type === "attachment" && block.data.type === "attachment",
+      renderer: AttachmentBlockRenderer,
+      className: () => "attachment",
+      placeholder: () => "附件",
+      commands: [deleteCommand],
+      behavior: objectBehavior,
+    },
+    {
       key: "image",
       matches: (block) => block.kind.type === "image" && block.data.type === "image",
       renderer: ImageBlockRenderer,
       className: () => "image",
       placeholder: () => "图片",
       commands: [deleteCommand],
-      behavior: imageBehavior,
+      behavior: objectBehavior,
     },
     {
       key: "content",

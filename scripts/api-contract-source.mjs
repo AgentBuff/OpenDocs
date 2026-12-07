@@ -322,16 +322,25 @@ export const schemas = {
     properties: { assets: { type: "array", items: ref("ArtifactAsset") } },
     additionalProperties: false,
   },
-  DocumentReviewAnchor: {
+  DocumentReviewRange: {
     type: "object",
-    required: ["blockId", "start", "end", "revision"],
+    required: ["blockId", "start", "end"],
     properties: {
       blockId: { type: "string", minLength: 1, maxLength: 128 },
       rowId: { type: "string", minLength: 1, maxLength: 128 },
       cellId: { type: "string", minLength: 1, maxLength: 128 },
       start: { type: "integer", minimum: 0 },
       end: { type: "integer", minimum: 0 },
+    },
+    additionalProperties: false,
+  },
+  DocumentReviewAnchor: {
+    type: "object",
+    required: ["version", "revision", "ranges"],
+    properties: {
+      version: { const: 2 },
       revision: { type: "integer", minimum: 0 },
+      ranges: { type: "array", minItems: 1, maxItems: 10000, items: ref("DocumentReviewRange") },
     },
     additionalProperties: false,
   },
@@ -341,7 +350,7 @@ export const schemas = {
     properties: {
       artifactId: { type: "string" },
       revision: { type: "integer", minimum: 0 },
-      threads: { type: "array", items: { type: "object" } },
+      threads: { type: "array", items: { type: "object", required: ["threadId","artifactId","stateVersion","state","kind"], properties: { threadId:{type:"string"}, artifactId:{type:"string"}, stateVersion:{type:"integer",minimum:0}, state:{enum:["open","resolved","accepted","rejected"]}, kind:{enum:["comment","suggestion"]} } } },
     },
     additionalProperties: false,
   },
@@ -532,7 +541,7 @@ export function buildOpenApi() {
     },
     "/api/artifacts/{id}/reviews/{threadId}": {
       parameters: [artifactId, { name: "threadId", in: "path", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } }],
-      patch: { operationId: "updateDocumentReview", requestBody: { required: true, ...json({ type: "object", required: ["state"], properties: { state: { enum: ["open", "resolved", "accepted", "rejected"] } }, additionalProperties: false }) }, responses: { "204": { description: "Review state updated" }, "400": errorResponse, "404": errorResponse } },
+      patch: { operationId: "updateDocumentReview", requestBody: { required: true, ...json({ type: "object", required: ["state"], properties: { state: { enum: ["open", "resolved", "accepted", "rejected"] }, expectedStateVersion: { type: "integer", minimum: 0 } }, additionalProperties: false }) }, responses: { "204": { description: "Review state updated" }, "400": errorResponse, "404": errorResponse, "409": errorResponse } },
     },
     "/api/artifacts/{id}/reviews/{threadId}/messages": {
       parameters: [artifactId, { name: "threadId", in: "path", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } }],
@@ -550,6 +559,7 @@ export function buildOpenApi() {
     "/api/artifacts/{id}/revisions/{version}": { parameters: [artifactId, version], get: { operationId: "getRevision", responses: { "200": json(ref("SnapshotEnvelope")), "404": errorResponse } } },
     "/api/artifacts/{id}/revisions/{version}/restore": { parameters: [artifactId, version], post: { operationId: "restoreRevision", parameters: [ifMatch, transactionId], responses: { "200": commitResponse, "409": errorResponse } } },
     "/api/artifacts/{id}/history": { parameters: [artifactId], get: { operationId: "getHistory", responses: { "200": { description: "History state", content: { "application/json": { schema: { type: "object", required: ["canUndo", "canRedo"], properties: { canUndo: { type: "boolean" }, canRedo: { type: "boolean" } }, additionalProperties: false } } } } } } },
+    "/api/artifacts/{id}/access": { parameters: [artifactId], get: { operationId: "getArtifactAccess", responses: { "200": json({ type: "object", required: ["artifactId", "kind", "title", "role"], properties: { artifactId: {type:"string"}, kind: {type:"string"}, title: {type:"string"}, role: {enum:["owner","editor","viewer"]} }, additionalProperties: false }), "403": errorResponse, "404": errorResponse } } },
     "/api/artifacts/{id}/collaborators": { parameters: [artifactId], get: { operationId: "listCollaborators", responses: { "200": json(ref("CollaboratorList")), "403": errorResponse } } },
     "/api/artifacts/{id}/collaborators/{userId}": {
       parameters: [artifactId, { name: "userId", in: "path", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } }],

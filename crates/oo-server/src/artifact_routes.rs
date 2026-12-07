@@ -64,6 +64,7 @@ pub const ARTIFACT_HISTORY_PATH: &str = "/api/artifacts/{id}/history";
 pub const ARTIFACT_TRANSACTIONS_PATH: &str = "/api/artifacts/{id}/transactions";
 pub const ARTIFACT_SOURCE_PATH: &str = "/api/artifacts/{id}/source";
 pub const ARTIFACT_EXPORT_PATH: &str = "/api/artifacts/{id}/export/{format}";
+pub const ARTIFACT_ACCESS_PATH: &str = "/api/artifacts/{id}/access";
 pub const ARTIFACT_COLLABORATORS_PATH: &str = "/api/artifacts/{id}/collaborators";
 pub const ARTIFACT_COLLABORATOR_PATH: &str = "/api/artifacts/{id}/collaborators/{userId}";
 pub const ARTIFACT_ASSETS_PATH: &str = "/api/artifacts/{id}/assets";
@@ -145,7 +146,7 @@ pub async fn capabilities() -> Json<CapabilityCatalog> {
                 namespace: "whiteboard".into(),
                 features: ArtifactFeatureCapabilities {
                     edit: ArtifactCapabilityStatus::Preview,
-                    history: ArtifactCapabilityStatus::Planned,
+                    history: ArtifactCapabilityStatus::Stable,
                     projection: ArtifactCapabilityStatus::Stable,
                     import: ArtifactCapabilityStatus::Unsupported,
                     export: ArtifactCapabilityStatus::Unsupported,
@@ -183,7 +184,7 @@ fn spreadsheet_command_capabilities() -> Vec<ArtifactCommandCapability> {
 }
 
 fn whiteboard_command_capabilities() -> Vec<ArtifactCommandCapability> {
-    whiteboard_command_registry()
+    let mut commands = whiteboard_command_registry()
         .iter()
         .map(|descriptor| ArtifactCommandCapability {
             type_id: descriptor.type_id.into(),
@@ -191,7 +192,14 @@ fn whiteboard_command_capabilities() -> Vec<ArtifactCommandCapability> {
             requires_revision: true,
             supports_idempotency: true,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    commands.push(ArtifactCommandCapability {
+        type_id: oo_protocol::WHITEBOARD_HISTORY_TYPE_ID.into(),
+        scope: "whiteboard.scene".into(),
+        requires_revision: true,
+        supports_idempotency: true,
+    });
+    commands
 }
 
 fn mindmap_command_capabilities() -> Vec<ArtifactCommandCapability> {
@@ -323,6 +331,8 @@ pub async fn create(
     .await?;
     register_blob_integrity(&state, &id, &source_key, "source", &[]).await?;
     register_blob_integrity(&state, &id, &snapshot_key, "snapshot", &snapshot).await?;
+    db::set_artifact_asset_references(&state.pool, &id, &artifact.payload.asset_references())
+        .await?;
     Ok((StatusCode::CREATED, Json(meta)).into_response())
 }
 
@@ -469,7 +479,7 @@ pub async fn import(
     .await?;
     register_blob_integrity(&state, &id, &source_key, "source", &bytes).await?;
     register_blob_integrity(&state, &id, &snapshot_key, "snapshot", &snapshot).await?;
-    if !imported_assets.is_empty() {
+    {
         if let Err(error) = register_imported_assets(
             &state,
             &id,
@@ -875,7 +885,7 @@ pub async fn get_asset(
             (header::CONTENT_LENGTH, bytes.len().to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                document_support::download_content_disposition(&asset.file_name, "bin"),
+                document_support::uploaded_file_content_disposition(&asset.file_name),
             ),
         ],
         bytes,
@@ -898,7 +908,9 @@ pub async fn delete_asset(
         ));
     }
     if !db::delete_artifact_asset(&state.pool, &id, &asset_id).await? {
-        return Err(AppError::BadRequest("资产删除竞争失败，请重试".into()));
+        return Err(AppError::BadRequest(
+            "资产仍被保留的 snapshot 引用，或历史引用索引尚未回填，不能删除".into(),
+        ));
     }
     state.store.delete(&asset.object_key).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -934,7 +946,9 @@ pub async fn patch(
         if title.is_empty() {
             return Err(AppError::BadRequest("标题不能为空".into()));
         }
-        meta = db::rename_artifact(&state.pool, &id, title).await?;
+        meta = db::rename_artifact(&state.pool, &id, title, request.expected_title.as_deref())
+            .await?
+            .ok_or(AppError::VersionConflict)?;
     }
     if let Some(starred) = request.starred {
         meta = db::set_artifact_starred(&state.pool, &id, starred).await?;
@@ -969,10 +983,7 @@ pub async fn snapshot(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<SnapshotEnvelope>, AppError> {
-    let (meta, artifact) = load_artifact(&state, &user, &id).await?;
-    if artifact.revision != u64::try_from(meta.version).unwrap_or_default() {
-        return Err(AppError::Internal("Artifact 与元数据版本不一致".into()));
-    }
+    let (_, artifact) = load_artifact(&state, &user, &id).await?;
     Ok(Json(SnapshotEnvelope {
         protocol_version: CURRENT_PROTOCOL_VERSION,
         artifact,
@@ -1292,7 +1303,8 @@ pub(crate) async fn owned_meta(
 
 /// 委派角色层级。owner 即 `artifacts.owner_id`，editor/viewer 来自
 /// `artifact_collaborators`；owner 拥有全部能力，不需要出现在表里。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
     Viewer,
     Editor,
@@ -1319,19 +1331,69 @@ pub(crate) async fn authorize(
     let meta = db::get_artifact(&state.pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Artifact {id} 不存在")))?;
-    let granted = if meta.owner_id == user.id {
-        Some(Role::Owner)
+    authorize_meta(state, user, &meta, min).await?;
+    Ok(meta)
+}
+
+/// Authorize exactly the metadata version paired with the requested snapshot.
+/// The role rules are shared with metadata-only routes.
+async fn authorize_meta(
+    state: &AppState,
+    user: &CurrentUser,
+    meta: &ArtifactMeta,
+    min: Role,
+) -> Result<(), AppError> {
+    if effective_role(state, user, meta).await? >= min {
+        Ok(())
     } else {
-        db::list_collaborators(&state.pool, id)
-            .await?
-            .into_iter()
-            .find(|collaborator| collaborator.user_id == user.id)
-            .and_then(|collaborator| Role::from_str(&collaborator.role))
-    };
-    match granted {
-        Some(role) if role >= min => Ok(meta),
-        _ => Err(AppError::Forbidden),
+        Err(AppError::Forbidden)
     }
+}
+
+async fn effective_role(
+    state: &AppState,
+    user: &CurrentUser,
+    meta: &ArtifactMeta,
+) -> Result<Role, AppError> {
+    if meta.owner_id == user.id {
+        return Ok(Role::Owner);
+    }
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM artifact_collaborators WHERE artifact_id = ? AND user_id = ?",
+    )
+    .bind(&meta.id)
+    .bind(&user.id)
+    .fetch_optional(&state.pool)
+    .await?;
+    role.as_deref()
+        .and_then(Role::from_str)
+        .ok_or(AppError::Forbidden)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactAccess {
+    artifact_id: String,
+    title: String,
+    kind: ArtifactKind,
+    role: Role,
+}
+
+pub async fn access(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> Result<Json<ArtifactAccess>, AppError> {
+    let meta = db::get_artifact(&state.pool, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("文件不存在".into()))?;
+    let role = effective_role(&state, &user, &meta).await?;
+    Ok(Json(ArtifactAccess {
+        artifact_id: id,
+        title: meta.title,
+        kind: meta.kind,
+        role,
+    }))
 }
 
 /// `GET /api/artifacts/{id}/collaborators`（editor 及以上）：viewer 不应能枚举
@@ -1353,7 +1415,16 @@ pub async fn upsert_collaborator(
     Path((id, target_user)): Path<(String, String)>,
     Json(request): Json<UpsertCollaboratorRequest>,
 ) -> Result<StatusCode, AppError> {
-    authorize(&state, &user, &id, Role::Owner).await?;
+    let meta = authorize(&state, &user, &id, Role::Owner).await?;
+    if target_user == meta.owner_id
+        || target_user.trim() != target_user
+        || target_user.is_empty()
+        || target_user.len() > 128
+    {
+        return Err(AppError::BadRequest(
+            "协作者需要使用有效的非所有者用户 ID".into(),
+        ));
+    }
     if !db::COLLABORATOR_ROLES.contains(&request.role.as_str()) {
         return Err(AppError::BadRequest(format!(
             "角色必须是 {:?} 之一",
@@ -1382,10 +1453,10 @@ pub(crate) async fn load_artifact(
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
     // 读路径（snapshot/events/export/source 与事务装载前的元数据检查）降至
     // viewer+；写与管理面在各自入口再收紧到 editor/owner。
-    let meta = authorize(state, user, id, Role::Viewer).await?;
-    let blobs = db::get_artifact_blob_keys(&state.pool, id)
+    let (meta, blobs) = db::get_artifact_head(&state.pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Artifact {id} 不存在")))?;
+    authorize_meta(state, user, &meta, Role::Viewer).await?;
     let bytes = state.store.get(&blobs.snapshot_key).await?;
     let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes)
         .map_err(|error| AppError::Internal(format!("已保存的 Artifact JSON 无效：{error}")))?;
@@ -1396,6 +1467,9 @@ pub(crate) async fn load_artifact(
         return Err(AppError::Internal(
             "Artifact id 或 kind 与元数据不一致".into(),
         ));
+    }
+    if artifact.revision != u64::try_from(meta.version).unwrap_or_default() {
+        return Err(AppError::Internal("Artifact 与元数据版本不一致".into()));
     }
     Ok((meta, artifact))
 }
@@ -1803,6 +1877,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
 
         assert_eq!(

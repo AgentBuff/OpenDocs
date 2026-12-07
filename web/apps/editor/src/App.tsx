@@ -1,8 +1,9 @@
+import { SharedDocument } from "./SharedDocument.js";
 import { useCallback, useEffect, useState } from "react";
 
 import { Editor } from "./Editor.js";
 import { Home } from "./Home.js";
-import { api, type ArtifactKind } from "./api.js";
+import { api, ApiRequestError, type ArtifactKind } from "./api.js";
 import { PresentationStudio } from "./presentation/PresentationStudio.js";
 import { SpreadsheetStudio } from "./spreadsheet/SpreadsheetStudio.js";
 import { WhiteboardStudio } from "./whiteboard/WhiteboardStudio.js";
@@ -27,6 +28,7 @@ function syncUrl(view: View) {
     url.searchParams.set("doc", view.id);
   } else {
     url.searchParams.delete("doc");
+    url.searchParams.delete("shared");
   }
   window.history.replaceState(null, "", url);
 }
@@ -45,6 +47,8 @@ export function App() {
 
   const backToList = useCallback(() => setView({ name: "list" }), []);
 
+  if (view.name === "viewer" && new URLSearchParams(window.location.search).get("shared") === "1")
+    return <SharedDocument key={view.id} id={view.id} onBack={backToList} />;
   if (audienceSession && view.name === "viewer") return <PresentationPlayback artifactId={view.id} title={view.title} launch={{ mode: "audience", sessionId: audienceSession }} onExit={() => window.close()} />;
   return view.name === "list" ? <Home onOpen={openDocument} /> : <ArtifactViewer view={view} onBack={backToList} />;
 }
@@ -53,6 +57,7 @@ function ArtifactViewer({ view, onBack }: { view: Extract<View, { name: "viewer"
   const [kind, setKind] = useState<ArtifactKind | null>(view.kind);
   const [title, setTitle] = useState(view.title);
   const [error, setError] = useState<string | null>(null);
+  const [checkSharedAccess, setCheckSharedAccess] = useState(false);
 
   useEffect(() => {
     if (view.kind) return;
@@ -63,17 +68,20 @@ function ArtifactViewer({ view, onBack }: { view: Extract<View, { name: "viewer"
         setTitle(meta.title);
       }
     }).catch((reason: unknown) => {
-      if (!disposed) setError(reason instanceof Error ? reason.message : String(reason));
+      if (disposed) return;
+      if (reason instanceof ApiRequestError && reason.status === 403) setCheckSharedAccess(true);
+      else setError(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { disposed = true; };
   }, [view.id, view.kind]);
 
+  if (checkSharedAccess) return <SharedDocument key={view.id} id={view.id} onBack={onBack} />;
   if (error) return <main className="viewer-error"><p>{error}</p><button type="button" onClick={onBack}>返回文件列表</button></main>;
   if (!kind) return <main className="viewer-error">正在识别文件类型…</main>;
   if (kind === "presentation") return <PresentationStudio id={view.id} title={title} onBack={onBack} />;
   if (kind === "spreadsheet") return <SpreadsheetStudio id={view.id} title={title} onBack={onBack} />;
   if (kind === "mindmap") return <MindmapStudio id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} />;
   if (kind === "whiteboard") return <WhiteboardStudio id={view.id} title={title} onBack={onBack} />;
-  if (kind === "document") return <Editor id={view.id} title={title} onBack={onBack} />;
+  if (kind === "document") return <Editor id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} />;
   return <main className="viewer-error"><p>“{title || "此文件"}”的专用编辑器尚未接入。</p><button type="button" onClick={onBack}>返回文件列表</button></main>;
 }

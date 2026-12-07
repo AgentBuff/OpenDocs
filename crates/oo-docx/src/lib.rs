@@ -5,13 +5,17 @@
 //! - `word/styles.xml`：文档默认值与具名段落样式
 //!
 //! 尚未支持的页眉页脚、脚注和尾注部件会进入结构化 loss report；它们不会被静默丢弃。
-//! 表格结构当前会被拍平成段落，列表编号和批注仍属于后续交换能力。
+//! 表格以原生行列和合并范围交换；隐藏单元格来源保存在 DOCX 交换元数据中。
+//! 列表编号和批注仍属于后续交换能力。
 //! 图片会从 `document.xml.rels` 提取为稳定 assetId；写出端通过显式资产参数恢复
 //! `word/media` 与关系部件，避免把二进制内容塞回 Document schema。
 
+mod archive;
 mod document;
 mod props;
+mod references;
 mod styles;
+mod tables;
 mod xml;
 
 pub use props::{parse_shading_fill, ParaProps, TextProps};
@@ -32,6 +36,8 @@ use crate::xml::{attr, end_local_name, local_name};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
+
+use archive::ImportArchive;
 
 const DOCUMENT_PART: &str = "word/document.xml";
 const STYLES_PART: &str = "word/styles.xml";
@@ -59,7 +65,7 @@ pub enum DocxError {
     #[error("XML 在 {0} 内提前结束")]
     UnexpectedEof(&'static str),
 
-    #[error("DOCX 关系 {0} 指向了不受支持的媒体部件")]
+    #[error("DOCX 关系无效：{0}")]
     InvalidRelationship(String),
 
     #[error("DOCX 关系 {0} 引用的媒体不存在")]
@@ -76,6 +82,12 @@ pub enum DocxError {
 
     #[error("DOCX 导出不支持媒体类型 {0}")]
     UnsupportedMedia(String),
+
+    #[error("DOCX 表格样式不受支持：{0}")]
+    UnsupportedTableStyle(String),
+
+    #[error("DOCX 导入资源超限：{0}")]
+    ResourceLimit(String),
 }
 
 /// DOCX 导入时从 ZIP 中提取的二进制资产。
@@ -109,7 +121,7 @@ pub fn parse_docx_with_assets(
     bytes: &[u8],
     doc_id: impl Into<String>,
 ) -> Result<DocxImport, DocxError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
+    let mut archive = ImportArchive::new(Cursor::new(bytes))?;
     let part_names = archive
         .file_names()
         .map(str::to_owned)
@@ -149,8 +161,18 @@ pub fn parse_docx_with_assets(
             });
         }
     }
-    let (mut model, losses) =
-        document::parse_document(&document_xml, &sheet, doc_id, &media_relations)?;
+    let hyperlinks = references::parse_hyperlinks(relationship_xml.as_deref())?;
+    let reference_part = read_part_bytes(&mut archive, references::PART)?;
+    let exchange = references::parse_exchange(reference_part.as_deref())?;
+    let (mut model, losses) = document::parse_document_with_links(
+        &document_xml,
+        &sheet,
+        doc_id,
+        &media_relations,
+        &hyperlinks,
+        exchange.is_some(),
+    )?;
+    references::import_references(&mut model, &document_xml, exchange)?;
     attach_header_footer_parts(&mut archive, &mut model)?;
     model.validate()?;
     let loss_report = collect_docx_import_losses(&part_names, &losses);
@@ -191,6 +213,13 @@ fn collect_docx_import_losses(
             detail: "DOCX 超链接文字已导入，链接目标（外部关系或书签锚点）未捕获".into(),
         });
     }
+    if body.flattened_fields > 0 {
+        unsupported.push(DocxLoss {
+            capability: "fieldSemantics",
+            count: body.flattened_fields,
+            detail: "外部 DOCX 字段保留当前显示文字；尚不能完整恢复其自动更新规则".into(),
+        });
+    }
     // header1/footer1 已经读回最终节；其余编号的部件（多节、首页、偶数页）仍会丢。
     let header_footer_count = part_names
         .iter()
@@ -228,7 +257,7 @@ fn collect_docx_import_losses(
 ///
 /// 只认这一对部件：导出端也只写这一对，多节的页眉页脚仍然在 loss report 里上报。
 fn attach_header_footer_parts<R: Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+    archive: &mut ImportArchive<R>,
     model: &mut DocumentModel,
 ) -> Result<(), DocxError> {
     let header = read_part(archive, HEADER_PART)?
@@ -296,7 +325,9 @@ fn parse_header_footer_content(xml: &str) -> Result<HeaderFooterContent, DocxErr
                     field_depth += 1;
                 }
                 b"t" if field_depth == 0 => {
-                    let text = reader.read_text(e.name())?.into_owned();
+                    let encoded = reader.read_text(e.name())?;
+                    let text =
+                        quick_xml::escape::unescape(&encoded).map_err(quick_xml::Error::from)?;
                     push_header_text(&mut segments, &text);
                 }
                 _ => {}
@@ -469,7 +500,40 @@ fn collect_docx_losses(document: &DocumentModel) -> DocxLossReport {
     }
     let mut unsupported = Vec::new();
     for block in &document.blocks {
+        if let BlockData::Table(table) = &block.data {
+            let alpha = table.rows.iter().flat_map(|row| &row.cells).any(|cell| {
+                cell.style.fill_color.as_ref().is_some_and(|color| {
+                    color.len() == 9 && !color.ends_with("ff") && !color.ends_with("FF")
+                }) || [
+                    &cell.style.borders.top,
+                    &cell.style.borders.right,
+                    &cell.style.borders.bottom,
+                    &cell.style.borders.left,
+                    &cell.style.borders.diagonal_down,
+                    &cell.style.borders.diagonal_up,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|border| {
+                    border.color.len() == 9
+                        && !border.color.ends_with("ff")
+                        && !border.color.ends_with("FF")
+                })
+            });
+            if alpha {
+                push(
+                    &mut unsupported,
+                    "tableColorOpacity",
+                    "DOCX 表格颜色仅显示不透明 RGB；原透明度保留在交换来源中",
+                );
+            }
+        }
         match (&block.kind, &block.data) {
+            (_, BlockData::Attachment(_)) => push(
+                &mut unsupported,
+                "attachmentBinary",
+                "DOCX 中保留附件文件名；原始附件可在在线文档中下载",
+            ),
             (_, BlockData::Todo { .. }) => {
                 push(
                     &mut unsupported,
@@ -513,10 +577,34 @@ fn collect_docx_losses(document: &DocumentModel) -> DocxLossReport {
     // 只有 final 节的 default 变体会写进 DOCX 部件；其余变体与节边界仍会丢失。
     if let Some(section) = document.page_semantics.sections.last() {
         let variants = [
-            ("首页页眉", section.header.as_ref().and_then(|item| item.first_page.as_ref())),
-            ("偶数页页眉", section.header.as_ref().and_then(|item| item.even_pages.as_ref())),
-            ("首页页脚", section.footer.as_ref().and_then(|item| item.first_page.as_ref())),
-            ("偶数页页脚", section.footer.as_ref().and_then(|item| item.even_pages.as_ref())),
+            (
+                "首页页眉",
+                section
+                    .header
+                    .as_ref()
+                    .and_then(|item| item.first_page.as_ref()),
+            ),
+            (
+                "偶数页页眉",
+                section
+                    .header
+                    .as_ref()
+                    .and_then(|item| item.even_pages.as_ref()),
+            ),
+            (
+                "首页页脚",
+                section
+                    .footer
+                    .as_ref()
+                    .and_then(|item| item.first_page.as_ref()),
+            ),
+            (
+                "偶数页页脚",
+                section
+                    .footer
+                    .as_ref()
+                    .and_then(|item| item.even_pages.as_ref()),
+            ),
         ];
         for (label, content) in variants {
             if content.is_some() {
@@ -604,6 +692,11 @@ fn write_docx_internal(
     media: &[ExportMedia<'_>],
 ) -> Result<Vec<u8>, DocxError> {
     document.validate()?;
+    for block in &document.blocks {
+        if let BlockData::Table(table) = &block.data {
+            tables::validate_export(table)?;
+        }
+    }
     if media.is_empty()
         && document
             .blocks
@@ -615,25 +708,21 @@ fn write_docx_internal(
     if document
         .blocks
         .iter()
-        .any(|block| matches!(&block.data, BlockData::Table(_)))
-    {
-        return Err(DocxError::UnsupportedBlock("table"));
-    }
-    if document
-        .blocks
-        .iter()
         .any(|block| matches!(&block.data, BlockData::Extension(_)))
     {
         return Err(DocxError::UnsupportedBlock("extension"));
     }
     // 只有最终节会落到 DOCX 的 sectPr 上，页眉/页脚也随之只取最终节。
     let header_footer = build_header_footer_parts(document, media.len());
-    let content_types =
-        build_content_types_xml(media.iter().map(MediaExport::extension), header_footer.as_ref());
+    let content_types = build_content_types_xml(
+        media.iter().map(MediaExport::extension),
+        header_footer.as_ref(),
+    );
     let document_xml = build_document_xml(document, media, header_footer.as_ref());
     let relationships = build_document_relationships_xml(
         media.iter().map(MediaExport::relationship),
         header_footer.as_ref(),
+        document,
     );
     let mut parts: Vec<(String, String)> = vec![
         ("[Content_Types].xml".into(), content_types),
@@ -642,10 +731,15 @@ fn write_docx_internal(
         ("word/styles.xml".into(), build_styles_xml()),
         ("word/numbering.xml".into(), build_numbering_xml()),
         ("word/_rels/document.xml.rels".into(), relationships),
+        (references::PART.into(), references::exchange_xml(document)),
     ];
     if let Some(parts_refs) = &header_footer {
-        parts.push(("word/header1.xml".into(), parts_refs.header_xml.clone()));
-        parts.push(("word/footer1.xml".into(), parts_refs.footer_xml.clone()));
+        if let Some(header) = &parts_refs.header {
+            parts.push((HEADER_PART.into(), header.xml.clone()));
+        }
+        if let Some(footer) = &parts_refs.footer {
+            parts.push((FOOTER_PART.into(), footer.xml.clone()));
+        }
     }
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in &parts {
@@ -694,37 +788,49 @@ impl<'a> MediaExport for ExportMedia<'a> {
 
 /// 最终节的页眉/页脚部件。rId 从图片之后开始分配，避免与媒体关系撞号。
 struct HeaderFooterParts {
-    header_xml: String,
-    footer_xml: String,
-    header_rid: String,
-    footer_rid: String,
+    header: Option<HeaderFooterPart>,
+    footer: Option<HeaderFooterPart>,
 }
 
-impl HeaderFooterParts {
-    fn header_reference(&self) -> String {
-        format!("<w:headerReference w:type=\"default\" r:id=\"{}\"/>", xml_escape(&self.header_rid))
-    }
+struct HeaderFooterPart {
+    xml: String,
+    relationship_id: String,
+}
 
-    fn footer_reference(&self) -> String {
-        format!("<w:footerReference w:type=\"default\" r:id=\"{}\"/>", xml_escape(&self.footer_rid))
+impl HeaderFooterPart {
+    fn reference(&self, kind: &str) -> String {
+        format!(
+            "<w:{kind}Reference w:type=\"default\" r:id=\"{}\"/>",
+            xml_escape(&self.relationship_id)
+        )
     }
 }
 
-fn build_header_footer_parts(document: &DocumentModel, media_len: usize) -> Option<HeaderFooterParts> {
+fn build_header_footer_parts(
+    document: &DocumentModel,
+    media_len: usize,
+) -> Option<HeaderFooterParts> {
     let section = document.page_semantics.sections.last()?;
-    let header = section.header.as_ref()?;
-    let footer = section.footer.as_ref()?;
-    if header.default.segments.is_empty() && footer.default.segments.is_empty() {
+    let header = section
+        .header
+        .as_ref()
+        .filter(|header| !header.default.segments.is_empty())
+        .map(|header| HeaderFooterPart {
+            xml: build_header_footer_xml("hdr", &header.default),
+            relationship_id: format!("rId{}", media_len + 3),
+        });
+    let footer = section
+        .footer
+        .as_ref()
+        .filter(|footer| !footer.default.segments.is_empty())
+        .map(|footer| HeaderFooterPart {
+            xml: build_header_footer_xml("ftr", &footer.default),
+            relationship_id: format!("rId{}", media_len + 4),
+        });
+    if header.is_none() && footer.is_none() {
         return None;
     }
-    let header_rid = format!("rId{}", media_len + 3);
-    let footer_rid = format!("rId{}", media_len + 4);
-    Some(HeaderFooterParts {
-        header_xml: build_header_footer_xml("hdr", &header.default),
-        footer_xml: build_header_footer_xml("ftr", &footer.default),
-        header_rid,
-        footer_rid,
-    })
+    Some(HeaderFooterParts { header, footer })
 }
 
 fn build_header_footer_xml(root: &str, content: &oo_schema::HeaderFooterContent) -> String {
@@ -768,7 +874,7 @@ fn build_document_xml<T: MediaExport>(
         .map(|block| (block.id.as_str(), block))
         .collect();
     for id in &document.root {
-        append_block(&mut xml, &block_map, id, media);
+        append_block(&mut xml, &block_map, id, media, document);
     }
     let final_section = document.page_semantics.sections.last();
     append_section_properties(
@@ -788,30 +894,59 @@ fn append_block(
     block_map: &std::collections::HashMap<&str, &DocumentBlock>,
     id: &str,
     media: &[impl MediaExport],
+    document: &DocumentModel,
 ) {
     let Some(block) = block_map.get(id) else {
         return;
     };
-    if matches!(block.kind, DocumentBlockKind::Divider) {
-        xml.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"B7B7B7\"/></w:pBdr></w:pPr></w:p>");
+    let index = document
+        .blocks
+        .iter()
+        .position(|block| block.id == id)
+        .unwrap_or(0);
+    let (starts, ends) = references::block_bookmarks(document, id, index);
+    if let BlockData::Table(table) = &block.data {
+        tables::append_table(xml, table, (&starts, &ends));
+    } else if matches!(block.kind, DocumentBlockKind::Divider) {
+        xml.push_str("<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"B7B7B7\"/></w:pBdr></w:pPr>");
+        xml.push_str(&starts);
+        xml.push_str(&ends);
+        xml.push_str("</w:p>");
     } else if let BlockData::Image(image) = &block.data {
         if let Some((index, relation)) = media
             .iter()
             .enumerate()
             .find(|(_, item)| item.asset_id() == image.asset_id)
         {
-            append_image_run(xml, relation.relationship().0, index as u32 + 1);
+            let mut image_xml = String::new();
+            append_image_run(&mut image_xml, relation.relationship().0, index as u32 + 1);
+            xml.push_str(
+                &image_xml
+                    .replacen("<w:p>", &format!("<w:p>{starts}"), 1)
+                    .replace("</w:p>", &format!("{ends}</w:p>")),
+            );
         }
     } else {
         xml.push_str("<w:p>");
         append_paragraph_properties(xml, block);
+        xml.push_str(&starts);
+        references::append_generated(xml, document, id, index, true);
+        let (text_start, text_end) = references::caption_text_bookmark(document, id, index);
+        xml.push_str(&text_start);
         if let Some(content) = &block.content {
             append_rich_text(xml, content);
+        } else if let BlockData::Attachment(file) = &block.data {
+            xml.push_str("<w:r><w:t xml:space=\"preserve\">");
+            xml.push_str(&xml_escape(&file.file_name));
+            xml.push_str("</w:t></w:r>");
         }
+        xml.push_str(&text_end);
+        references::append_generated(xml, document, id, index, false);
+        xml.push_str(&ends);
         xml.push_str("</w:p>");
     }
     for child in &block.children {
-        append_block(xml, block_map, child, media);
+        append_block(xml, block_map, child, media, document);
     }
 }
 
@@ -950,6 +1085,24 @@ fn append_run(xml: &mut String, chars: &[char], style: &InlineStyle) {
     if chars.is_empty() {
         return;
     }
+    if let Some(link) = &style.link {
+        match link {
+            oo_schema::InlineLink::External { url } => {
+                let _ = write!(
+                    xml,
+                    "<w:hyperlink r:id=\"{}\">",
+                    references::link_relationship(url)
+                );
+            }
+            oo_schema::InlineLink::Reference { target_id } => {
+                let _ = write!(
+                    xml,
+                    "<w:hyperlink w:anchor=\"{}\">",
+                    references::reference_anchor(target_id)
+                );
+            }
+        }
+    }
     xml.push_str("<w:r>");
     append_run_properties(xml, style);
     let mut text = String::new();
@@ -971,6 +1124,9 @@ fn append_run(xml: &mut String, chars: &[char], style: &InlineStyle) {
     }
     append_text_node(xml, &text);
     xml.push_str("</w:r>");
+    if style.link.is_some() {
+        xml.push_str("</w:hyperlink>");
+    }
 }
 
 fn append_run_properties(xml: &mut String, style: &InlineStyle) {
@@ -1022,7 +1178,10 @@ fn append_run_properties(xml: &mut String, style: &InlineStyle) {
         if let Some(value) = named {
             let _ = write!(properties, "<w:highlight w:val=\"{value}\"/>");
         } else if hex.len() == 6 && hex.chars().all(|character| character.is_ascii_hexdigit()) {
-            let _ = write!(properties, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{hex}\"/>");
+            let _ = write!(
+                properties,
+                "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{hex}\"/>"
+            );
         }
     }
     match style.vertical_align {
@@ -1092,8 +1251,12 @@ fn append_section_properties(
         );
     }
     if let Some(parts) = header_footer {
-        xml.push_str(&parts.header_reference());
-        xml.push_str(&parts.footer_reference());
+        if let Some(header) = &parts.header {
+            xml.push_str(&header.reference("header"));
+        }
+        if let Some(footer) = &parts.footer {
+            xml.push_str(&footer.reference("footer"));
+        }
     }
     xml.push_str("</w:sectPr>");
 }
@@ -1193,10 +1356,17 @@ fn build_content_types_xml<'a>(
             "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
         );
     }
-    if header_footer.is_some() {
-        xml.push_str(
-            r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#,
-        );
+    if let Some(parts) = header_footer {
+        if parts.header.is_some() {
+            xml.push_str(
+                r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>"#,
+            );
+        }
+        if parts.footer.is_some() {
+            xml.push_str(
+                r#"<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>"#,
+            );
+        }
     }
     xml.push_str("</Types>");
     xml
@@ -1212,6 +1382,7 @@ fn build_root_relationships_xml() -> String {
 fn build_document_relationships_xml<'a>(
     relationships: impl Iterator<Item = (&'a str, &'a str)>,
     header_footer: Option<&HeaderFooterParts>,
+    document: &DocumentModel,
 ) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1221,17 +1392,22 @@ fn build_document_relationships_xml<'a>(
         let _ = write!(xml, "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{}\"/>", xml_escape(id), xml_escape(target));
     }
     if let Some(parts) = header_footer {
-        let _ = write!(
-            xml,
-            "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>",
-            xml_escape(&parts.header_rid)
-        );
-        let _ = write!(
-            xml,
-            "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>",
-            xml_escape(&parts.footer_rid)
-        );
+        if let Some(header) = &parts.header {
+            let _ = write!(
+                xml,
+                "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>",
+                xml_escape(&header.relationship_id)
+            );
+        }
+        if let Some(footer) = &parts.footer {
+            let _ = write!(
+                xml,
+                "<Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>",
+                xml_escape(&footer.relationship_id)
+            );
+        }
     }
+    references::append_link_relationships(&mut xml, document);
     xml.push_str("</Relationships>");
     xml
 }
@@ -1247,10 +1423,10 @@ fn media_extension(content_type: &str) -> Option<&'static str> {
 }
 
 fn read_part<R: Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+    archive: &mut ImportArchive<R>,
     name: &'static str,
 ) -> Result<Option<String>, DocxError> {
-    let Some(buf) = read_part_bytes(archive, name)? else {
+    let Some(buf) = archive.read_xml_part(name)? else {
         return Ok(None);
     };
     String::from_utf8(buf)
@@ -1259,15 +1435,8 @@ fn read_part<R: Read + std::io::Seek>(
 }
 
 fn read_part_bytes<R: Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+    archive: &mut ImportArchive<R>,
     name: &str,
 ) -> Result<Option<Vec<u8>>, DocxError> {
-    let mut file = match archive.by_name(name) {
-        Ok(file) => file,
-        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let mut buf = Vec::with_capacity(file.size() as usize);
-    file.read_to_end(&mut buf)?;
-    Ok(Some(buf))
+    archive.read_part(name)
 }

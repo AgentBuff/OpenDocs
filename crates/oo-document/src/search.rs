@@ -366,6 +366,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         let matches = find_text(&document, "路线图", DocumentSearchOptions::default());
         assert_eq!(matches.len(), 4);
@@ -399,6 +400,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         assert_eq!(
             find_text(&document, "alpha", DocumentSearchOptions::default()).len(),
@@ -464,6 +466,7 @@ mod tests {
                 }],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             "路线图",
             DocumentSearchOptions::default(),
@@ -492,6 +495,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         assert_eq!(
             find_text(&document, "aa", DocumentSearchOptions::default()).len(),

@@ -3,10 +3,11 @@
  *
  * The screen editor owns chrome (topbar, toolbar, gutters, status). Printing
  * or PDF export must project only the canonical page surface: white paper,
- * block content in flow, no interactive affordances. This file intentionally
- * uses plain @media print without a paged.js dependency — true pagination
- * preview remains a future Canvas renderer per ADR-0002.
+ * block content in flow, no interactive affordances. The system print dialog uses these paged-media rules.
+ * The in-editor preview measures a read-only DOM flow at the section paper width.
  */
+
+.code-block__print { display: none; }
 
 @media print {
   @page {
@@ -15,12 +16,26 @@
     margin: 18mm 16mm;
   }
 
+  .editor > :not(.editor__workspace),
+  .editor__workspace > :not(.editor__surface),
+  body:has(.editor) > :not(:has(.editor)):not(.document-preview-print),
+  .block-table__selection-layer,
+  .block-table__selection-toolbar,
+  .block-table__row-selector,
+  .block-table__column-selector,
+  .block-table__corner-selector,
+  .block-image__resize-handles,
+  .block-image__crop-overlay,
+  .block-image__toolbar,
+  .block-image__tool-panel,
   .editor__topbar,
   .editor__toolbar,
   .editor__status,
   .block-row__gutter,
   .block-row__menu,
   .block-table__controls,
+  .code-block__body,
+  .code-block__resize-handle,
   .code-block__toolbar,
   .code-block__gutter,
   .presentation-studio__file-input,
@@ -46,6 +61,26 @@
     color: #000000 !important;
   }
 
+  html:has(.editor), body:has(.editor), #root:has(.editor), .editor,
+  .editor__workspace, .editor__workspace > .editor__surface, .block-editor__stage {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: white !important;
+  }
+
+  .block-attachment a, .block-attachment > svg { display: none; }
+  .block-attachment { outline: none !important; }
+  .code-block__print { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .code-block { height: auto !important; overflow: visible !important; }
+
+  .block-editor__virtual-slot { contain: none !important; }
   .block-editor__page {
     box-shadow: none !important;
     margin: 0 !important;
@@ -53,6 +88,8 @@
     width: auto !important;
     min-height: auto !important;
     background: #ffffff !important;
+    border: 0 !important;
+    color: #000 !important;
     break-after: page;
   }
 
@@ -61,9 +98,9 @@
   .block-editor__header,
   .block-editor__footer { color: #000000 !important; }
 
-  .block-row {
-    break-inside: avoid-page;
-  }
+  .block-editor__header, .block-editor__footer { margin: 0; }
+  .block-row { break-inside: auto; }
+  .block-table tr, .block-image { break-inside: avoid; }
 
   .block-row__content {
     caret-color: transparent;

@@ -3,8 +3,10 @@ import type { DocumentBlockKind } from "@open-office/schema/artifact";
 /** 工具栏、快捷键和块菜单共享的能力注册表。能力只声明一次，渲染器不创建业务命令。 */
 export interface EditorActionContext {
   hasActiveBlock: boolean;
-  /** Inline range commands require a non-empty native text selection. */
+  /** Existing text ranges are formatted through canonical range commands. */
   hasTextSelection: boolean;
+  /** A collapsed editable caret can set ephemeral attributes for subsequent input. */
+  hasTextCaret?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   onBold: () => void;
@@ -44,6 +46,7 @@ interface EditorAction {
 
 const activeBlock = (context: EditorActionContext) => context.hasActiveBlock;
 const textSelection = (context: EditorActionContext) => context.hasActiveBlock && context.hasTextSelection;
+const textTarget = (context: EditorActionContext) => context.hasActiveBlock && (context.hasTextSelection || context.hasTextCaret === true);
 
 export const actionRegistry = {
   undo: {
@@ -64,45 +67,45 @@ export const actionRegistry = {
     id: "bold",
     title: "加粗",
     shortcut: "Mod+B",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onBold(),
   },
   italic: {
     id: "italic",
     title: "斜体",
     shortcut: "Mod+I",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onItalic(),
   },
   underline: {
     id: "underline",
     title: "下划线",
     shortcut: "Mod+U",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onUnderline(),
   },
   strike: {
     id: "strike",
     title: "删除线",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onStrike(),
   },
   superscript: {
     id: "superscript",
     title: "上标",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onVerticalAlign("superscript"),
   },
   subscript: {
     id: "subscript",
     title: "下标",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onVerticalAlign("subscript"),
   },
   clearFormat: {
     id: "clearFormat",
     title: "清除格式",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onClearFormat(),
   },
   formatPainter: {
@@ -114,13 +117,13 @@ export const actionRegistry = {
   increaseFontSize: {
     id: "increaseFontSize",
     title: "增大字号",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onFontSizeAdjust(1),
   },
   decreaseFontSize: {
     id: "decreaseFontSize",
     title: "减小字号",
-    isEnabled: textSelection,
+    isEnabled: textTarget,
     run: (context) => context.onFontSizeAdjust(-1),
   },
   selectAll: {

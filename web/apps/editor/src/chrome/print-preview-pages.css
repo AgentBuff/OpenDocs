@@ -1,0 +1,24 @@
+.document-preview-print { display: none; }
+
+@media print {
+  body:has(> #document-preview-print) > :not(#document-preview-print) { display: none !important; }
+  body:has(> #document-preview-print) > #document-preview-print { display: block !important; }
+  body:has(> .document-preview-print), html:has(.document-preview-print) {
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+  .document-preview-print .document-preview__paper {
+    display: block;
+    position: relative;
+    margin: 0;
+    transform: none !important;
+    box-shadow: none;
+    break-after: page;
+    break-inside: avoid;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .document-preview-print .document-preview__paper:last-child { break-after: auto; }
+}

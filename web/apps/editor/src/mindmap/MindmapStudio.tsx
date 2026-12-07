@@ -36,7 +36,11 @@ import { MINDMAP_THEMES, mindmapTheme, mindmapBranchColors, nodeThemeColors } fr
 import { createMindmapSpatialIndex, intersects, queryMindmapViewport } from "./viewport-index.js";
 import { MindmapProjectionScheduler, ProjectionCancelledError } from "./projection-scheduler.js";
 import { parseMindmapPresence, parseMindmapRevisionNotice, type MindmapRevisionNotice } from "./collaboration-stream.js";
-import { api, ApiRequestError } from "../api.js";
+import { api } from "../api.js";
+import { useOfflineArtifactSession } from "../hooks/useOfflineArtifactSession.js";
+import { useArtifactCapabilities } from "../hooks/useArtifactCapabilities.js";
+import { OfflineSyncPanel } from "../chrome/OfflineSyncPanel.js";
+import { ArtifactInputDraftProvider, artifactInputDraftKeys } from "../runtime/artifactInputDrafts.js";
 import {
   buildMindmapIndex,
   buildPasteCommands,
@@ -84,6 +88,8 @@ const SHAPE_LABELS: Array<[MindmapNodeShape, string]> = [
 let fallbackClipboard = "";
 
 export function MindmapStudio({ id, title, importWarnings = [], onBack }: MindmapStudioProps) {
+  const { session: offlineSession, state: offlineState } = useOfflineArtifactSession(id, "mindmap", "mindmap-web");
+  const { availableCapabilities: capabilities } = useArtifactCapabilities("mindmap");
   const viewportRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const projectionScheduler = useRef(new MindmapProjectionScheduler());
@@ -124,8 +130,8 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
   const lastPresenceAt = useRef(0);
   const [remotePresence, setRemotePresence] = useState<readonly PresentationPresenceParticipant[]>([]);
   const [viewportSize, setViewportSize] = useState({ width: 1200, height: 800 });
-  const [capabilities, setCapabilities] = useState<ReadonlySet<string>>(new Set());
 
+  const restoredDraftOwner = useRef<string | null>(null);
   const model = snapshot?.artifact.payload.kind === "mindmap" ? snapshot.artifact.payload.data : null;
   const index = useMemo(() => buildMindmapIndex(model), [model]);
   const branchColors = useMemo(() => mindmapBranchColors(model), [model]);
@@ -175,10 +181,10 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
     const requestId = ++loadRequestId.current;
     try {
       setError(null);
-      const [nextSnapshot, history] = await Promise.all([
-        api.getArtifact(id),
-        api.getHistoryState(id),
-      ]);
+      const current = offlineSession.readState();
+      const nextSnapshot = current.snapshot;
+      if (!nextSnapshot) return;
+      const history = { canUndo: current.canUndo || current.canUndoPending, canRedo: current.canRedo || current.canRedoPending };
       if (nextSnapshot.artifact.kind !== "mindmap" || nextSnapshot.artifact.payload.kind !== "mindmap") {
         throw new Error("这个文件不是思维脑图");
       }
@@ -193,7 +199,7 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
       projectionRef.current = nextProjection;
       setCanUndo(history.canUndo);
       setCanRedo(history.canRedo);
-      setSyncText(`已同步 · 版本 ${nextSnapshot.artifact.revision}`);
+      setSyncText(`${current.pendingCount ? "更改已保存在本机，等待同步" : current.offline ? "离线副本" : "已同步"} · 版本 ${nextSnapshot.artifact.revision}`);
       setSelectedIds((current) => current.filter((nodeId) => nextSnapshot.artifact.payload.kind === "mindmap" && nextSnapshot.artifact.payload.data.nodes.some((node) => node.id === nodeId)));
       setPrimaryId((current) => current && nextSnapshot.artifact.payload.kind === "mindmap" && nextSnapshot.artifact.payload.data.nodes.some((node) => node.id === current) ? current : null);
       setSelectedEdgeId((current) => current && nextSnapshot.artifact.payload.kind === "mindmap" && nextSnapshot.artifact.payload.data.edges.some((edge) => edge.id === current) ? current : null);
@@ -212,70 +218,37 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
     } finally {
       if (requestId === loadRequestId.current) setBusy(false);
     }
-  }, [id, theme]);
+  }, [id, theme, offlineSession]);
 
-  useEffect(() => { void load(theme); }, [id, theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void load(theme); }, [load, theme, offlineState.snapshot, offlineState.canUndo, offlineState.canRedo, offlineState.canUndoPending, offlineState.canRedoPending]);
 
   useEffect(() => () => projectionScheduler.current.dispose(), []);
 
-  useEffect(() => {
-    let disposed = false;
-    void api.capabilities().then((catalog) => {
-      if (disposed) return;
-      const mindmap = catalog.artifacts.find((artifact) => artifact.kind === "mindmap");
-      setCapabilities(new Set(mindmap?.commands.map((command) => command.typeId) ?? []));
-    }).catch((reason) => {
-      if (!disposed) setError(errorMessage(reason));
-    });
-    return () => { disposed = true; };
-  }, []);
-
   const submit = useCallback(async (commands: MindmapCommandInput[], origin: ArtifactCommandEnvelope["origin"] = "local") => {
-    if (!snapshot || commands.length === 0) return false;
-    const transactionId = randomId();
-    setBusy(true);
-    setSyncText("正在保存…");
-    setError(null);
+    if (!offlineSession.readState().snapshot || commands.length === 0) return false;
+    setBusy(true); setError(null);
     try {
-      const result = await api.submitTransaction(id, {
-        protocolVersion: 1,
-        transactionId,
-        intentId: randomId(),
-        artifactId: id,
-        actorId: "dev-user",
-        baseRevision: snapshot.artifact.revision,
-        origin,
-        commands: commands.map((command) => ({ commandId: randomId(), ...command })),
-      });
-      setCanUndo(result.canUndo);
-      setCanRedo(result.canRedo);
-      await load(theme);
-      return true;
-    } catch (reason) {
-      setError(errorMessage(reason));
-      setSyncText("保存失败");
-      if (reason instanceof ApiRequestError && reason.status === 409) await load(theme);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }, [id, load, snapshot, theme]);
+      const accepted = await offlineSession.submit(commands, origin === "undo" || origin === "redo" ? origin : "local");
+      if (accepted) await load(theme);
+      return accepted;
+    } catch (reason) { setError(errorMessage(reason)); return false; }
+    finally { setBusy(false); }
+  }, [offlineSession, load, theme]);
 
   const history = useCallback(async (action: "undo" | "redo") => {
-    if (!snapshot) return;
     setBusy(true);
-    setSyncText(action === "undo" ? "正在撤销…" : "正在重做…");
-    try {
-      const result = await api.submitMindmapHistory(id, action, snapshot.artifact.revision);
-      setCanUndo(result.canUndo);
-      setCanRedo(result.canRedo);
-      await load(theme);
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setBusy(false);
-    }
-  }, [id, load, snapshot, theme]);
+    try { await offlineSession.submitHistory(action); await load(theme); }
+    catch (reason) { setError(errorMessage(reason)); }
+    finally { setBusy(false); }
+  }, [offlineSession, load, theme]);
+
+  useEffect(() => {
+    if (!model || restoredDraftOwner.current === `${id}:${offlineState.ownerId}`) return;
+    restoredDraftOwner.current = `${id}:${offlineState.ownerId}`;
+    const keys = artifactInputDraftKeys(id, offlineState.ownerId);
+    const target = model.nodes.find(node => keys.includes(`mindmap:${node.id}`));
+    if (target) { setSelectedIds([target.id]); setPrimaryId(target.id); setEditingId(target.id); }
+  }, [model, id, offlineState.ownerId]);
 
   const focusNode = useCallback((nodeId: string) => {
     const node = layoutById.get(nodeId);
@@ -385,12 +358,18 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
   }, [busy, index, model, revealCommands, selected, submit]);
 
   const replaceNodeText = useCallback(async (nodeId: string, content: RichText) => {
-    setEditingId(null);
-    if (JSON.stringify(content) === JSON.stringify(index.nodeById.get(nodeId)?.content)) return;
-    await submit([{
+    if (JSON.stringify(content) === JSON.stringify(index.nodeById.get(nodeId)?.content)) {
+      setEditingId(null);
+      return true;
+    }
+    const committed = await submit([{
       typeId: "mindmap.replaceNodeText",
       payload: { type: "replaceNodeText", nodeId, content },
     }]);
+    // Keep the editor and its draft mounted after a rejected/offline commit.
+    // Closing first discards the only recoverable copy of the user's input.
+    if (committed) setEditingId((current) => current === nodeId ? null : current);
+    return committed;
   }, [index, submit]);
 
   const patchNodeText = useCallback(async (nodeId: string, draft: RichText, range: TextRange, patch: InlineStylePatch) => {
@@ -400,7 +379,7 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
       commands.push({ typeId: "mindmap.replaceNodeText", payload: { type: "replaceNodeText", nodeId, content: draft } });
     }
     commands.push({ typeId: "mindmap.patchNodeTextRange", payload: { type: "patchNodeTextRange", nodeId, range, patch } });
-    await submit(commands);
+    return submit(commands);
   }, [index, submit]);
 
   const deleteSelection = useCallback(async () => {
@@ -689,7 +668,7 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
       const notice = parseMindmapRevisionNotice(event.data, id, streamedRevision.current);
       if (!notice) return;
       streamedRevision.current = notice.revision;
-      void load(theme, notice);
+      void offlineSession.refresh().then(() => load(theme, notice));
     };
     const onPresence = (event: MessageEvent<string>) => {
       const participants = parseMindmapPresence(event.data, id, presenceSessionId.current);
@@ -698,7 +677,7 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
     source.addEventListener("revision", onRevision as EventListener);
     source.addEventListener("presence", onPresence as EventListener);
     return () => source.close();
-  }, [id, load, snapshot?.artifact.revision, theme]);
+  }, [id, load, snapshot?.artifact.revision, theme, offlineSession]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -786,16 +765,17 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
-  if (busy && !snapshot) return <div className="mindmap-status">正在打开思维脑图…</div>;
-  if (!model || !projection) return <div className="mindmap-status"><p>{error ?? "无法打开思维脑图"}</p><button onClick={() => { setBusy(true); void load(theme); }}>重试</button><button onClick={onBack}>返回</button></div>;
+  if ((busy || offlineState.loading) && !snapshot) return <div className="mindmap-status">正在打开思维脑图…</div>;
+  if (!model || !projection) return <div className="mindmap-status"><p>{error ?? offlineState.error ?? "无法打开思维脑图"}</p><button onClick={() => { setBusy(true); void offlineSession.open().then(() => load(theme)); }}>重试</button><button onClick={onBack}>返回</button></div>;
 
   return (
+    <ArtifactInputDraftProvider artifactId={id} ownerId={offlineState.ownerId}>
     <div className={`mindmap-studio mindmap-studio--${theme}`} tabIndex={-1}>
       <header className="mindmap-topbar">
         <button className="mindmap-back" onClick={onBack} aria-label="返回文件列表" title="返回文件列表"><Icon name="arrow-left" size={18} /></button>
         <span className="mindmap-file-icon"><Icon name="mindmap" size={19} /></span>
         <strong title={title}>{title}</strong>
-        <span className="mindmap-sync" title={syncText}><Icon name={error ? "history" : "check"} size={14} />{busy ? "处理中…" : error ? "同步失败" : "已保存"}</span>
+        <span className="mindmap-sync" title={syncText}><Icon name={error ? "history" : "check"} size={14} />{busy ? "处理中…" : offlineState.pendingCount ? "待同步" : offlineState.offline ? "离线副本" : error ? "同步失败" : "已保存"}</span>
         <span className="mindmap-topbar__grow" />
         <label className="mindmap-theme-label"><span>显示</span>
           <select aria-label="显示主题" value={theme} onChange={(event) => setTheme(event.target.value as ViewTheme)}>
@@ -817,6 +797,7 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
           <button className="mindmap-export-trigger"><Icon name="download" size={16} /><span>导出</span><Icon name="arrow-down" size={12} /></button>
         </Popover>
       </header>
+      <OfflineSyncPanel session={offlineSession} />
       <div className="mindmap-toolbar" role="toolbar" aria-label="思维脑图工具栏">
         <div className="mindmap-toolbar__group" role="group" aria-label="视图与历史">
           <MindmapTool icon="bullet-list" label="大纲" aria-pressed={outlineOpen} onClick={() => { setOutlineOpen(!outlineOpen); if (window.innerWidth <= 900) setInspectorOpen(false); }} />
@@ -934,8 +915,8 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
                       content={node.content ?? richText("")}
                       disabled={busy || !capabilities.has("mindmap.replaceNodeText")}
                       patchDisabled={busy || !capabilities.has("mindmap.patchNodeTextRange")}
-                      onCommit={(content) => void replaceNodeText(node.id, content)}
-                      onPatch={(draft, range, patch) => void patchNodeText(node.id, draft, range, patch)}
+                      onCommit={(content) => replaceNodeText(node.id, content)}
+                      onPatch={(draft, range, patch) => patchNodeText(node.id, draft, range, patch)}
                       onCancel={() => setEditingId(null)}
                     />
                   ) : <>
@@ -982,6 +963,7 @@ export function MindmapStudio({ id, title, importWarnings = [], onBack }: Mindma
       {importNotice && <p className="mindmap-import-notice" role="status" onClick={() => setImportNotice(null)}>{importNotice}</p>}
       {error && <p className="mindmap-error" onClick={() => setError(null)}>{error}</p>}
     </div>
+    </ArtifactInputDraftProvider>
   );
 }
 

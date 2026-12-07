@@ -172,6 +172,7 @@ async fn capabilities_expose_only_implemented_document_commands() {
         "document.insertTodo",
         "document.insertLink",
         "document.insertDivider",
+        "document.insertAttachment",
     ] {
         assert!(
             commands.iter().any(|command| command["typeId"] == type_id),
@@ -205,7 +206,7 @@ async fn capabilities_expose_only_implemented_document_commands() {
         (
             "whiteboard",
             "preview",
-            "planned",
+            "stable",
             "unsupported",
             "unsupported",
             "planned",
@@ -943,6 +944,7 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "document.insertTodo",
         "document.insertLink",
         "document.insertDivider",
+        "document.insertAttachment",
         "document.setBlockPresentation",
         "document.patchInlineRange",
         "document.deleteBlock",
@@ -953,6 +955,12 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "document.deleteSection",
         "document.upsertNote",
         "document.deleteNote",
+        "document.upsertBookmark",
+        "document.deleteBookmark",
+        "document.upsertCaption",
+        "document.deleteCaption",
+        "document.upsertCrossReference",
+        "document.deleteCrossReference",
         "document.formatTableCells",
         "document.setTableBorders",
         "document.applyTableBorderPreset",
@@ -1018,6 +1026,7 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "whiteboard.setCamera",
         "whiteboard.panCamera",
         "whiteboard.zoomCamera",
+        "whiteboard.history",
     ];
     const MINDMAP_COMMANDS: &[&str] = &[
         "mindmap.setSettings",
@@ -2308,6 +2317,24 @@ async fn collaborator_roles_enforce_the_full_matrix() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT, "{user}");
     }
+    for (user, role) in [
+        ("dev-user", "owner"),
+        ("viewer-1", "viewer"),
+        ("editor-1", "editor"),
+    ] {
+        let (status, body) = app
+            .json(request_with_user(
+                user,
+                "GET",
+                format!("/api/artifacts/{id}/access"),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["artifactId"], id);
+        assert_eq!(body["role"], role);
+        assert!(body.get("collaborators").is_none());
+    }
     // Invalid role rejected.
     let bad_role = app
         .router
@@ -2793,7 +2820,7 @@ async fn document_reviews_and_presence_use_stable_non_snapshot_references() {
         .await;
     assert_eq!(status, StatusCode::OK, "commit: {commit}");
 
-    let anchor = json!({"blockId": block_id, "start": 1, "end": 3, "revision": 2});
+    let anchor = json!({"version": 2, "revision": 2, "ranges": [{"blockId": block_id, "start": 1, "end": 3}]});
     let (status, comments) = app
         .json(
             Request::post(format!("/api/artifacts/{id}/reviews"))
@@ -2815,6 +2842,52 @@ async fn document_reviews_and_presence_use_stable_non_snapshot_references() {
         "reviewer"
     );
 
+    let reply = |body: &str| {
+        Request::post(format!("/api/artifacts/{id}/reviews/comment-1/messages"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"messageId":"reply-stable","body":body,"mentions":["reviewer"]}).to_string(),
+            ))
+            .unwrap()
+    };
+    let (first, replay) = tokio::join!(app.send(reply("收到")), app.send(reply("收到")));
+    assert_eq!(
+        (first.0, replay.0),
+        (StatusCode::CREATED, StatusCode::CREATED)
+    );
+    assert_eq!(
+        app.send(reply("另一个请求")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let set_state = |state: &str, version: u64| {
+        Request::patch(format!("/api/artifacts/{id}/reviews/comment-1"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"state":state,"expectedStateVersion":version}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        app.send(set_state("resolved", 0)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(set_state("resolved", 0)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(set_state("open", 1)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(set_state("resolved", 0)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, page) = app.json(get(&format!("/api/artifacts/{id}/reviews"))).await;
+    assert_eq!(page["threads"][0]["stateVersion"], 2);
+    assert_eq!(page["threads"][0]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(page["revision"], 2);
+
     let (status, suggestions) = app
         .json(
             Request::post(format!("/api/artifacts/{id}/suggestions"))
@@ -2832,6 +2905,37 @@ async fn document_reviews_and_presence_use_stable_non_snapshot_references() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "suggestions: {suggestions}");
     assert_eq!(suggestions["threads"].as_array().unwrap().len(), 2);
+
+    // Failure after the review decision is written must roll back both the
+    // decision and the new snapshot. A later retry can still commit exactly once.
+    sqlx::query("CREATE TRIGGER fail_review_commit BEFORE INSERT ON artifact_transactions BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+        .execute(&app.pool).await.unwrap();
+    let accept = || {
+        Request::patch(format!("/api/artifacts/{id}/reviews/suggestion-1"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"state":"accepted","expectedStateVersion":0}).to_string(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        app.send(accept()).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let (_, after_failure) = app.json(get(&format!("/api/artifacts/{id}/reviews"))).await;
+    assert_eq!(after_failure["revision"], 2);
+    let suggestion = after_failure["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["threadId"] == "suggestion-1")
+        .unwrap();
+    assert_eq!(suggestion["state"], "open");
+    assert_eq!(suggestion["stateVersion"], 0);
+    sqlx::query("DROP TRIGGER fail_review_commit")
+        .execute(&app.pool)
+        .await
+        .unwrap();
 
     let (status, body) = app
         .send(
@@ -2939,4 +3043,185 @@ async fn document_reviews_and_presence_use_stable_non_snapshot_references() {
     let snapshot_text = persisted_snapshot.to_string();
     assert!(!snapshot_text.contains("comment-1"));
     assert!(!snapshot_text.contains("remote-browser"));
+}
+
+#[tokio::test]
+async fn cross_paragraph_reviews_preserve_snapshot_and_reject_changed_references() {
+    let app = TestApp::new().await;
+    let (_, meta) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind":"document","title":"Cross paragraph"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    let id = meta["id"].as_str().unwrap();
+    let (_, initial) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    let first = initial["artifact"]["payload"]["data"]["blocks"][0].clone();
+    let first_id = first["id"].as_str().unwrap();
+    let mut commands = vec![
+        json!({"type":"replaceBlockText","blockId":first_id,"content":{"text":"A中🙂Z","runs":[]}}),
+    ];
+    for (index, (block_id, text)) in [
+        ("review-empty", ""),
+        ("review-last", "尾文字"),
+        ("review-other", "other"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut block = first.clone();
+        block["id"] = json!(block_id);
+        block["content"]["text"] = json!(text);
+        commands.push(json!({"type":"insertBlock","block":block,"index":index+1}));
+    }
+    let transaction = |revision: u64, name: &str, payloads: Vec<Value>| {
+        transaction_request(
+            id,
+            json!({
+                "protocolVersion":1,"transactionId":name,"intentId":name,"artifactId":id,"actorId":"review-test","baseRevision":revision,"origin":"local",
+                "commands":payloads.into_iter().enumerate().map(|(index,payload)| json!({"commandId":format!("{name}-{index}"),"typeId":format!("document.{}",payload["type"].as_str().unwrap()),"payload":payload})).collect::<Vec<_>>()
+            }),
+        )
+    };
+    let (status, seeded) = app
+        .json(transaction(1, "review-cross-seed", commands))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seeded}");
+    let (_, before) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    let anchor = json!({"version":2,"revision":2,"ranges":[{"blockId":first_id,"start":1,"end":4},{"blockId":"review-empty","start":0,"end":0},{"blockId":"review-last","start":0,"end":2}]});
+    let request = json!({"threadId":"cross-comment","messageId":"cross-message","anchor":anchor,"body":"跨段批注 @reviewer","mentions":["reviewer"]});
+    let post = |body: &Value, suffix: &str| {
+        Request::post(format!("/api/artifacts/{id}/{suffix}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let ((status, created), (replay_status, replayed)) = tokio::join!(
+        app.json(post(&request, "reviews")),
+        app.json(post(&request, "reviews")),
+    );
+    assert_eq!(replay_status, StatusCode::CREATED, "{replayed}");
+    assert_eq!(replayed["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["threads"][0]["anchor"]["ranges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(created["threads"][0]["quotedText"], "中🙂Z\n\n尾文");
+    let (_, after) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    assert_eq!(
+        before, after,
+        "comments must never enter the Artifact snapshot"
+    );
+    let (status, retried) = app.json(post(&request, "reviews")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(retried["threads"].as_array().unwrap().len(), 1);
+    let mut mismatched = request.clone();
+    mismatched["body"] = json!("different intent");
+    assert_eq!(
+        app.send(post(&mismatched, "reviews")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut skipped = request.clone();
+    skipped["threadId"] = json!("skip-empty");
+    skipped["messageId"] = json!("skip-message");
+    skipped["anchor"]["ranges"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    assert_eq!(
+        app.send(post(&skipped, "reviews")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut suggestion = request.clone();
+    suggestion["threadId"] = json!("cross-suggestion");
+    suggestion["messageId"] = json!("cross-suggestion-message");
+    suggestion["suggestion"] = json!({"originalText":"中🙂Z\n\n尾文","replacement":"replacement"});
+    assert_eq!(
+        app.send(post(&suggestion, "suggestions")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, body) = app.json(transaction(2, "review-other-change", vec![json!({"type":"replaceBlockText","blockId":"review-other","content":{"text":"unrelated change","runs":[]}})])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = app.json(get(&format!("/api/artifacts/{id}/reviews"))).await;
+    assert_eq!(page["threads"][0]["anchorState"], "current");
+    assert_eq!(page["threads"][0]["anchor"]["revision"], 3);
+    let (status, retried) = app.json(post(&request, "reviews")).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "lost response retry after later revision: {retried}"
+    );
+    assert_eq!(retried["threads"].as_array().unwrap().len(), 1);
+    let mut stale = request.clone();
+    stale["threadId"] = json!("new-stale-comment");
+    stale["messageId"] = json!("new-stale-message");
+    assert_eq!(
+        app.send(post(&stale, "reviews")).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = app.json(transaction(3, "review-anchor-change", vec![json!({"type":"replaceBlockText","blockId":first_id,"content":{"text":"A另🙂Z","runs":[]}})])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = app.json(get(&format!("/api/artifacts/{id}/reviews"))).await;
+    assert_eq!(page["threads"][0]["anchorState"], "stale");
+    assert!(page["threads"][0]["anchor"].is_null());
+    assert_eq!(page["threads"][0]["quotedText"], "中🙂Z\n\n尾文");
+    let (status, body) = app
+        .json(transaction(
+            4,
+            "review-anchor-delete",
+            vec![json!({"type":"deleteBlock","blockId":"review-empty"})],
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, page) = app.json(get(&format!("/api/artifacts/{id}/reviews"))).await;
+    assert_eq!(page["threads"][0]["anchorState"], "detached");
+    assert!(page["threads"][0]["anchor"].is_null());
+    let mut multi = request.clone();
+    multi["threadId"] = json!("multi-accept");
+    multi["messageId"] = json!("multi-msg");
+    multi["anchor"]["revision"] = json!(5);
+    multi["anchor"]["ranges"].as_array_mut().unwrap().remove(1);
+    multi["suggestion"] = json!({"originalText":"另🙂Z\n尾文","replacement":"修改\n末"});
+    let (status, page) = app.json(post(&multi, "suggestions")).await;
+    assert_eq!(status, StatusCode::CREATED, "{page}");
+    let accept = || {
+        Request::patch(format!("/api/artifacts/{id}/reviews/multi-accept"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"state":"accepted","expectedStateVersion":0}"#,
+            ))
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert_eq!(app.send(accept()).await.0, StatusCode::NO_CONTENT);
+    }
+    let (_, after) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    assert_eq!(after["artifact"]["revision"], 6);
+    let blocks = after["artifact"]["payload"]["data"]["blocks"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        blocks.iter().find(|b| b["id"] == first_id).unwrap()["content"]["text"],
+        "A修改"
+    );
+    assert_eq!(
+        blocks.iter().find(|b| b["id"] == "review-last").unwrap()["content"]["text"],
+        "末字"
+    );
 }

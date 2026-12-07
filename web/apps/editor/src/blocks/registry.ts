@@ -8,7 +8,7 @@ import type { EditorSelection } from "../interaction/types.js";
 import type { InteractionStore } from "../interaction/interactionStore.js";
 
 /** Renderer slot names are stable product capabilities, not DOM component names. */
-export type BlockRendererKey = "content" | "divider" | "table" | "image" | "code";
+export type BlockRendererKey = "content" | "divider" | "table" | "image" | "attachment" | "code";
 
 export interface BlockRendererProps {
   block: DocumentBlock;
@@ -113,7 +113,7 @@ export function createBlockRegistry(definitions: readonly BlockDefinition[]): Bl
     throw new Error("block registry requires a fallback definition");
   }
   for (const definition of definitions) {
-    if ((definition.key === "image" || definition.key === "table" || definition.key === "code") && !definition.behavior) {
+    if ((definition.key === "image" || definition.key === "attachment" || definition.key === "table" || definition.key === "code") && !definition.behavior) {
       throw new Error(`原子块必须声明交互行为: ${definition.key}`);
     }
   }

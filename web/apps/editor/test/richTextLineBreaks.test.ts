@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { InlineStyle, RichText } from "@open-office/schema/artifact";
 
-import { richTextFromHtml, richTextToDom } from "../src/blocks/richText.js";
+import { richTextEquals, richTextFromHtml, richTextToDom } from "../src/blocks/richText.js";
 import { scalarOffsetWithin } from "../src/utils/blockSelection.js";
 
 function plainStyle(): InlineStyle {
@@ -47,6 +47,13 @@ function render(text: string): HTMLDivElement {
  * silently glued the two lines together in the model.
  */
 describe("richText line breaks", () => {
+  it("treats implicit and explicit default runs as the same edit", () => {
+    expect(richTextEquals(parse("hello"), { text: "hello", runs: [] })).toBe(true);
+    expect(richTextEquals(parse("<strong>hello</strong>"), { text: "hello", runs: [] })).toBe(false);
+    expect(richTextEquals(parse("hello"), { text: "hello", runs: [
+      { start: 0, end: 2, style: plainStyle() }, { start: 2, end: 5, style: plainStyle() },
+    ] })).toBe(true);
+  });
   it("reads a browser-inserted <div> split as a line break", () => {
     expect(parse("ab<div>c</div>").text).toBe("ab\nc");
   });

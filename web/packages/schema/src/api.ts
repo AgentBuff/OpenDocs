@@ -41,6 +41,7 @@ export interface DocumentPrintProjection {
   }>;
   footnotes: DocumentNote[];
   endnotes: DocumentNote[];
+  generatedReferences: Array<{ referenceId: string; blockId: string; targetBlockId: string | null; text: string; placement: "before" | "after"; valid: boolean }>;
 }
 
 export interface ArtifactMeta {
@@ -309,13 +310,17 @@ export interface DocumentPresenceUpdate {
   selection?: DocumentPresenceSelection;
 }
 
-export interface DocumentReviewAnchor {
+export interface DocumentReviewRange {
   blockId: string;
   rowId?: string;
   cellId?: string;
   start: number;
   end: number;
+}
+export interface DocumentReviewAnchor {
+  version: 2;
   revision: number;
+  ranges: DocumentReviewRange[];
 }
 export interface DocumentSuggestion { originalText: string; replacement: string; }
 export interface DocumentReviewMessage {
@@ -330,10 +335,12 @@ export interface DocumentReviewThread {
   artifactId: string;
   kind: "comment" | "suggestion";
   state: "open" | "resolved" | "accepted" | "rejected";
+  stateVersion: number;
   authorId: string;
   anchor?: DocumentReviewAnchor;
   anchorState: "current" | "stale" | "detached";
   baseRevision: number;
+  quotedText: string;
   suggestion?: DocumentSuggestion;
   messages: DocumentReviewMessage[];
   createdAt: string;
@@ -656,22 +663,24 @@ export class ArtifactApiClient {
     threadId: string,
     message: { messageId: string; body: string; mentions: string[] },
   ): Promise<void> {
-    await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews/${encodeURIComponent(threadId)}/messages`, {
+    const response = await this.fetcher(`${this.baseUrl}/api/artifacts/${encodeURIComponent(artifactId)}/reviews/${encodeURIComponent(threadId)}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(message),
     });
+    if (!response.ok) await throwApiError(response);
   }
 
   async updateDocumentReview(
     artifactId: string,
     threadId: string,
     state: DocumentReviewThread["state"],
+    expectedStateVersion?: number,
   ): Promise<void> {
     await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews/${encodeURIComponent(threadId)}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ state }),
+      body: JSON.stringify({ state, expectedStateVersion }),
     });
   }
 
@@ -949,10 +958,12 @@ function parseDocumentReviewThread(value: unknown, index: number): DocumentRevie
     artifactId: asString(record.artifactId, `${label}.artifactId`),
     kind,
     state: state as DocumentReviewThread["state"],
+    stateVersion: asNonNegativeInteger(record.stateVersion, `${label}.stateVersion`),
     authorId: asString(record.authorId, `${label}.authorId`),
     ...(anchor ? { anchor } : {}),
     anchorState: anchorState as DocumentReviewThread["anchorState"],
     baseRevision: asNonNegativeInteger(record.baseRevision, `${label}.baseRevision`),
+    quotedText: asString(record.quotedText, `${label}.quotedText`),
     ...(suggestion ? { suggestion } : {}),
     messages: asArray(record.messages, `${label}.messages`).map((message, messageIndex) => {
       const item = asRecord(message, `${label}.messages[${messageIndex}]`);
@@ -969,15 +980,34 @@ function parseDocumentReviewThread(value: unknown, index: number): DocumentRevie
   };
 }
 
-function parseDocumentReviewAnchor(value: unknown, label: string): DocumentReviewAnchor {
+export function parseDocumentReviewAnchor(value: unknown, label = "review anchor"): DocumentReviewAnchor {
   const record = asRecord(value, label);
+  if (record.version !== 2) throw new Error(`${label}.version 必须为2`);
+  const ranges = asArray(record.ranges, `${label}.ranges`);
+  if (!ranges.length || ranges.length > 10_000) throw new Error(`${label}.ranges 数量无效`);
+  const ids = new Set<string>();
   return {
-    blockId: asString(record.blockId, `${label}.blockId`),
-    ...(record.rowId === undefined || record.rowId === null ? {} : { rowId: asString(record.rowId, `${label}.rowId`) }),
-    ...(record.cellId === undefined || record.cellId === null ? {} : { cellId: asString(record.cellId, `${label}.cellId`) }),
-    start: asNonNegativeInteger(record.start, `${label}.start`),
-    end: asNonNegativeInteger(record.end, `${label}.end`),
+    version: 2,
     revision: asNonNegativeInteger(record.revision, `${label}.revision`),
+    ranges: ranges.map((value, index) => {
+      const range = asRecord(value, `${label}.ranges[${index}]`);
+      const identifier = (value: unknown, field: string) => {
+        const result = asString(value, `${label}.${field}`);
+        if (!/^[A-Za-z0-9_.-]{1,128}$/.test(result)) throw new Error(`${label}.${field} 无效`);
+        return result;
+      };
+      const blockId = identifier(range.blockId, "blockId");
+      const rowId = range.rowId === undefined ? undefined : identifier(range.rowId, "rowId");
+      const cellId = range.cellId === undefined ? undefined : identifier(range.cellId, "cellId");
+      if ((rowId === undefined) !== (cellId === undefined)) throw new Error(`${label}.ranges 单元格范围无效`);
+      const key = JSON.stringify([blockId, rowId, cellId]);
+      if (ids.has(key)) throw new Error(`${label}.ranges 重复目标`);
+      ids.add(key);
+      const start = asNonNegativeInteger(range.start, `${label}.start`);
+      const end = asNonNegativeInteger(range.end, `${label}.end`);
+      if (start > end || (index > 0 && start !== 0)) throw new Error(`${label}.ranges 顺序无效`);
+      return { blockId, ...(rowId ? { rowId, cellId } : {}), start, end };
+    }),
   };
 }
 
@@ -1106,6 +1136,12 @@ export function parseDocumentPrintProjection(value: unknown): DocumentPrintProje
     sections,
     footnotes: parseNotes(record.footnotes, "documentPrint.data.footnotes"),
     endnotes: parseNotes(record.endnotes, "documentPrint.data.endnotes"),
+    generatedReferences: asArray(record.generatedReferences, "documentPrint.data.generatedReferences").map((value, index) => {
+      const name = `documentPrint.data.generatedReferences[${index}]`, item = asRecord(value, name);
+      if (item.placement !== "before" && item.placement !== "after") throw new Error(`${name}.placement 无效`);
+      if (typeof item.valid !== "boolean" || typeof item.text !== "string") throw new Error(`${name} 内容无效`);
+      return { referenceId: asNonEmptyString(item.referenceId, `${name}.referenceId`), blockId: asNonEmptyString(item.blockId, `${name}.blockId`), targetBlockId: item.targetBlockId === null ? null : asNonEmptyString(item.targetBlockId, `${name}.targetBlockId`), text: item.text, placement: item.placement, valid: item.valid };
+    }),
   };
 }
 

@@ -93,6 +93,7 @@ export const builtinIcons: Record<IconName, IconRenderer> = {
   divider: (props) => svg({ ...props, children: <path d="M2.5 5h11M2.5 8h11M2.5 11h7" /> }),
   "distribute-horizontal": (props) => svg({ ...props, children: <><path d="M2.5 3v10M13.5 3v10" /><rect x="4" y="5.5" width="2.1" height="5" /><rect x="6.95" y="5.5" width="2.1" height="5" /><rect x="9.9" y="5.5" width="2.1" height="5" /></> }),
   "distribute-vertical": (props) => svg({ ...props, children: <><path d="M3 2.5h10M3 13.5h10" /><rect x="5.5" y="4" width="5" height="2.1" /><rect x="5.5" y="6.95" width="5" height="2.1" /><rect x="5.5" y="9.9" width="5" height="2.1" /></> }),
+  attachment: (props) => svg({ ...props, children: <path d="m10.7 6-4.5 4.5a1.6 1.6 0 0 1-2.3-2.3l5.8-5.8a2.8 2.8 0 0 1 4 4l-7 7a3.9 3.9 0 0 1-5.5-5.5l5.2-5.2" /> }),
   download: (props) => svg({ ...props, children: <><path d="M8 2.5v7" /><path d="m5.2 7.2 2.8 2.8 2.8-2.8" /><path d="M3 11.5v1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1" /></> }),
   delete: (props) => svg({ ...props, children: <><path d="M3.5 5.5v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-7M2.5 4h11M6 4V2.5h4V4M6.5 7v4M9.5 7v4" /></> }),
   "font-decrease": (props) => svg({ ...props, children: <><path d="M4 12 7 4l3 8M5 9.5h4" /><path d="M11.5 10h3" /></> }),

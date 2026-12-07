@@ -1,28 +1,13 @@
 import type { KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 
 import type { DocumentBlock } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { focusBlock } from "../focus.js";
-import { isBlockLevelElement, richTextFromHtml, sliceRichText } from "../richText.js";
-
-/**
- * True when the line the caret sits on has no text — not when the whole block
- * is empty. A quote that grew to `ab` + a blank line must still exit on a
- * second Enter, while `textContent` of that block is still `"ab"`.
- */
-function isCurrentLineEmpty(element: HTMLElement): boolean {
-  const selection = typeof window === "undefined" ? null : window.getSelection();
-  const anchor = selection?.anchorNode ?? null;
-  let line: HTMLElement = element;
-  for (let node: Node | null = anchor; node && node !== element; node = node.parentNode) {
-    if (node instanceof HTMLElement && isBlockLevelElement(node)) {
-      line = node;
-      break;
-    }
-  }
-  return (line.textContent ?? "").trim().length === 0;
-}
+import { richTextFromHtml } from "../richText.js";
+import { readBlockTextRange, restoreBlockTextSelection } from "../../utils/blockSelection.js";
+import { selectedParagraphBlockIds } from "../../toolbar/paragraphCommands.js";
 
 interface ContentBehaviorOptions {
   block: DocumentBlock;
@@ -36,16 +21,11 @@ interface ContentBehaviorOptions {
  * document commands through BlockSessionApi; DOM is used solely as the
  * current RichText projection.
  */
-export function createContentBehavior({ block, blockId, depth, session }: ContentBehaviorOptions) {
+export function createContentBehavior({ block, blockId, session }: ContentBehaviorOptions) {
   const list = block.presentation.list;
   const listKind = list?.kind === "ordered" || list?.kind === "bullet" ? list.kind : null;
-  // Tencent Docs treats quote / callout / todo as well as lists as containers
-  // that the user keeps typing inside until they press Enter on an empty
-  // block. Heading, paragraph, divider, table, etc. are one-shot and break
-  // straight to a paragraph on Enter.
-  // The block kind wins over the list presentation: a quote / callout / todo
-  // whose list styling was never cleared is still a quote for the purpose
-  // of Enter handling.
+  // Quotes/callouts retain soft line breaks. Todos are independent checked
+  // items, so Enter splits them and an empty item exits without adding a block.
   const containerKind =
     block.kind.type === "quote" || block.kind.type === "callout" || block.kind.type === "todo"
       ? block.kind.type
@@ -57,7 +37,28 @@ export function createContentBehavior({ block, blockId, depth, session }: Conten
       if (element) session.updateContent(blockId, richTextFromHtml(element));
     },
     onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return;
+      if (event.key === "Tab" && listKind && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const selection = readBlockTextRange();
+        if (!selection) return;
+        const collapsed = selection.start.blockId === selection.end.blockId && selection.start.offset === selection.end.offset;
+        if (selection.start.offset === 0 || !collapsed || event.shiftKey) {
+          const model = session.readDocumentModel();
+          if (!model) return;
+          event.preventDefault();
+          session.formatParagraphs(selectedParagraphBlockIds(model, selection, blockId, false), { type: "listIndent", delta: event.shiftKey ? -1 : 1 });
+        } else {
+          let focus: { blockId: string; offset: number } | null = null;
+          flushSync(() => { focus = session.replaceTextSelection([{ text: "\t", runs: [] }], selection); });
+          if (focus) {
+            event.preventDefault();
+            const target = focus as { blockId: string; offset: number };
+            focusBlock(target.blockId);
+            restoreBlockTextSelection([{ blockId: target.blockId, start: target.offset, end: target.offset }]);
+          }
+        }
+        return;
+      }
       if (event.key === "Enter" && !event.shiftKey) {
         const element = event.currentTarget;
         // `block.content.text` can lag the DOM by a render — the user has
@@ -65,47 +66,39 @@ export function createContentBehavior({ block, blockId, depth, session }: Conten
         // may not have arrived yet. Read the empty signal from the live
         // contenteditable so a quick Enter keeps typing in the same style
         // instead of dropping out to a paragraph.
-        const empty = isCurrentLineEmpty(element);
-        // Quote / callout / todo grow as a single multi-line block the way
-        // Tencent Docs does it: the line break goes into the rich text
-        // (`\n`, painted as `<br>`) and the block visually grows. Only an
-        // empty line steps back out to a paragraph on Enter.
-        if (containerKind === "quote" || containerKind === "callout" || containerKind === "todo") {
-          if (empty) {
-            event.preventDefault();
-            // Drop the blank line the caret was sitting on so exiting does
-            // not leave a dangling break behind the text.
-            const content = richTextFromHtml(element);
-            const trimmed = content.text.replace(/\n+$/, "");
-            if (trimmed !== content.text) {
-              session.updateContent(blockId, sliceRichText(content, 0, Array.from(trimmed).length));
-            }
-            session.convertBlock(blockId, { type: "paragraph" });
-            const nextId = session.insertAfter(blockId, { type: "paragraph" });
-            requestAnimationFrame(() => focusBlock(nextId ?? blockId));
-          }
-          // Non-empty: let the contentEditable insert a soft line break.
-          // Chrome splits into <div> which richTextFromHtml reads back as
-          // "\n" and the renderer paints as <br>; do NOT preventDefault so
-          // the browser keeps the caret positioned correctly.
+        const content = richTextFromHtml(element);
+        const empty = content.text.trim().length === 0;
+        // Never convert the entire preceding quote because its current line is empty.
+        if (containerKind === "quote" || containerKind === "callout") return;
+        event.preventDefault();
+        if (containerKind === "todo" && empty) {
+          flushSync(() => { session.formatParagraphs([blockId], { type: "todo" }); });
+          focusBlock(blockId);
+          restoreBlockTextSelection([{ blockId, start: 0, end: 0 }]);
           return;
         }
-        event.preventDefault();
+        let continuationList: DocumentBlock["presentation"]["list"] | undefined;
         if (containerKind === "list" && listKind) {
-          if (empty) {
-            session.setBlockPresentation(blockId, { listType: null, listLevel: null, indentLevel: null });
-          } else {
-            const nextAttrs = { list: { kind: listKind, level: list?.level ?? 0 } };
-            const nextId = session.insertAfter(blockId, { type: "paragraph" }, nextAttrs);
-            if (nextId) requestAnimationFrame(() => focusBlock(nextId));
-            return;
-          }
+          const nextAttrs = { list: { kind: listKind, level: list?.level ?? 0 } };
+          continuationList = nextAttrs.list;
         }
-        const nextId = session.insertAfter(blockId, { type: "paragraph" });
-        if (nextId) requestAnimationFrame(() => focusBlock(nextId));
-      } else if (event.key === "Backspace" && !event.currentTarget.textContent && depth === 0) {
-        event.preventDefault();
-        session.deleteBlock(blockId);
+        let nextId: string | null = null;
+        // Commit the new DOM target before returning from this discrete key.
+        // A second rapid Enter must address the new paragraph, not the old caret.
+        flushSync(() => { nextId = session.insertParagraphBreak(blockId, content, { exitList: containerKind === "list" && empty, continuationList, ...(containerKind === "todo" ? { continuationKind: "todo" as const } : {}) }); });
+        if (nextId) {
+          focusBlock(nextId);
+          restoreBlockTextSelection([{ blockId: nextId, start: 0, end: 0 }]);
+        }
+      } else if (event.key === "Backspace" || event.key === "Delete") {
+        let focus: { blockId: string; offset: number } | null = null;
+        flushSync(() => { focus = session.mergeParagraphBoundary(blockId, richTextFromHtml(event.currentTarget), event.key === "Backspace" ? "backward" : "forward"); });
+        if (focus) {
+          event.preventDefault();
+          const target = focus as { blockId: string; offset: number };
+          focusBlock(target.blockId);
+          restoreBlockTextSelection([{ blockId: target.blockId, start: target.offset, end: target.offset }]);
+        }
       }
     },
   };

@@ -1481,6 +1481,10 @@
                       "accepted",
                       "rejected"
                     ]
+                  },
+                  "expectedStateVersion": {
+                    "type": "integer",
+                    "minimum": 0
                   }
                 },
                 "additionalProperties": false
@@ -1503,6 +1507,16 @@
             }
           },
           "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "Stable machine-readable error",
             "content": {
               "application/json": {
@@ -1857,6 +1871,78 @@
                     }
                   },
                   "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/artifacts/{id}/access": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getArtifactAccess",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "artifactId",
+                    "kind",
+                    "title",
+                    "role"
+                  ],
+                  "properties": {
+                    "artifactId": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "role": {
+                      "enum": [
+                        "owner",
+                        "editor",
+                        "viewer"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -3234,13 +3320,12 @@
         },
         "additionalProperties": false
       },
-      "DocumentReviewAnchor": {
+      "DocumentReviewRange": {
         "type": "object",
         "required": [
           "blockId",
           "start",
-          "end",
-          "revision"
+          "end"
         ],
         "properties": {
           "blockId": {
@@ -3265,10 +3350,32 @@
           "end": {
             "type": "integer",
             "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DocumentReviewAnchor": {
+        "type": "object",
+        "required": [
+          "version",
+          "revision",
+          "ranges"
+        ],
+        "properties": {
+          "version": {
+            "const": 2
           },
           "revision": {
             "type": "integer",
             "minimum": 0
+          },
+          "ranges": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10000,
+            "items": {
+              "$ref": "#/components/schemas/DocumentReviewRange"
+            }
           }
         },
         "additionalProperties": false
@@ -3291,7 +3398,40 @@
           "threads": {
             "type": "array",
             "items": {
-              "type": "object"
+              "type": "object",
+              "required": [
+                "threadId",
+                "artifactId",
+                "stateVersion",
+                "state",
+                "kind"
+              ],
+              "properties": {
+                "threadId": {
+                  "type": "string"
+                },
+                "artifactId": {
+                  "type": "string"
+                },
+                "stateVersion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "state": {
+                  "enum": [
+                    "open",
+                    "resolved",
+                    "accepted",
+                    "rejected"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "comment",
+                    "suggestion"
+                  ]
+                }
+              }
             }
           }
         },

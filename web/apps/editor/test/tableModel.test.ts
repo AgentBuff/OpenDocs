@@ -20,6 +20,7 @@ import {
   tableSelectionText,
   tableBoundaryCrossesMerge,
   tableRangeForSelection,
+  tableAxisSpan,
 } from "../src/blocks/table/model.js";
 import type { TableBlock } from "@open-office/schema/artifact";
 
@@ -45,6 +46,12 @@ const rect = (top: number, left: number, width: number, height: number): DOMRect
 } as DOMRect);
 
 describe("table interaction model", () => {
+  it("computes insertion and deletion boundaries from stable cell and range IDs, including merged anchors", () => {
+    expect(tableAxisSpan(table, {kind:"cell", rowId:"r-a", cellId:"a-1"}, "row")).toEqual([0,1]);
+    expect(tableAxisSpan(table, {kind:"cell", rowId:"r-b", cellId:"b-2"}, "column")).toEqual([1,1]);
+    expect(tableAxisSpan(table, {kind:"all"}, "row")).toEqual([0,1]);
+    expect(tableAxisSpan(table, {kind:"row", id:"removed"}, "row")).toBeNull();
+  });
   it("keeps a normal cell press in editing mode until it intentionally crosses a cell boundary", () => {
     expect(shouldPromotePointerToTableRange({
       canStartRange: true,

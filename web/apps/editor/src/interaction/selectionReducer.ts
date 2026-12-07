@@ -19,6 +19,8 @@ export function assertEditorSelection(selection: EditorSelection): EditorSelecti
   switch (selection.kind) {
     case "none":
       return EMPTY_EDITOR_SELECTION;
+    case "document":
+      return selection;
     case "text":
       if (!isId(selection.blockId) || !isRange(selection.range)) throw new Error("无效的文本选区");
       return selection;
@@ -31,7 +33,7 @@ export function assertEditorSelection(selection: EditorSelection): EditorSelecti
       }
       return selection;
     case "object":
-      if (!isId(selection.blockId) || (selection.objectType !== "image" && selection.objectType !== "code")) {
+      if (!isId(selection.blockId) || (selection.objectType !== "image" && selection.objectType !== "code" && selection.objectType !== "attachment")) {
         throw new Error("无效的对象选区");
       }
       return selection;

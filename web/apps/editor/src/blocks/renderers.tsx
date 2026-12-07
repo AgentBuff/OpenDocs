@@ -1,5 +1,11 @@
-import { useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
-import type { DocumentBlock } from "@open-office/schema/artifact";
+import { DocumentContextMenuContext } from "../interaction/DocumentContextMenuContext.js";
+import { FontSettingsDialog } from "../chrome/FontSettingsDialog.js";
+import { readTableToolbarSelectionState } from "../toolbar/selectionState.js";
+import { tableInlineCommand, type TableInlineSelection } from "../toolbar/inlineCommands.js";
+import { tableTextAttrsToInlinePatch } from "./table/commands.js";
+import { useContext, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { TablePropertiesDialog } from "./table/TablePropertiesDialog.js";
+import type { TableBlock, DocumentBlock } from "@open-office/schema/artifact";
 import { Icon } from "@open-office/ui";
 import type { BlockSessionApi } from "../hooks/useBlockSession.js";
 import { CodeBlockView } from "./code/CodeBlockView.js";
@@ -8,6 +14,7 @@ import { ImageBlockToolbar } from "./image/ImageBlockToolbar.js";
 import { ImageCropOverlay } from "./image/ImageCropOverlay.js";
 import { ImageResizeHandles } from "./image/ImageResizeHandles.js";
 import { useImageMove } from "./image/useImageMove.js";
+import { formatSize } from "../utils/formatSize.js";
 import type { BlockRendererProps } from "./registry.js";
 import type { EditorSelection } from "../interaction/types.js";
 import { TableContextMenu } from "./table/TableContextMenu.js";
@@ -18,6 +25,7 @@ import { useTableCommandController } from "./table/useTableCommandController.js"
 import { useTableGeometryController } from "./table/useTableGeometryController.js";
 import {
   mergedCellProjection,
+  tableAxisSpan,
   selectionIncludesCell,
   tableContextSelectionForCell,
   tableSelectionSpansMultipleCells,
@@ -27,6 +35,27 @@ import {
 } from "./table/model.js";
 import { createTableGridProjection } from "./table/projection.js";
 import { useTableSelectionController } from "./table/useTableSelectionController.js";
+import { readTableCellTextSelection, type TableCellTextSelection } from "../utils/blockSelection.js";
+import { readTypingCaret } from "../utils/typingCaret.js";
+
+export function AttachmentBlockRenderer({ block, session, onSelectObject, selected }: BlockRendererProps) {
+  if (block.data.type !== "attachment") return null;
+  const { assetId, fileName, size } = block.data.data;
+  return (
+    <div className={`block-attachment${selected ? " is-selected" : ""}`} role="group" aria-label={`附件 ${fileName}`}
+      tabIndex={0} onFocus={onSelectObject} onPointerDown={(event) => {
+        if (!(event.target instanceof Element && event.target.closest("a"))) {
+          event.currentTarget.focus();
+          onSelectObject?.();
+        }
+      }}>
+      <Icon name="attachment" />
+      <span className="block-attachment__name">{fileName}</span>
+      <span className="block-attachment__size">{formatSize(size)}</span>
+      <a href={session.assetUrl(assetId)} download={fileName} aria-label={`下载 ${fileName}`}><Icon name="download" />下载</a>
+    </div>
+  );
+}
 
 export function DividerBlockRenderer({ block, session }: BlockRendererProps) {
   return <button className="block-divider" type="button" onClick={() => session.setActiveBlock(block.id)} aria-label="分割线" />;
@@ -53,6 +82,10 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
   const tablePayload = block.data.type === "table" ? block.data : null;
   const wrapRef = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<TableContextTarget | null>(null);
+  const [properties, setProperties] = useState<{ table: TableBlock; selection: TableSelection } | null>(null);
+  const menuActions = useContext(DocumentContextMenuContext);
+  const [fontTarget, setFontTarget] = useState<{ table: TableBlock; target: TableInlineSelection } | null>(null);
+  const menuTextSelection = useRef<TableCellTextSelection | null>(null);
   const {
     geometry,
     columnPreview: resizePreview,
@@ -75,7 +108,12 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
     onCellPointerDown,
     onCellPointerEnter,
     onCellKeyDown,
+    onGridKeyDown,
+    onGridCopy,
+    onGridPaste,
   } = useTableSelectionController({
+    blockId: block.id,
+    session,
     table: tablePayload?.data ?? null,
     rootRef: wrapRef,
     onSelectionChange: onTableSelection,
@@ -84,7 +122,8 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
     blockId: block.id,
     table: tablePayload?.data ?? null,
     selection,
-    cellTextSelection,
+    cellTextSelection: contextMenu ? (menuTextSelection.current && menuTextSelection.current.start !== menuTextSelection.current.end ? menuTextSelection.current : null) : cellTextSelection,
+    pasteTextSelection: contextMenu ? menuTextSelection.current : cellTextSelection,
     session,
     rootRef: wrapRef,
     commitSelection,
@@ -104,6 +143,14 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
   const openContextMenu = (event: ReactMouseEvent, nextSelection: TableSelection) => {
     event.preventDefault();
     event.stopPropagation();
+    const textRange = wrapRef.current ? readTableCellTextSelection(wrapRef.current) : null;
+    const caret = readTypingCaret();
+    menuTextSelection.current = null;
+    if (nextSelection.kind === "cell") {
+      if (textRange?.cellId === nextSelection.cellId && textRange.rowId === nextSelection.rowId) menuTextSelection.current = textRange;
+      else if (caret?.blockId === block.id && caret.rowId === nextSelection.rowId && caret.cellId === nextSelection.cellId)
+        menuTextSelection.current = { rowId: nextSelection.rowId, cellId: nextSelection.cellId, start: caret.offset, end: caret.offset };
+    }
     const normalizedSelection = commitSelection(nextSelection);
     if (!normalizedSelection) return;
     // Context menus live in the global overlay portal, so their coordinates
@@ -121,8 +168,13 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
   return (
     <div
       ref={wrapRef}
+      tabIndex={-1}
       className={`block-table-wrap${selection ? " is-selection-active" : ""}${isCellSelecting ? " is-cell-selecting" : ""}`}
       onPointerDown={closeContextOnContentPointerDown}
+      onKeyDownCapture={onGridKeyDown}
+      onCopy={onGridCopy}
+      onCut={(event) => onGridCopy(event, true)}
+      onPaste={onGridPaste}
     >
       <table className="block-table" aria-label="表格块" data-table-grid="document">
         <colgroup>
@@ -272,7 +324,11 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
         table={tablePayload.data}
         geometry={geometry}
         selection={selection}
-        onSelect={selectSelection}
+        onSelect={(next) => {
+          selectSelection(next);
+          wrapRef.current?.focus({ preventScroll: true });
+          window.getSelection()?.removeAllRanges();
+        }}
         onContextMenu={openContextMenu}
       />
       {interactionTableSelection && (tableSelectionSpansMultipleCells(tablePayload.data, interactionTableSelection) || cellTextSelection !== null) && (
@@ -291,19 +347,58 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
       )}
       {contextMenu && (
         <TableContextMenu
+          clipboardError={tableCommands.clipboardError}
           target={contextMenu}
           onDismiss={() => setContextMenu(null)}
           onCut={tableCommands.cutSelection}
           onCopy={() => void tableCommands.copySelection()}
+          onPaste={() => void tableCommands.pasteSelection()}
+          onFormat={tableCommands.formatSelection}
           onInsert={tableCommands.insertAtSelection}
           onDelete={tableCommands.deleteSelection}
+          canDelete={axis => {
+            const span = tableAxisSpan(tablePayload.data, contextMenu.selection, axis);
+            return Boolean(span && span[1] - span[0] + 1 < (axis === "row" ? grid.rows.length : grid.columns.length));
+          }}
+          onFont={() => {
+            const text = menuTextSelection.current;
+            setFontTarget({ table: tablePayload.data, target: { blockId: block.id, selection: contextMenu.selection,
+              ...(text && text.end > text.start ? { textRange: text } : {}) } });
+            setContextMenu(null);
+          }}
+          onReferences={kind => {
+            menuActions?.references({ blockId: block.id, range: null, ranges: [], wholeDocument: false }, kind);
+            setContextMenu(null);
+          }}
+          onReview={menuActions ? () => {
+            const text = menuTextSelection.current;
+            const ranges = grid.rows.flatMap(row => row.cells.flatMap((cell, index) => {
+              const column = grid.columns[index];
+              if (!selectionIncludesCell(tablePayload.data, contextMenu.selection, row.id, column.id, cell.id) ||
+                  mergedCellProjection(tablePayload.data, row.id, column.id) === null) return [];
+              const selectedText = text && text.cellId === cell.id && text.rowId === row.id && text.end > text.start;
+              return [{ blockId: block.id, rowId: row.id, cellId: cell.id, start: selectedText ? text.start : 0, end: selectedText ? text.end : Array.from(cell.content.text).length }];
+            }));
+            menuActions.review({ blockId: block.id, ranges, range: null, wholeDocument: false });
+            setContextMenu(null);
+          } : null}
           onMerge={tableCommands.mergeSelection}
           onSplit={tableCommands.splitSelection}
           onApplyBorderPreset={tableCommands.applyBorderPreset}
+          onProperties={() => { setProperties({ table: tablePayload.data, selection: contextMenu.selection }); setContextMenu(null); }}
           canMerge={tableCommands.canMerge}
           canSplit={tableCommands.canSplit}
         />
       )}
+      {fontTarget && <FontSettingsDialog value={readTableToolbarSelectionState(fontTarget.table, fontTarget.target.selection, fontTarget.target.textRange)}
+        onClose={() => setFontTarget(null)} onApply={attrs => {
+          const patch = tableTextAttrsToInlinePatch(attrs);
+          if (patch && Object.keys(patch).length && !session.applyTableProperties(block.id, JSON.stringify(fontTarget.table), [tableInlineCommand(fontTarget.target, patch)]))
+            session.reportError("表格已变化，请重新选择要设置的文字。");
+          setFontTarget(null);
+        }} />}
+      {properties && <TablePropertiesDialog blockId={block.id} table={properties.table} selection={properties.selection} onClose={() => setProperties(null)}
+        onApply={commands => session.applyTableProperties(block.id, JSON.stringify(properties.table), commands)} />}
     </div>
   );
 }

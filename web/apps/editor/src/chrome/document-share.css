@@ -1,0 +1,19 @@
+.document-share {
+  position: absolute; z-index: 10; top: 50px; right: 16px;
+  width: min(350px, calc(100vw - 32px)); max-height: 80vh; overflow: auto;
+  border: 1px solid var(--oo-color-border); border-radius: 8px;
+  padding: 16px; background: var(--oo-color-surface-raised); color: var(--oo-color-text);
+  box-shadow: 0 6px 24px #0002;
+}
+.document-share header, .document-share li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.document-share label { display: grid; gap: 4px; margin: 8px 0; }
+.document-share form { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--oo-color-border); }
+.document-share ul { list-style: none; padding: 0; }
+.document-share li { padding: 4px 0; }
+.document-reader { height: 100vh; overflow: auto; }
+.document-reader header { display: flex; align-items: center; gap: 12px; padding: 12px 18px; }
+.document-reader article { margin: 0 auto 32px; max-width: 48rem; padding: 32px; background: var(--oo-color-surface-raised); overflow-wrap: anywhere; }
+.document-reader article img { max-width: 100%; }
+.document-reader article table { border-collapse: collapse; }
+.document-reader article td { border: 1px solid var(--oo-color-border); padding: 4px 8px; }
+@media print { .document-reader { height: auto; overflow: visible; } .document-reader header { display: none; } }

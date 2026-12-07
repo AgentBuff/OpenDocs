@@ -1,5 +1,7 @@
+import { documentSelectionRoot } from "./blockSelection.js";
+
 export function selectDocumentText(): void {
-  const page = document.querySelector<HTMLElement>(".block-editor__page");
+  const page = documentSelectionRoot();
   const selection = window.getSelection();
   if (!page || !selection) return;
 
@@ -29,7 +31,7 @@ export function selectDocumentText(): void {
 }
 
 export function isDocumentWideSelection(): boolean {
-  const page = document.querySelector<HTMLElement>(".block-editor__page");
+  const page = documentSelectionRoot();
   const selection = window.getSelection();
   if (!page || !selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
   const range = selection.getRangeAt(0);

@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::convert::Infallible;
 use std::time::Duration;
 
-use crate::artifact_routes::load_artifact;
+use crate::artifact_routes::{authorize, load_artifact, Role};
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::{db, AppState};
@@ -32,6 +32,17 @@ pub(crate) fn stamp_actor(events: &mut [oo_protocol::DomainEventRecord], actor_i
             );
         }
     }
+}
+
+/// Stable event identity shares the transaction's Artifact scope. Length
+/// prefixes prevent delimiter-containing ids from aliasing another tuple.
+pub(crate) fn transaction_event_id(
+    artifact_id: &str,
+    transaction_id: &str,
+    revision: u64,
+    suffix: &str,
+) -> String {
+    format!("artifact:{}:{artifact_id}:transaction:{}:{transaction_id}:revision:{revision}:event:{suffix}", artifact_id.len(), transaction_id.len())
 }
 
 const DEFAULT_LIMIT: u32 = 100;
@@ -91,22 +102,26 @@ pub async fn stream(
     Path(id): Path<String>,
     Query(query): Query<EventStreamQuery>,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, AppError> {
-    let (_, artifact) = load_artifact(&state, &user, &id).await?;
+    let (_, mut artifact) = load_artifact(&state, &user, &id).await?;
     let mut revision = query.since_revision.unwrap_or(artifact.revision);
     let output = async_stream::stream! {
         let mut last_presence = String::new();
         loop {
-            let Some(meta) = db::get_artifact(&state.pool, &id).await.ok().flatten() else { break; };
-            let current_revision = u64::try_from(meta.version).unwrap_or_default();
+            let Ok(meta) = authorize(&state, &user, &id, Role::Viewer).await else { break; };
+            if meta.version as u64 != artifact.revision {
+                let Ok((_, next)) = load_artifact(&state, &user, &id).await else { break; };
+                artifact = next;
+            }
+            let current_revision = artifact.revision;
+            let presence = crate::presence::current_page(&state, &id, &artifact).await;
             if current_revision > revision {
-                let Ok((changed_entities, structure_changed)) = db::artifact_change_summary_since(&state.pool, &id, revision).await else { break; };
-                revision = current_revision;
-                let notice = RevisionNotice { kind: "revision", artifact_id: id.clone(), revision, changed_entities, structure_changed };
+                let Ok(summary) = db::artifact_change_summary_since(&state.pool, &id, revision, current_revision).await else { break; };
+                revision = summary.revision;
+                let notice = RevisionNotice { kind: "revision", artifact_id: id.clone(), revision, changed_entities: summary.changed_entities, structure_changed: summary.structure_changed };
                 if let Ok(event) = Event::default().event("revision").id(revision.to_string()).json_data(notice) {
                     yield Ok(event);
                 }
             }
-            let Ok(presence) = crate::presence::page(&state, &user, &id).await else { break; };
             if let Ok(encoded) = serde_json::to_string(&presence) {
                 if encoded != last_presence {
                     last_presence = encoded.clone();
@@ -218,5 +233,20 @@ mod tests {
         assert_eq!(parse_cursor("4:tx-1:4:0").unwrap(), (4, "tx-1:4:0"));
         assert!(parse_cursor("bad").is_err());
         assert!(parse_cursor("-1:event").is_err());
+    }
+
+    #[test]
+    fn transaction_event_identity_is_stable_and_artifact_scoped() {
+        let first = transaction_event_id("artifact-a", "same-tx", 2, "0");
+        assert_eq!(first, transaction_event_id("artifact-a", "same-tx", 2, "0"));
+        assert_ne!(first, transaction_event_id("artifact-b", "same-tx", 2, "0"));
+        assert_ne!(
+            transaction_event_id("a:b", "c", 2, "0"),
+            transaction_event_id("a", "b:c", 2, "0")
+        );
+        assert_ne!(
+            first,
+            transaction_event_id("artifact-a", "same-tx", 2, "history")
+        );
     }
 }

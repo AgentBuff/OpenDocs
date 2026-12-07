@@ -19,6 +19,7 @@ export interface GutterActions {
   onLink: () => void;
   onInsertTable: (rows: number, columns: number) => void;
   onInsertImage: (file: File) => Promise<void>;
+  onInsertAttachment: (file: File) => Promise<void>;
   onInsertQuote: () => void;
   onInsertCallout: () => void;
   onInsertTodo: () => void;
@@ -55,6 +56,11 @@ export function createGutterActions({ block, listType, session, closeMenu }: Gut
       closeMenu();
     },
     onInsertTable: (rows, columns) => { session.insertTableAfter(block.id, rows, columns); closeMenu(); },
+    onInsertAttachment: async (file) => {
+      closeMenu();
+      const attachmentId = await session.insertAttachmentAfter(block.id, file);
+      if (attachmentId) session.setActiveBlock(attachmentId);
+    },
     onInsertImage: async (file) => {
       closeMenu();
       const imageId = await session.insertPastedImage(block.id, file);

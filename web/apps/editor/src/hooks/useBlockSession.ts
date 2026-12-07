@@ -1,3 +1,12 @@
+import type { DocumentPresencePage } from "@open-office/schema/api";
+import { subscribeDocumentRevisions } from "../runtime/documentLiveUpdates.js";
+import { trackOfflineEngineLoad } from "../offline/registerOfflineShell.js";
+import { readMixedTextRange } from "../interaction/mixedDocumentSelection.js";
+import { mixedInlineRanges, inlineRangeStyles, inlineRangeCommand, restoreInlineRanges } from "../toolbar/mixedInlineFormatting.js";
+import { parseInlineLink } from "@open-office/schema/artifact";
+import { cacheOfflineDocument, claimDocumentDraftOwner, readOfflineDocument } from "../runtime/documentOfflineCache.js";
+import { BrowserDraftLease } from "../runtime/browserDraftLease.js";
+import { isOfflineTransportError } from "../runtime/offlineArtifactSession.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -38,15 +47,28 @@ import { api, ApiRequestError } from "../api.js";
 import { AutosaveOutbox } from "../runtime/autosaveOutbox.js";
 import { autosaveDelayMs } from "../runtime/autosaveTiming.js";
 import { CommitApplier } from "../runtime/commitApplier.js";
-import { ConflictRebaser } from "../runtime/conflictRebaser.js";
+import { ConflictRebaser, DocumentConflictError, type DocumentConflict } from "../runtime/conflictRebaser.js";
+import { DurableOutbox } from "../runtime/durableOutbox.js";
 import { HistoryAdapter } from "../runtime/historyAdapter.js";
 import { DocumentLoader } from "../runtime/loader.js";
 import { BlockProjectionStore } from "../store/blockProjectionStore.js";
-import { readBlockTextSelection, restoreBlockTextSelection } from "../utils/blockSelection.js";
-import { concatRichText, sliceRichText } from "../blocks/richText.js";
+import { documentSelectionRoot, readBlockTextRange, readBlockTextSelection, restoreBlockTextSelection, restoreTableCellTextSelection } from "../utils/blockSelection.js";
+import { readTypingCaret } from "../utils/typingCaret.js";
+import { inlineStyleAtCaret, TypingStyle, type TypingTarget } from "../runtime/typingStyle.js";
+import { concatRichText, richTextEquals, richTextFromHtml, sliceRichText } from "../blocks/richText.js";
+import { buildParagraphFormatCommands, type ParagraphFormatIntent } from "../toolbar/paragraphCommands.js";
+import { isTableInlineSelection, readNativeTableInlineTarget, tableInlineCommand, tableInlineStyles, type TableInlineTarget, type ToolbarInlineSelection } from "../toolbar/inlineCommands.js";
+import { buildParagraphBreakCommands, buildParagraphMergeCommands, type BlockTextBoundary, type BlockTextRange, type ParagraphBreakOptions } from "../blocks/behaviors/textInputCommands.js";
+import { buildDocumentReplacementCommands, buildTextReplacementCommands } from "../blocks/behaviors/textReplacementCommands.js";
+import { mixedReplacement } from "../interaction/mixedDocumentSelection.js";
+import { parseRichClipboard, richPasteCommands } from "../interaction/richClipboard.js";
+import { buildImageSelectionInsertCommands } from "../blocks/behaviors/imageInsertionCommands.js";
+import { clearTableCellCommands, pasteTableCellCommands } from "../blocks/table/commands.js";
+import type { TableSelection } from "../blocks/table/model.js";
 
 export interface BlockSessionState {
   loading: boolean;
+  offline: boolean;
   error: string | null;
   dirty: boolean;
   saving: boolean;
@@ -56,10 +78,17 @@ export interface BlockSessionState {
   activeBlockId: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  /** History and conflict resolution exclusively own the command entry point. */
+  editingLocked: boolean;
+  conflicts: DocumentConflict[] | null;
+  recoveryWarning: string | null;
+  /** Ephemeral formatting for the next native input; never persisted in a snapshot. */
+  typingStyle: InlineStyle | null;
 }
 
 const INITIAL: BlockSessionState = {
   loading: true,
+  offline: false,
   error: null,
   dirty: false,
   saving: false,
@@ -69,15 +98,27 @@ const INITIAL: BlockSessionState = {
   activeBlockId: null,
   canUndo: false,
   canRedo: false,
+  editingLocked: false,
+  conflicts: null,
+  recoveryWarning: null,
+  typingStyle: null,
 };
 
 export interface BlockSessionApi {
+  presence: DocumentPresencePage | null;
+  readDocumentModel: () => DocumentModel | null;
+  readTypingStyle: () => InlineStyle | null;
   snapshot: SnapshotEnvelope | null;
   /** Read-only block projection consumed by the DOM editor. */
   projection: BlockProjectionStore;
   state: BlockSessionState;
   setActiveBlock: (id: string | null) => void;
-  updateContent: (id: string, content: RichText) => void;
+  updateContent: (id: string, content: RichText, coalesce?: boolean) => void;
+  insertParagraphBreak: (id: string, content: RichText, options?: ParagraphBreakOptions) => string | null;
+  mergeParagraphBoundary: (id: string, content: RichText, direction: "backward" | "forward") => BlockTextBoundary | null;
+  replaceTextSelection: (content: readonly RichText[], selection?: BlockTextRange) => BlockTextBoundary | null;
+  replaceMixedTextSelection: (content: readonly RichText[], selection: BlockTextRange) => BlockTextBoundary | null;
+  pasteRichContent: (html: string, selection: BlockTextRange | "document") => Promise<BlockTextBoundary | null>;
   findText: (query: string, options?: DocumentSearchOptions) => DocumentSearchMatch[];
   tableOfContents: () => DocumentTocItem[];
   printProjection: () => DocumentPrintProjection | null;
@@ -90,16 +131,19 @@ export interface BlockSessionApi {
   ) => boolean;
   convertBlock: (id: string, kind: DocumentBlockKind) => void;
   setBlockPresentation: (id: string, presentation: Record<string, unknown | null>) => void;
+  formatParagraphs: (blockIds: readonly string[], intent: ParagraphFormatIntent) => boolean;
   insertAfter: (
     id: string,
     kind?: DocumentBlockKind,
     presentation?: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'],
+    initialContent?: RichText,
   ) => string | null;
   insertBefore: (
     id: string,
     kind?: DocumentBlockKind,
     presentation?: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'],
   ) => string | null;
+  insertAttachmentAfter: (id: string, file: File) => Promise<string | null>;
   insertPastedImage: (id: string, file: File) => Promise<string | null>;
   /** Persist an image-domain patch through the canonical document transaction. */
   setImageConfig: (
@@ -110,7 +154,9 @@ export interface BlockSessionApi {
   replaceImageAsset: (id: string, file: File) => Promise<boolean>;
   assetUrl: (assetId: string) => string;
   insertTableAfter: (id: string, rows?: number, columns?: number) => string | null;
-  updateTableCell: (blockId: string, rowId: string, cellId: string, content: RichText) => void;
+  updateTableCell: (blockId: string, rowId: string, cellId: string, content: RichText, coalesce?: boolean) => void;
+  clearTableCells: (blockId: string, selection: TableSelection) => boolean;
+  pasteTableCells: (blockId: string, selection: TableSelection, text: string) => boolean;
   patchTableCellInlineRange: (
     blockId: string,
     rowId: string,
@@ -145,9 +191,11 @@ export interface BlockSessionApi {
   setTableColumnWidth: (blockId: string, columnId: string, width: number) => void;
   setTableColumnWidths: (blockId: string, leftColumnId: string, leftWidth: number, rightColumnId: string, rightWidth: number) => void;
   setTableRowHeight: (blockId: string, rowId: string, height: number) => void;
+  applyTableProperties: (blockId: string, expectedTable: string, commands: DocumentCommand[]) => boolean;
   mergeTableCells: (blockId: string, range: Extract<DocumentCommand, { type: "mergeTableCells" }>['range']) => void;
   splitTableCells: (blockId: string, range: Extract<DocumentCommand, { type: "splitTableCells" }>['range']) => void;
   setPageSetup: (pageSetup: ArtifactPageSetup | null) => void;
+  applyReferenceCommands: (commands: DocumentCommand[]) => boolean;
   upsertSection: (section: DocumentSection, index: number) => void;
   deleteSection: (sectionId: string) => void;
   upsertNote: (noteKind: "footnote" | "endnote", note: DocumentNote) => void;
@@ -155,17 +203,21 @@ export interface BlockSessionApi {
   deleteBlock: (id: string) => void;
   /** Delete a native selection, including a selection spanning sibling blocks. */
   deleteTextSelection: () => string | null;
-  clearDocument: () => void;
-  toggleMark: (mark: "bold" | "italic" | "underline" | "strikethrough") => void;
+  clearDocument: (replacement?: RichText | readonly RichText[]) => boolean;
+  toggleMark: (mark: "bold" | "italic" | "underline" | "strikethrough", ranges?: ToolbarInlineSelection) => void;
   /** Superscript/subscript share one slot, so this sets, switches, or clears. */
-  toggleVerticalAlign: (value: "superscript" | "subscript") => void;
-  setInlineAttrs: (attrs: Record<string, unknown | null>) => void;
-  captureInlineAttrs: () => Record<string, unknown> | null;
-  adjustFontSize: (delta: -1 | 1) => void;
+  toggleVerticalAlign: (value: "superscript" | "subscript", ranges?: ToolbarInlineSelection) => void;
+  setInlineAttrs: (attrs: Record<string, unknown | null>, ranges?: ToolbarInlineSelection) => void;
+  captureInlineAttrs: (ranges?: ToolbarInlineSelection) => Record<string, unknown> | null;
+  adjustFontSize: (delta: -1 | 1, ranges?: ToolbarInlineSelection) => void;
   undo: () => void;
   redo: () => void;
-  save: () => Promise<void>;
+  /** Complete pending history focus only after the renderer has mounted and unlocked. */
+  restoreHistoryFocus: (root: HTMLElement) => void;
+  save: () => Promise<boolean>;
   reload: () => Promise<void>;
+  resolveConflict: (choice: "local" | "remote") => Promise<void>;
+  downloadLocalDraft: () => void;
   reportError: (error: unknown) => void;
 }
 
@@ -177,13 +229,17 @@ export interface BlockSessionApi {
  * is only a command facade over the canonical projection and engine snapshot.
  */
 export function useBlockSession(documentId: string): BlockSessionApi {
+  const [presence, setPresence] = useState<DocumentPresencePage | null>(null);
   const [snapshot, setSnapshot] = useState<SnapshotEnvelope | null>(null);
   const projectionRef = useRef<BlockProjectionStore | null>(null);
   const snapshotRef = useRef<SnapshotEnvelope | null>(null);
   const committedSnapshotRef = useRef<SnapshotEnvelope | null>(null);
+  const latestObservedSnapshotRef = useRef<SnapshotEnvelope | null>(null);
+  const recoveryRefreshRef = useRef(false);
   const adapterRef = useRef<DocumentEngineAdapter | null>(null);
   const engineRef = useRef<DocumentEngineSession | null>(null);
   const outboxRef = useRef<AutosaveOutbox | null>(null);
+  const offlineRedoRef = useRef<import("../runtime/autosaveOutbox.js").AutosaveTransaction[]>([]);
   const loaderRef = useRef<DocumentLoader | null>(null);
   const commitApplierRef = useRef<CommitApplier | null>(null);
   const conflictRebaserRef = useRef<ConflictRebaser | null>(null);
@@ -195,7 +251,26 @@ export function useBlockSession(documentId: string): BlockSessionApi {
   const firstPendingAtRef = useRef<number | null>(null);
   const lastEditAtRef = useRef<number | null>(null);
   const flightRef = useRef(false);
+  const historyFlightRef = useRef(false);
+  const historyFocusRef = useRef<{
+    source: Element | null;
+    blockId: string | null;
+    cellId: string | null;
+  } | null>(null);
+  const conflictRef = useRef<DocumentConflictError | null>(null);
+  const writeLockedRef = useRef(false);
+  const loadedArtifactRef = useRef<string | null>(null);
+  const durableRef = useRef<{ artifactId: string; outbox: DurableOutbox } | null>(null);
+  const durableUnreadableRef = useRef(false);
+  const cachedRevisionRef = useRef<number | null>(null);
+  const ownerLeaseRef = useRef<{ ownerId: string; release: () => void } | null>(null);
+  const ownerClaimRef = useRef<{ artifactId: string; owner: BrowserDraftLease<{ ownerId: string; release: () => void }> } | null>(null);
+  const loadGenerationRef = useRef(0);
   const flushRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const captureFocusedDraftRef = useRef<() => void>(() => undefined);
+  const typingRef = useRef(new TypingStyle());
+  const typingEpochRef = useRef(0);
+  const composingRef = useRef(false);
   const wordCountRef = useRef(0);
   const [state, setState] = useState<BlockSessionState>(INITIAL);
 
@@ -253,6 +328,88 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     }));
   }, []);
 
+  const clearTypingStyle = useCallback(() => {
+    if (typingRef.current.peek()) typingEpochRef.current += 1;
+    typingRef.current.clear();
+    setState((current) => current.typingStyle ? { ...current, typingStyle: null } : current);
+  }, []);
+
+  const readTypingStyle = useCallback(() => composingRef.current
+    ? typingRef.current.peek()
+    : typingRef.current.read(readTypingCaret()), []);
+
+  const publishTypingStyle = useCallback(() => {
+    const before = typingRef.current.peek();
+    const style = readTypingStyle();
+    if (before && !style) typingEpochRef.current += 1;
+    setState((current) => JSON.stringify(current.typingStyle) === JSON.stringify(style)
+      ? current : { ...current, typingStyle: style });
+  }, [readTypingStyle]);
+
+  const contentForTyping = useCallback((target: TypingTarget): RichText | null => {
+    const block = projection.getBlock(target.blockId);
+    if (target.rowId && target.cellId) return block?.data.type === "table"
+      ? block.data.data.rows.find((row) => row.id === target.rowId)?.cells.find((cell) => cell.id === target.cellId)?.content ?? null
+      : null;
+    return block?.content ?? null;
+  }, [projection]);
+
+  const patchTypingStyle = useCallback((patch: InlineStylePatch): boolean => {
+    if (writeLockedRef.current) return false;
+    const caret = readTypingCaret();
+    const content = caret ? contentForTyping(caret) : null;
+    if (!caret || !content) return false;
+    try {
+      typingRef.current.patch(caret, content, patch);
+      typingEpochRef.current += 1;
+      publishTypingStyle();
+      return true;
+    } catch (error) { reportError(error); return false; }
+  }, [contentForTyping, publishTypingStyle, reportError]);
+
+  const normalizeTypedInput = useCallback((target: TypingTarget, content: RichText): RichText => {
+    const before = contentForTyping(target);
+    if (!before) return content;
+    const result = typingRef.current.applyInput(target, before, content, readTypingCaret());
+    publishTypingStyle();
+    return result;
+  }, [contentForTyping, publishTypingStyle]);
+
+  const caretFormatting = useCallback((): InlineStyle | null => {
+    const caret = readTypingCaret();
+    const content = caret ? contentForTyping(caret) : null;
+    return caret && content ? typingRef.current.read(caret) ?? inlineStyleAtCaret(content, caret) : null;
+  }, [contentForTyping]);
+
+  const durableOutbox = useCallback(() => {
+    if (durableRef.current?.artifactId !== documentId) {
+      // sessionStorage survives refresh but is separate for independently opened tabs.
+      // Each tab can acknowledge/clear its own draft without deleting another tab's intent.
+      const ownerKey = "open-office:document-draft-owner:v1";
+      const ownerId = ownerLeaseRef.current?.ownerId ?? window.sessionStorage.getItem(ownerKey) ?? randomId();
+      window.sessionStorage.setItem(ownerKey, ownerId);
+      durableRef.current = { artifactId: documentId, outbox: new DurableOutbox(window.localStorage, documentId, ownerId) };
+    }
+    return durableRef.current.outbox;
+  }, [documentId]);
+
+  const persistOutbox = useCallback(() => {
+    const committed = committedSnapshotRef.current;
+    if (!committed || durableUnreadableRef.current) return;
+    try {
+      durableOutbox().save(committed, outbox.entries(), offlineRedoRef.current);
+      if (cachedRevisionRef.current !== committed.artifact.revision) {
+        cacheOfflineDocument(window.localStorage, committed);
+        cachedRevisionRef.current = committed.artifact.revision;
+      }
+      setState((current) => current.recoveryWarning ? { ...current, recoveryWarning: null } : current);
+    } catch {
+      // Storage availability never controls the online transaction transport. The in-memory
+      // queue and departure guard remain active, and the server can still commit these edits.
+      setState((current) => ({ ...current, recoveryWarning: "浏览器无法保存本地恢复草稿。请保持页面打开，等待在线保存完成后再离开。" }));
+    }
+  }, [durableOutbox, outbox]);
+
   const syncState = useCallback((next: SnapshotEnvelope | null, patch?: Partial<BlockSessionState>) => {
     const model = next?.artifact.payload.kind === "document" ? next.artifact.payload.data : null;
     setState((current) => ({
@@ -267,26 +424,101 @@ export function useBlockSession(documentId: string): BlockSessionApi {
   const replaceEngine = useCallback((next: SnapshotEnvelope): DocumentEngineSession => {
     const adapter = adapterRef.current;
     if (!adapter) throw new Error("DocumentEngine 尚未加载");
-    engineRef.current?.dispose();
     const engine = adapter.loadSnapshot(next);
+    engineRef.current?.dispose();
     engineRef.current = engine;
     return engine;
   }, []);
 
   const load = useCallback(async (projectionInvalidation?: Invalidation) => {
+    const generation = ++loadGenerationRef.current;
+    const current = () => generation === loadGenerationRef.current;
+    clearTypingStyle();
+    composingRef.current = false;
     setState((current) => ({ ...current, loading: true, error: null }));
     try {
-      const { snapshot, history } = await loader.load(documentId);
-      adapterRef.current ??= await createDocumentEngine(loadWasmDocumentEngine);
+      if (!ownerLeaseRef.current) {
+        try {
+          const ownerKey = "open-office:document-draft-owner:v1";
+          const preferred = window.sessionStorage.getItem(ownerKey) ?? randomId();
+          if (ownerClaimRef.current?.artifactId !== documentId) {
+            ownerClaimRef.current?.owner.release();
+            ownerClaimRef.current = { artifactId: documentId, owner: new BrowserDraftLease(() => claimDocumentDraftOwner(window.localStorage, documentId, preferred)) };
+          }
+          const lease = await ownerClaimRef.current.owner.acquire();
+          if (!current()) return;
+          ownerLeaseRef.current = lease;
+          window.sessionStorage.setItem(ownerKey, ownerLeaseRef.current.ownerId);
+          durableRef.current = null;
+        } catch { /* Online editing remains available when browser storage is unavailable. */ }
+      }
+      if (!current()) return;
+      let loaded;
+      let offline = false;
+      try { loaded = await loader.load(documentId); }
+      catch (reason) {
+        if (!current()) return;
+        if (!isOfflineTransportError(reason)) throw reason;
+        const recovered = durableOutbox().load(documentId);
+        const cached = recovered?.committedSnapshot ?? readOfflineDocument(window.localStorage, documentId);
+        if (!cached) throw new Error("此文档还没有本机离线副本，请联网打开一次。");
+        offline = true;
+        loaded = { snapshot: cached, history: { canUndo: false, canRedo: false } };
+      }
+      if (!current()) return;
+      const { snapshot, history } = loaded;
+      latestObservedSnapshotRef.current = snapshot;
+      const adapter = adapterRef.current ?? await trackOfflineEngineLoad(createDocumentEngine(loadWasmDocumentEngine));
+      if (!current()) return;
+      adapterRef.current = adapter;
       commitApplierRef.current = new CommitApplier(adapterRef.current);
       conflictRebaserRef.current = new ConflictRebaser(commitApplierRef.current);
-      replaceEngine(snapshot);
-      outbox.clear();
-      baseRevisionRef.current = snapshot.artifact.revision;
-      committedSnapshotRef.current = snapshot;
-      wordCountRef.current = snapshot.artifact.payload.kind === "document" ? countWords(snapshot.artifact.payload.data) : 0;
-      snapshotRef.current = snapshot;
-      if (projectionInvalidation) {
+      if (loadedArtifactRef.current !== documentId) {
+        try {
+          const recovered = durableOutbox().load(documentId);
+          if (recovered) {
+            // Validate semantic commands in the canonical engine before accepting durable data.
+            commitApplierRef.current.replayWithChange(recovered.committedSnapshot, recovered.transactions);
+            // Keep the original base/envelopes until an uncertain in-flight request is resolved
+            // idempotently by the server. Never infer acknowledgement from a revision alone.
+            outbox.restore(recovered.transactions);
+            offlineRedoRef.current = recovered.redoTransactions ?? [];
+            recoveryRefreshRef.current = recovered.transactions.length > 0;
+            committedSnapshotRef.current = recovered.committedSnapshot;
+            sequenceRef.current = Math.max(0, ...recovered.transactions.map((item) => item.sequence));
+          }
+        } catch {
+          // Preserve unreadable data instead of overwriting it with a new draft. Loading and
+          // online saving remain available even if browser storage is blocked or corrupted.
+          durableUnreadableRef.current = true;
+          setState((current) => ({ ...current, recoveryWarning: "无法读取浏览器恢复草稿，原始数据已保留。在线保存仍可使用，请等待保存完成后再离开。" }));
+        }
+        loadedArtifactRef.current = documentId;
+      }
+      let committed = !outbox.isEmpty ? committedSnapshotRef.current ?? snapshot : snapshot;
+      let local = !outbox.isEmpty
+        ? commitApplierRef.current.replayWithChange(committed, outbox.entries()).snapshot
+        : snapshot;
+      if (outbox.peek()?.state === "conflicted") {
+        try {
+          const rebased = conflictRebaserRef.current.rebase(committed, snapshot, outbox.entries());
+          committed = rebased.committedSnapshot;
+          local = rebased.localSnapshot;
+          outbox.retarget(committed.artifact.revision);
+          outbox.retry(outbox.peek()!.envelope.transactionId);
+          conflictRef.current = null;
+        } catch (error) {
+          if (!(error instanceof DocumentConflictError)) throw error;
+          conflictRef.current = error;
+        }
+      }
+      writeLockedRef.current = historyFlightRef.current || conflictRef.current !== null;
+      replaceEngine(local);
+      baseRevisionRef.current = committed.artifact.revision;
+      committedSnapshotRef.current = committed;
+      wordCountRef.current = local.artifact.payload.kind === "document" ? countWords(local.artifact.payload.data) : 0;
+      snapshotRef.current = local;
+      if (projectionInvalidation && outbox.isEmpty) {
         const changedIds = projectionInvalidation.changedEntities
           .filter((entity) => entity.entityType === "document.block")
           .map((entity) => entity.entityId)
@@ -298,37 +530,114 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         // history operations can change the root (undo of an insert) or the
         // relative position of the active block, and a silent projection
         // update left stale mounts in the DOM.
-        projection.applySnapshot(snapshot, changedIds, true);
+        projection.applySnapshot(local, changedIds, true);
       } else {
-        projection.replaceSnapshot(snapshot, true);
+        projection.replaceSnapshot(local, true);
       }
-      setSnapshot(snapshot);
-      syncState(snapshot, {
+      setSnapshot(local);
+      syncState(local, {
         loading: false,
-        dirty: false,
-        saving: false,
-        canUndo: history.canUndo,
-        canRedo: history.canRedo,
+        offline,
+        dirty: !outbox.isEmpty,
+        saving: historyFlightRef.current,
+        canUndo: offline ? outbox.entries().at(-1)?.attempts === 0 : history.canUndo,
+        canRedo: offlineRedoRef.current.length > 0 || history.canRedo,
+        editingLocked: writeLockedRef.current,
+        conflicts: conflictRef.current?.conflicts ?? null,
+        error: conflictRef.current?.message ?? (outbox.peek()?.state === "failed" ? `保存失败，请点击保存重试：${outbox.peek()?.lastError ?? "未知错误"}` : null),
       });
+      persistOutbox();
+      if (!outbox.isEmpty) scheduleAutosave();
     } catch (error) {
+      if (!current()) return;
       reportError(error);
       setState((current) => ({ ...current, loading: false }));
     }
-  }, [documentId, loader, outbox, replaceEngine, reportError, syncState]);
+  }, [clearTypingStyle, documentId, durableOutbox, loader, outbox, persistOutbox, replaceEngine, reportError, scheduleAutosave, syncState]);
 
   useEffect(() => {
     outbox.clear();
+    offlineRedoRef.current = [];
+    loadedArtifactRef.current = null;
+    historyFocusRef.current = null;
+    durableUnreadableRef.current = false;
+    cachedRevisionRef.current = null;
+    recoveryRefreshRef.current = false;
+    latestObservedSnapshotRef.current = null;
+    conflictRef.current = null;
+    writeLockedRef.current = false;
     firstPendingAtRef.current = null;
     lastEditAtRef.current = null;
     void load();
     return () => {
+      loadGenerationRef.current += 1;
       clearAutosaveTimer();
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
       engineRef.current?.dispose();
       engineRef.current = null;
+      historyFocusRef.current = null;
+      ownerClaimRef.current?.owner.release();
+      ownerLeaseRef.current = null;
     };
   }, [clearAutosaveTimer, load]);
+
+  useEffect(() => {
+    const protectDeparture = (event: BeforeUnloadEvent) => {
+      // A composing IME draft may only exist in the DOM until compositionend. Capture it
+      // synchronously before deciding whether departure needs protection.
+      captureFocusedDraftRef.current();
+      if (outbox.isEmpty && !flightRef.current && !historyFlightRef.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const preventLockedInput = (event: Event) => {
+      if (!writeLockedRef.current || !(event.target instanceof Element)) return;
+      if (!event.target.closest(".block-editor__stage")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const cancelHistoryFocus = () => { historyFocusRef.current = null; };
+    const observeHistoryFocus = (event: FocusEvent) => {
+      const pending = historyFocusRef.current;
+      if (pending && event.target !== pending.source && event.target !== document.body) cancelHistoryFocus();
+    };
+    // A later click or keyboard focus move owns focus, even if history is still loading.
+    document.addEventListener("pointerdown", cancelHistoryFocus, true);
+    document.addEventListener("focusin", observeHistoryFocus, true);
+    // Capture reads the synchronous lock, including the frame before React updates contentEditable.
+    window.addEventListener("beforeunload", protectDeparture);
+    document.addEventListener("beforeinput", preventLockedInput, true);
+    document.addEventListener("paste", preventLockedInput, true);
+    document.addEventListener("drop", preventLockedInput, true);
+    return () => {
+      document.removeEventListener("pointerdown", cancelHistoryFocus, true);
+      document.removeEventListener("focusin", observeHistoryFocus, true);
+      window.removeEventListener("beforeunload", protectDeparture);
+      document.removeEventListener("beforeinput", preventLockedInput, true);
+      document.removeEventListener("paste", preventLockedInput, true);
+      document.removeEventListener("drop", preventLockedInput, true);
+    };
+  }, [outbox]);
+
+  useEffect(() => {
+    const observe = () => { if (!composingRef.current) publishTypingStyle(); };
+    const startComposition = () => { composingRef.current = true; };
+    const endComposition = () => {
+      // React's compositionend handler captures the final DOM text before we inspect its caret.
+      queueMicrotask(() => { composingRef.current = false; publishTypingStyle(); });
+    };
+    document.addEventListener("selectionchange", observe);
+    document.addEventListener("beforeinput", observe, true);
+    document.addEventListener("compositionstart", startComposition, true);
+    document.addEventListener("compositionend", endComposition, true);
+    return () => {
+      document.removeEventListener("selectionchange", observe);
+      document.removeEventListener("beforeinput", observe, true);
+      document.removeEventListener("compositionstart", startComposition, true);
+      document.removeEventListener("compositionend", endComposition, true);
+    };
+  }, [publishTypingStyle]);
 
   const readChangeIntoSnapshot = useCallback((engine: DocumentEngineSession, change: {
     revision: number;
@@ -362,9 +671,10 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     };
   }, [projection]);
 
-  const dispatchCommands = useCallback((commands: DocumentCommand[], queue = true): boolean => {
+  const dispatchCommands = useCallback((commands: DocumentCommand[], queue = true, coalesce = false): boolean => {
     const engine = engineRef.current;
-    if (!engine || commands.length === 0) return false;
+    if (!engine || commands.length === 0 || writeLockedRef.current) return false;
+    if (!coalesce) clearTypingStyle();
     const previous = snapshotRef.current;
     try {
       const change = engine.dispatch({ baseRevision: engine.revision(), commands: commands });
@@ -388,12 +698,14 @@ export function useBlockSession(documentId: string): BlockSessionApi {
       // delivered through BlockProjectionStore and must not fan out a full document render.
       if (change.structureChanged) setSnapshot(next);
       if (queue) {
+        offlineRedoRef.current = [];
+        const coalesceKey = coalesce ? autosaveCoalesceKey(commands) : null;
         outbox.enqueue({
           artifactId: documentId,
           baseRevision: baseRevisionRef.current,
           sequence: ++sequenceRef.current,
           commands,
-          coalesceKey: autosaveCoalesceKey(commands),
+          coalesceKey: coalesceKey ? `${coalesceKey}:typing-${typingEpochRef.current}` : null,
         });
       }
       syncState(next, {
@@ -407,19 +719,93 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         firstPendingAtRef.current ??= now;
         lastEditAtRef.current = now;
         scheduleAutosave();
+        // Persist intent before returning control to the browser (and before any HTTP attempt).
+        persistOutbox();
       }
       return true;
     } catch (error) {
       reportError(error);
       return false;
     }
-  }, [documentId, outbox, projection, readChangeIntoSnapshot, reportError, scheduleAutosave, syncState]);
+  }, [clearTypingStyle, documentId, outbox, persistOutbox, projection, readChangeIntoSnapshot, reportError, scheduleAutosave, syncState]);
 
-  const dispatchCommand = useCallback((command: DocumentCommand, queue = true): boolean => {
-    return dispatchCommands([command], queue);
+  const dispatchCommand = useCallback((command: DocumentCommand, queue = true, coalesce = false): boolean => {
+    return dispatchCommands([command], queue, coalesce);
   }, [dispatchCommands]);
 
+  const captureFocusedDraft = useCallback(() => {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !active.closest(".block-editor__stage") || !active.isContentEditable) return;
+    const blockId = active.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+    if (!blockId) return;
+    const parsed = richTextFromHtml(active);
+    const content = normalizeTypedInput({ blockId, ...(active.dataset.tableCellId && active.dataset.tableRowId
+      ? { rowId: active.dataset.tableRowId, cellId: active.dataset.tableCellId } : {}) }, parsed);
+    const block = projection.getBlock(blockId);
+    if (active.dataset.tableCellId && active.dataset.tableRowId) {
+      const cell = block?.data.type === "table"
+        ? block.data.data.rows.find((row) => row.id === active.dataset.tableRowId)?.cells.find((item) => item.id === active.dataset.tableCellId)
+        : null;
+      if (cell && !richTextEquals(content, cell.content)) {
+        dispatchCommand({ type: "replaceTableCellText", blockId, rowId: active.dataset.tableRowId, cellId: active.dataset.tableCellId, content }, true, true);
+      }
+    } else if (active.classList.contains("block-row__content") && block && !richTextEquals(content, block.content)) {
+      dispatchCommand({ type: "replaceBlockText", blockId, content }, true, true);
+    }
+  }, [dispatchCommand, normalizeTypedInput, projection]);
+  captureFocusedDraftRef.current = captureFocusedDraft;
+
+  const documentLoaded = Boolean(snapshot) && !state.loading && !state.offline;
+  useEffect(() => {
+    setPresence(null);
+    if (!documentLoaded || typeof EventSource === "undefined") return;
+    return subscribeDocumentRevisions(documentId, {
+      presence: setPresence,
+      currentRevision: () => baseRevisionRef.current,
+      ready: () => {
+        if (!navigator.onLine || composingRef.current || writeLockedRef.current ||
+            flightRef.current || historyFlightRef.current || !outbox.isEmpty || !engineRef.current) return false;
+        captureFocusedDraftRef.current();
+        return outbox.isEmpty;
+      },
+      read: async () => {
+        const generation = loadGenerationRef.current;
+        const result = await loader.load(documentId);
+        if (loadGenerationRef.current !== generation) throw new Error("文档已重新加载");
+        return result;
+      },
+      apply: ({ snapshot: incoming, history }, changed) => {
+        if (incoming.artifact.payload.kind !== "document") return;
+        const model = incoming.artifact.payload.data;
+        let redoInvalidated = false;
+        if (offlineRedoRef.current.length && committedSnapshotRef.current) {
+          try {
+            conflictRebaserRef.current!.rebase(committedSnapshotRef.current, incoming, [...offlineRedoRef.current].reverse());
+          } catch {
+            // An undone local edit must never overwrite a collaborator’s new text on redo.
+            redoInvalidated = true;
+          }
+        }
+        replaceEngine(incoming);
+        if (redoInvalidated) offlineRedoRef.current = [];
+
+        committedSnapshotRef.current = latestObservedSnapshotRef.current = snapshotRef.current = incoming;
+        baseRevisionRef.current = incoming.artifact.revision;
+        wordCountRef.current = countWords(model);
+        if (changed) projection.applySnapshot(incoming, changed);
+        else projection.replaceSnapshot(incoming);
+        setSnapshot(incoming);
+        syncState(incoming, { ...history, canRedo: history.canRedo || offlineRedoRef.current.length > 0,
+          ...(redoInvalidated ? { recoveryWarning: "协作者已修改原选区，之前撤销的本地操作已不能重做。" } : {}) });
+        setState(current => current.activeBlockId && !projection.getBlock(current.activeBlockId)
+          ? { ...current, activeBlockId: model.root[0] ?? null } : current);
+        persistOutbox();
+      },
+    });
+  }, [documentId, documentLoaded, loader, outbox, persistOutbox, projection, replaceEngine, syncState]);
+
   const flush = useCallback(async () => {
+    if (navigator.onLine === false) { setState(current => ({ ...current, offline: true, saving: false })); return; }
     if (flightRef.current || outbox.isEmpty) return;
     const transaction = outbox.peekReady();
     if (!transaction) return;
@@ -430,7 +816,15 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     flightRef.current = true;
     setState((current) => ({ ...current, saving: true, error: null }));
     try {
+      persistOutbox();
       const result = await api.submitTransaction(documentId, transaction.envelope);
+      if (recoveryRefreshRef.current || transaction.attempts > 1) {
+        // Idempotent replay may return an earlier cached CommitResult. Read the current
+        // authority before declaring the recovered queue saved, including later remote work.
+        latestObservedSnapshotRef.current = await api.getArtifact(documentId);
+      }
+      const observed = latestObservedSnapshotRef.current;
+      const history = await historyAdapter.stateAfterCommit(documentId, result, observed?.artifact.revision ?? result.revision);
       const committedBase = committedSnapshotRef.current;
       if (!committedBase) throw new Error("缺少已提交文档快照");
       const remaining = outbox.entries().slice(1);
@@ -444,31 +838,55 @@ export function useBlockSession(documentId: string): BlockSessionApi {
       outbox.acknowledge(transaction.envelope.transactionId);
       baseRevisionRef.current = result.revision;
       outbox.retarget(result.revision);
-      const normalizedLocal = applied.localSnapshot;
+      let normalizedLocal = applied.localSnapshot;
+      if (observed && observed.artifact.revision > result.revision) {
+        try {
+          const rebased = conflictRebaserRef.current!.rebase(applied.committedSnapshot, observed, outbox.entries());
+          committedSnapshotRef.current = rebased.committedSnapshot;
+          baseRevisionRef.current = observed.artifact.revision;
+          outbox.retarget(observed.artifact.revision);
+          normalizedLocal = rebased.localSnapshot;
+        } catch (error) {
+          if (!(error instanceof DocumentConflictError)) throw error;
+          conflictRef.current = error;
+          writeLockedRef.current = true;
+          if (outbox.peek()) outbox.markConflicted(outbox.peek()!.envelope.transactionId, error);
+        }
+      }
+      if (outbox.isEmpty) recoveryRefreshRef.current = false;
       replaceEngine(normalizedLocal);
       wordCountRef.current = normalizedLocal.artifact.payload.kind === "document"
         ? countWords(normalizedLocal.artifact.payload.data)
         : 0;
       snapshotRef.current = normalizedLocal;
-      projection.applySnapshot(normalizedLocal, [
-        ...applied.localChangedBlockIds,
-        ...applied.localChangedContainerIds,
-      ]);
+      if (observed && observed.artifact.revision > result.revision) projection.replaceSnapshot(normalizedLocal, true);
+      else projection.applySnapshot(normalizedLocal, [
+          ...applied.localChangedBlockIds,
+          ...applied.localChangedContainerIds,
+        ]);
       setSnapshot(normalizedLocal);
       syncState(normalizedLocal, {
         dirty: !outbox.isEmpty,
         saving: false,
-        canUndo: result.canUndo,
-        canRedo: result.canRedo,
+        canUndo: history.canUndo,
+        canRedo: history.canRedo,
+        offline: false,
+        editingLocked: writeLockedRef.current,
+        conflicts: conflictRef.current?.conflicts ?? null,
+        error: conflictRef.current?.message ?? null,
       });
+      persistOutbox();
     } catch (error) {
       if (isVersionConflict(error)) {
         try {
           const latest = await api.getArtifact(documentId);
+          latestObservedSnapshotRef.current = latest;
           if (latest.artifact.kind !== "document") throw new Error("当前文档不是 Document Artifact");
           const conflictRebaser = conflictRebaserRef.current;
           if (!conflictRebaser) throw new Error("ConflictRebaser 尚未加载");
-          const rebased = conflictRebaser.rebase(latest, outbox.entries());
+          const base = committedSnapshotRef.current;
+          if (!base) throw new Error("缺少冲突前的已提交快照");
+          const rebased = conflictRebaser.rebase(base, latest, outbox.entries());
           committedSnapshotRef.current = rebased.committedSnapshot;
           baseRevisionRef.current = latest.artifact.revision;
           outbox.retarget(latest.artifact.revision);
@@ -485,20 +903,34 @@ export function useBlockSession(documentId: string): BlockSessionApi {
           outbox.retry(transaction.envelope.transactionId);
           syncState(rebased.localSnapshot, { dirty: !outbox.isEmpty, error: null });
         } catch (rebaseError) {
-          outbox.markRetry(transaction.envelope.transactionId, rebaseError);
-          reportError(rebaseError);
+          if (rebaseError instanceof DocumentConflictError) {
+            outbox.markConflicted(transaction.envelope.transactionId, rebaseError);
+            conflictRef.current = rebaseError;
+            writeLockedRef.current = true;
+            syncState(snapshotRef.current, {
+              dirty: true,
+              editingLocked: true,
+              conflicts: rebaseError.conflicts,
+              error: rebaseError.message,
+            });
+          } else {
+            outbox.markRetry(transaction.envelope.transactionId, rebaseError);
+            reportError(rebaseError);
+          }
         }
       } else {
         const retry = isRetryableError(error)
           ? outbox.markRetry(transaction.envelope.transactionId, error)
           : (outbox.markFailed(transaction.envelope.transactionId, error) ? { state: "failed" as const } : null);
         reportError(error);
+        if (isOfflineTransportError(error)) setState(current => ({ ...current, offline: true }));
         if (retry?.state === "failed") {
           setState((current) => ({ ...current, error: `保存失败，已停止重试：${current.error ?? "未知错误"}` }));
         }
       }
     } finally {
       flightRef.current = false;
+      persistOutbox();
       setState((current) => ({ ...current, saving: false, dirty: !outbox.isEmpty }));
       const delay = outbox.nextAttemptDelay();
       if (delay === null) {
@@ -514,12 +946,26 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         scheduleAutosave();
       }
     }
-  }, [documentId, outbox, projection, replaceEngine, reportError, scheduleAutosave, scheduleRetry, syncState]);
+  }, [documentId, historyAdapter, outbox, persistOutbox, projection, replaceEngine, reportError, scheduleAutosave, scheduleRetry, syncState]);
   flushRef.current = flush;
+
+  useEffect(() => {
+    const reconnect = () => {
+      if (conflictRef.current) return;
+      const head = outbox.peek();
+      if (head) { outbox.retry(head.envelope.transactionId); void flushRef.current(); }
+      else void load();
+    };
+    const disconnected = () => { setState(current => ({ ...current, offline: true })); };
+    window.addEventListener("online", reconnect);
+    window.addEventListener("offline", disconnected);
+    return () => { window.removeEventListener("online", reconnect); window.removeEventListener("offline", disconnected); };
+  }, [load, outbox]);
 
   const flushAll = useCallback(async () => {
     const deadline = Date.now() + 30_000;
     while (!outbox.isEmpty || flightRef.current) {
+      if (navigator.onLine === false) { setState(current => ({ ...current, offline: true })); return; }
       if (Date.now() >= deadline) {
         reportError("保存重试超时，请稍后重试");
         return;
@@ -538,9 +984,118 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     }
   }, [outbox]);
 
-  const updateContent = useCallback((id: string, content: RichText) => {
-    dispatchCommand({ type: "replaceBlockText", blockId: id, content });
-  }, [dispatchCommand]);
+  const updateContent = useCallback((id: string, content: RichText, coalesce = true) => {
+    const normalized = coalesce ? normalizeTypedInput({ blockId: id }, content) : content;
+    if (coalesce && richTextEquals(normalized, projection.getBlock(id)?.content ?? null)) return;
+    dispatchCommand({ type: "replaceBlockText", blockId: id, content: normalized }, true, coalesce);
+  }, [dispatchCommand, normalizeTypedInput, projection]);
+
+  const formatParagraphs = useCallback((blockIds: readonly string[], intent: ParagraphFormatIntent) => {
+    const ranges = readBlockTextSelection();
+    const blocks = [...new Set(blockIds)].flatMap((id) => {
+      const block = projection.getBlock(id);
+      return block ? [block] : [];
+    });
+    const commands = buildParagraphFormatCommands(blocks, intent);
+    const applied = commands.length > 0 && dispatchCommands(commands);
+    if (applied && ranges.length > 0) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
+    return applied;
+  }, [dispatchCommands, projection]);
+
+  const clearTableCells = useCallback((blockId: string, selection: TableSelection) => {
+    const block = projection.getBlock(blockId);
+    if (block?.data.type !== "table") return false;
+    try {
+      const commands = clearTableCellCommands(blockId, block.data.data, selection);
+      return commands.length === 0 ? true : dispatchCommands(commands);
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  }, [dispatchCommands, projection, reportError]);
+
+  const pasteTableCells = useCallback((blockId: string, selection: TableSelection, text: string) => {
+    const block = projection.getBlock(blockId);
+    if (block?.data.type !== "table") return false;
+    try {
+      const commands = pasteTableCellCommands(blockId, block.data.data, selection, text);
+      return commands.length > 0 && dispatchCommands(commands);
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  }, [dispatchCommands, projection, reportError]);
+
+  const insertParagraphBreak = useCallback((id: string, content: RichText, options: ParagraphBreakOptions = {}) => {
+    const selection = readBlockTextRange();
+    if (!selection) return null;
+    const nextBlockId = `block-${randomId()}`;
+    const payload = snapshotRef.current?.artifact.payload;
+    const commands = buildParagraphBreakCommands({ projection, selection, nextBlockId, liveBlock: { blockId: id, content }, sections: payload?.kind === "document" ? payload.data.pageSemantics.sections : [], ...options });
+    if (!dispatchCommands(commands)) return null;
+    setState((current) => ({ ...current, activeBlockId: nextBlockId }));
+    return nextBlockId;
+  }, [dispatchCommands, projection]);
+
+  const replaceTextSelection = useCallback((content: readonly RichText[], suppliedSelection?: BlockTextRange) => {
+    const selection = suppliedSelection ?? readBlockTextRange();
+    const payload = snapshotRef.current?.artifact.payload;
+    if (!selection || payload?.kind !== "document") return null;
+    const plan = buildTextReplacementCommands({ projection, selection, content,
+      pageSemantics: payload.data.pageSemantics, createBlockId: () => `block-${randomId()}` });
+    if (!plan || !dispatchCommands(plan.commands)) return null;
+    setState((current) => ({ ...current, activeBlockId: plan.focus.blockId }));
+    return plan.focus;
+  }, [dispatchCommands, projection]);
+
+  const replaceMixedTextSelection = useCallback((content: readonly RichText[], selection: BlockTextRange) => {
+    const payload = engineRef.current?.readSnapshot().artifact.payload;
+    if (payload?.kind !== "document") return null;
+    const plan = mixedReplacement(payload.data, selection, content);
+    if (!plan || !dispatchCommands(plan.commands)) return null;
+    setState(current => ({ ...current, activeBlockId: plan.focus.blockId }));
+    return plan.focus;
+  }, [dispatchCommands]);
+
+  const pasteRichContent = useCallback(async (html: string, selection: BlockTextRange | "document"): Promise<BlockTextBoundary | null> => {
+    const engine = engineRef.current;
+    const payload = engine?.readSnapshot().artifact.payload;
+    if (!engine || payload?.kind !== "document" || writeLockedRef.current) return null;
+    const revision = engine.revision();
+    const created: string[] = [];
+    try {
+      const blocks = await parseRichClipboard(html, async image => {
+        const url = new URL(image.source, location.href);
+        const assetPath = `/api/artifacts/${encodeURIComponent(documentId)}/assets/`;
+        if (url.origin === location.origin && url.pathname.startsWith(assetPath) && !url.pathname.slice(assetPath.length).includes("/")) return decodeURIComponent(url.pathname.slice(assetPath.length));
+        if (!["https:", "http:", "data:", "blob:"].includes(url.protocol) || (url.protocol === "data:" && !image.source.startsWith("data:image/"))) throw new Error("图片来源不受支持，原文已保留。");
+        const response = await fetch(url, { credentials: "omit", mode: "cors" });
+        if (!response.ok) throw new Error("粘贴图片读取失败，原文已保留。");
+        const file = await response.blob();
+        if (!file.type.startsWith("image/") || file.size > 20_000_000) throw new Error("粘贴图片格式无效或超过20MB，原文已保留。");
+        const asset = await api.uploadAsset(documentId, file, "clipboard-image");
+        created.push(asset.assetId); return asset.assetId;
+      });
+      if (engineRef.current !== engine || engine.revision() !== revision || writeLockedRef.current) throw new Error("粘贴准备期间正文已变化，原文已保留，请重新粘贴。");
+      const plan = richPasteCommands(projection, payload.data, selection, blocks);
+      if (!plan || !dispatchCommands(plan.commands)) throw new Error("当前无法完成对象粘贴，原文已保留。");
+      setState(current => ({ ...current, activeBlockId: plan.focus.blockId }));
+      return plan.focus;
+    } catch (error) {
+      await Promise.all(created.map(assetId => api.deleteAsset(documentId, assetId).catch(() => undefined)));
+      reportError(error); return null;
+    }
+  }, [dispatchCommands, documentId, projection, reportError]);
+
+  const mergeParagraphBoundary = useCallback((id: string, content: RichText, direction: "backward" | "forward") => {
+    const selection = readBlockTextRange();
+    if (!selection) return null;
+    const payload = snapshotRef.current?.artifact.payload;
+    const plan = buildParagraphMergeCommands({ projection, selection, direction, liveBlock: { blockId: id, content }, sections: payload?.kind === "document" ? payload.data.pageSemantics.sections : [] });
+    if (!plan || !dispatchCommands(plan.commands)) return null;
+    setState((current) => ({ ...current, activeBlockId: plan.focus.blockId }));
+    return plan.focus;
+  }, [dispatchCommands, projection]);
 
   const convertBlock = useCallback((id: string, kind: DocumentBlockKind) => {
     if (kind.type === "link") return;
@@ -634,7 +1189,7 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     if (Object.keys(patch).length > 0) dispatchCommand({ type: "setBlockPresentation", blockId: id, patch });
   }, [dispatchCommand, reportError]);
 
-  const insertRelative = useCallback((id: string, offset: 0 | 1, kind: DocumentBlockKind = { type: "paragraph" }, presentation: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'] = {}) => {
+  const insertRelative = useCallback((id: string, offset: 0 | 1, kind: DocumentBlockKind = { type: "paragraph" }, presentation: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'] = {}, initialContent: RichText = { text: "", runs: [] }) => {
     const current = snapshotRef.current;
     if (!current || current.artifact.payload.kind !== "document") return null;
     const location = projection.findLocation(id);
@@ -643,7 +1198,7 @@ export function useBlockSession(documentId: string): BlockSessionApi {
       id: `block-${randomId()}`,
       kind,
       presentation: presentationFromCommandPatch(presentation),
-      content: kind.type === "divider" ? null : { text: "", runs: [] },
+      content: kind.type === "divider" ? null : initialContent,
       children: [],
       data: kind.type === "code"
         ? { type: "code", data: defaultCodeBlockConfig() }
@@ -654,13 +1209,42 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     return dispatchCommand({ type: "insertBlock", block, parentId: location.parentId, index: location.index + offset }) ? block.id : null;
   }, [dispatchCommand]);
 
-  const insertAfter = useCallback((id: string, kind: DocumentBlockKind = { type: "paragraph" }, presentation: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'] = {}) => (
-    insertRelative(id, 1, kind, presentation)
+  const insertAfter = useCallback((id: string, kind: DocumentBlockKind = { type: "paragraph" }, presentation: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'] = {}, initialContent?: RichText) => (
+    insertRelative(id, 1, kind, presentation, initialContent)
   ), [insertRelative]);
 
   const insertBefore = useCallback((id: string, kind: DocumentBlockKind = { type: "paragraph" }, presentation: Extract<DocumentCommand, { type: "setBlockPresentation" }>['patch'] = {}) => (
     insertRelative(id, 0, kind, presentation)
   ), [insertRelative]);
+
+  const insertAttachmentAfter = useCallback(async (id: string, file: File): Promise<string | null> => {
+    const generation = loadGenerationRef.current;
+    const anchor = projection.findLocation(id);
+    if (!anchor || loadedArtifactRef.current !== documentId || writeLockedRef.current) return null;
+    try {
+      const asset = await api.uploadAsset(documentId, file, file.name);
+      const currentSession = generation === loadGenerationRef.current && loadedArtifactRef.current === documentId;
+      const position = projection.findLocation(id);
+      if (currentSession && position && position.parentId === anchor.parentId) {
+        const blockId = `block-${randomId()}`;
+        const before = engineRef.current?.revision();
+        const inserted = dispatchCommand({
+          type: "insertAttachment", blockId, parentId: position.parentId, index: position.index + 1,
+          attachment: { assetId: asset.assetId, fileName: asset.fileName, size: asset.size },
+        });
+        if (inserted) return blockId;
+        // If the engine applied the batch before a projection or outbox error,
+        // the staged asset may already belong to a recoverable local revision.
+        if (before !== engineRef.current?.revision()) return null;
+      } else if (currentSession) {
+        reportError("上传期间插入位置已变动，请重新选择附件的插入位置。");
+      }
+      await api.deleteAsset(documentId, asset.assetId).catch(() => undefined);
+    } catch (error) {
+      if (generation === loadGenerationRef.current) reportError(error);
+    }
+    return null;
+  }, [dispatchCommand, documentId, projection, reportError]);
 
   const insertPastedImage = useCallback(async (id: string, file: File): Promise<string | null> => {
     const initial = snapshotRef.current;
@@ -668,20 +1252,30 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     const source = projection.getBlock(id);
     const initialLocation = projection.findLocation(id);
     if (!source || !initialLocation) return null;
+    // Capture before uploading: neither a moved caret nor an intervening edit
+    // may retarget this paste while the network request is pending.
+    const selection = readBlockTextRange();
+    if (!selection && typeof window !== "undefined" && window.getSelection()?.isCollapsed === false) {
+      reportError("当前选区不支持粘贴图片，原内容已保留。请在正文文字内重新选择。");
+      return null;
+    }
+    const revision = engineRef.current?.revision();
 
     try {
       const asset = await api.uploadAsset(documentId, file, file.name || "pasted-image.png");
-      // The document may have changed while the binary was uploading. Resolve
-      // the stable block id again instead of applying a stale array index.
       const latestSource = projection.getBlock(id);
       const location = projection.findLocation(id);
-      if (!latestSource || !location) {
+      if (!latestSource || !location || engineRef.current?.revision() !== revision) {
         await api.deleteAsset(documentId, asset.assetId).catch(() => undefined);
+        reportError("图片上传期间文档已更改，原内容已保留。请重新粘贴图片。");
         return null;
       }
 
       const imageBlockId = `block-${randomId()}`;
-      const commands = buildPastedImageInsertCommands({
+      const commands = selection ? buildImageSelectionInsertCommands({
+        projection, selection, pageSemantics: initial.artifact.payload.data.pageSemantics,
+        imageBlockId, suffixBlockId: `block-${randomId()}`, assetId: asset.assetId, alt: file.name || "粘贴图片",
+      }) : buildPastedImageInsertCommands({
         source: latestSource,
         parentId: location.parentId ?? null,
         index: location.index,
@@ -689,8 +1283,9 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         assetId: asset.assetId,
         alt: file.name || "粘贴图片",
       });
-      if (dispatchCommands(commands)) return imageBlockId;
+      if (commands && dispatchCommands(commands)) return imageBlockId;
       await api.deleteAsset(documentId, asset.assetId).catch(() => undefined);
+      if (!commands) reportError("当前选区不支持粘贴图片，原内容已保留。请在正文文字内重新选择。");
       return null;
     } catch (error) {
       reportError(error);
@@ -763,9 +1358,11 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     return dispatchCommand({ type: "insertBlock", block, parentId: location.parentId, index: location.index + 1 }) ? block.id : null;
   }, [dispatchCommand]);
 
-  const updateTableCell = useCallback((blockId: string, rowId: string, cellId: string, content: RichText) => {
-    dispatchCommand({ type: "replaceTableCellText", blockId, rowId, cellId, content });
-  }, [dispatchCommand]);
+  const updateTableCell = useCallback((blockId: string, rowId: string, cellId: string, content: RichText, coalesce = true) => {
+    const normalized = coalesce ? normalizeTypedInput({ blockId, rowId, cellId }, content) : content;
+    if (coalesce && richTextEquals(normalized, contentForTyping({ blockId, rowId, cellId }))) return;
+    dispatchCommand({ type: "replaceTableCellText", blockId, rowId, cellId, content: normalized }, true, coalesce);
+  }, [contentForTyping, dispatchCommand, normalizeTypedInput]);
 
   const patchTableCellInlineRange = useCallback((
     blockId: string,
@@ -884,6 +1481,12 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     dispatchCommand({ type: "setTableRowHeight", blockId, rowId, height });
   }, [dispatchCommand]);
 
+  const applyTableProperties = useCallback((blockId: string, expectedTable: string, commands: DocumentCommand[]): boolean => {
+    const block = projection.getBlock(blockId);
+    if (block?.data.type !== "table" || JSON.stringify(block.data.data) !== expectedTable) return false;
+    return commands.length === 0 || dispatchCommands(commands);
+  }, [dispatchCommands, projection]);
+
   const mergeTableCells = useCallback((blockId: string, range: Extract<DocumentCommand, { type: "mergeTableCells" }>['range']) => {
     dispatchCommand({ type: "mergeTableCells", blockId, range });
   }, [dispatchCommand]);
@@ -912,13 +1515,28 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     dispatchCommand({ type: "deleteNote", noteKind, noteId });
   }, [dispatchCommand]);
 
+  const clearDocument = useCallback((replacement?: RichText | readonly RichText[]) => {
+    const current = snapshotRef.current;
+    if (!current || current.artifact.payload.kind !== "document") return false;
+    const content = replacement === undefined ? [] : "text" in replacement ? [replacement] : replacement;
+    const commands = buildDocumentReplacementCommands(projection, current.artifact.payload.data.pageSemantics, content, () => `block-${randomId()}`);
+    if (!dispatchCommands(commands)) return false;
+    setState((value) => ({ ...value, activeBlockId: projection.getStructureSnapshot().root[0] ?? null }));
+    return true;
+  }, [dispatchCommands, projection]);
+
   const deleteBlock = useCallback((id: string) => {
     const current = snapshotRef.current;
     if (!current || current.artifact.payload.kind !== "document") return;
     const root = projection.getStructureSnapshot().root;
-    if (root.length === 1 && root[0] === id) return;
+    if (root.length === 1 && root[0] === id) {
+      // The last object still has to be deletable. Keep an editable paragraph
+      // and the first section's page bands in the same undoable transaction.
+      if (projection.getBlock(id)?.content === null) clearDocument();
+      return;
+    }
     dispatchCommand({ type: "deleteBlock", blockId: id });
-  }, [dispatchCommand]);
+  }, [clearDocument, dispatchCommand, projection]);
 
   const deleteTextSelection = useCallback((): string | null => {
     const current = snapshotRef.current;
@@ -962,27 +1580,54 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     return dispatchCommands(commands) ? first.blockId : null;
   }, [dispatchCommands]);
 
-  const clearDocument = useCallback(() => {
-    const current = snapshotRef.current;
-    if (!current || current.artifact.payload.kind !== "document") return;
-    const keepId = projection.getStructureSnapshot().root[0];
-    if (!keepId) return;
-    const keep = projection.getBlock(keepId);
-    if (!keep) return;
+  const tableFormattingTarget = useCallback((supplied?: ToolbarInlineSelection): TableInlineTarget | null => (
+    isTableInlineSelection(supplied) ? supplied : supplied === undefined ? readNativeTableInlineTarget() : null
+  ), []);
 
-    // A document must always retain one root block. Clear that block in place and
-    // remove every other root/child subtree in the same engine transaction so
-    // deletion, undo/redo and autosave stay atomic.
-    const commands: DocumentCommand[] = [{ type: "resetBlock", blockId: keepId }];
-    for (const blockId of projection.getStructureSnapshot().root.slice(1)) commands.push({ type: "deleteBlock", blockId });
-    for (const blockId of keep.children) commands.push({ type: "deleteBlock", blockId });
-    dispatchCommands(commands);
+  const tableFormattingStyles = useCallback((target: TableInlineTarget): InlineStyle[] => {
+    const block = projection.getBlock(target.blockId);
+    return block?.data.type === "table" ? tableInlineStyles(block.data.data, target) : [];
+  }, [projection]);
+
+  const patchTableFormatting = useCallback((target: TableInlineTarget, patch: InlineStylePatch) => {
+    const applied = dispatchCommand(tableInlineCommand(target, patch));
+    if (applied && target.textRange) requestAnimationFrame(() => {
+      const root = documentSelectionRoot()?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(target.blockId)}"]`);
+      if (root) restoreTableCellTextSelection(root, target.textRange!);
+    });
+    return applied;
+  }, [dispatchCommand]);
+
+  const mixedFormattingRanges = useCallback((supplied?: ToolbarInlineSelection) => {
+    const current = snapshotRef.current;
+    if (!current || current.artifact.payload.kind !== "document" || isTableInlineSelection(supplied)) return null;
+    if (supplied) return supplied.some(range => range.cellId) ? supplied : null;
+    const mixed = readMixedTextRange();
+    return mixed ? mixedInlineRanges(current.artifact.payload.data, mixed) : null;
+  }, []);
+  const applyMixedFormatting = useCallback((ranges: readonly import("../utils/blockSelection.js").BlockTextSelection[], patch: InlineStylePatch | ((range: import("../utils/blockSelection.js").BlockTextSelection) => InlineStylePatch)) => {
+    const commands = ranges.map(range => inlineRangeCommand(range, typeof patch === "function" ? patch(range) : patch));
+    if (commands.length && dispatchCommands(commands)) requestAnimationFrame(() => restoreInlineRanges(ranges));
   }, [dispatchCommands]);
+  const mixedFormattingStyles = useCallback((ranges: readonly import("../utils/blockSelection.js").BlockTextSelection[]) => ranges.flatMap(range => inlineRangeStyles(projection.getBlock(range.blockId), range)), [projection]);
 
-  const toggleMark = useCallback((mark: "bold" | "italic" | "underline" | "strikethrough") => {
+  const toggleMark = useCallback((mark: "bold" | "italic" | "underline" | "strikethrough", suppliedRanges?: ToolbarInlineSelection) => {
+    const mixed = mixedFormattingRanges(suppliedRanges);
+    if (mixed) { const styles = mixedFormattingStyles(mixed); if (styles.length) applyMixedFormatting(mixed, { [mark]: !styles.every(style => style[mark]) }); return; }
+    const target = tableFormattingTarget(suppliedRanges);
+    if (target) {
+      const styles = tableFormattingStyles(target);
+      if (styles.length > 0) patchTableFormatting(target, { [mark]: !styles.every((style) => style[mark]) });
+      return;
+    }
     const current = snapshotRef.current;
-    const ranges = readBlockTextSelection();
-    if (!current || current.artifact.payload.kind !== "document" || ranges.length === 0) return;
+    const ranges = isTableInlineSelection(suppliedRanges) ? [] : suppliedRanges ?? readBlockTextSelection();
+    if (!current || current.artifact.payload.kind !== "document") return;
+    if (ranges.length === 0) {
+      const style = suppliedRanges === undefined ? caretFormatting() : null;
+      if (style) patchTypingStyle({ [mark]: !style[mark] });
+      return;
+    }
     const blocks = new Map(ranges.map(({ blockId }) => [blockId, projection.getBlock(blockId)] as const));
     const enabled = ranges.some(({ blockId, start, end }) => {
       const block = blocks.get(blockId);
@@ -1000,12 +1645,25 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         : [];
     });
     if (commands.length > 0 && dispatchCommands(commands)) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
-  }, [dispatchCommands]);
+  }, [applyMixedFormatting, mixedFormattingRanges, mixedFormattingStyles, caretFormatting, dispatchCommands, patchTableFormatting, patchTypingStyle, tableFormattingStyles, tableFormattingTarget]);
 
-  const toggleVerticalAlign = useCallback((value: "superscript" | "subscript") => {
+  const toggleVerticalAlign = useCallback((value: "superscript" | "subscript", suppliedRanges?: ToolbarInlineSelection) => {
+    const mixed = mixedFormattingRanges(suppliedRanges);
+    if (mixed) { const styles = mixedFormattingStyles(mixed); if (styles.length) applyMixedFormatting(mixed, { verticalAlign: styles.every(style => style.verticalAlign === value) ? null : value }); return; }
+    const target = tableFormattingTarget(suppliedRanges);
+    if (target) {
+      const styles = tableFormattingStyles(target);
+      if (styles.length > 0) patchTableFormatting(target, { verticalAlign: styles.every((style) => style.verticalAlign === value) ? null : value });
+      return;
+    }
     const current = snapshotRef.current;
-    const ranges = readBlockTextSelection();
-    if (!current || current.artifact.payload.kind !== "document" || ranges.length === 0) return;
+    const ranges = isTableInlineSelection(suppliedRanges) ? [] : suppliedRanges ?? readBlockTextSelection();
+    if (!current || current.artifact.payload.kind !== "document") return;
+    if (ranges.length === 0) {
+      const style = suppliedRanges === undefined ? caretFormatting() : null;
+      if (style) patchTypingStyle({ verticalAlign: style.verticalAlign === value ? null : value });
+      return;
+    }
     const blocks = new Map(ranges.map(({ blockId }) => [blockId, projection.getBlock(blockId)] as const));
     // Re-applying the align the whole selection already carries removes it; any other
     // state (baseline, the opposite align, or a mixed range) applies the requested one.
@@ -1025,15 +1683,23 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         : [];
     });
     if (commands.length > 0 && dispatchCommands(commands)) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
-  }, [dispatchCommands]);
+  }, [applyMixedFormatting, mixedFormattingRanges, mixedFormattingStyles, caretFormatting, dispatchCommands, patchTableFormatting, patchTypingStyle, tableFormattingStyles, tableFormattingTarget]);
 
-  const setInlineAttrs = useCallback((attrs: Record<string, unknown | null>) => {
+  const setInlineAttrs = useCallback((attrs: Record<string, unknown | null>, suppliedRanges?: ToolbarInlineSelection) => {
     const current = snapshotRef.current;
-    const ranges = readBlockTextSelection();
-    if (!current || current.artifact.payload.kind !== "document" || ranges.length === 0) return;
+    const ranges = isTableInlineSelection(suppliedRanges) ? [] : suppliedRanges ?? readBlockTextSelection();
+    if (!current || current.artifact.payload.kind !== "document") return;
     const patch = toInlineStylePatch(attrs);
     if (!patch) {
       reportError("不支持的行内格式属性");
+      return;
+    }
+    const mixed = mixedFormattingRanges(suppliedRanges);
+    if (mixed) { applyMixedFormatting(mixed, patch); return; }
+    const target = tableFormattingTarget(suppliedRanges);
+    if (target) { patchTableFormatting(target, patch); return; }
+    if (ranges.length === 0) {
+      if (suppliedRanges === undefined) patchTypingStyle(patch);
       return;
     }
     const blocks = new Map(ranges.map(({ blockId }) => [blockId, projection.getBlock(blockId)] as const));
@@ -1044,24 +1710,48 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         : [];
     });
     if (commands.length > 0 && dispatchCommands(commands)) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
-  }, [dispatchCommands, reportError]);
+  }, [applyMixedFormatting, mixedFormattingRanges, dispatchCommands, patchTableFormatting, patchTypingStyle, reportError, tableFormattingTarget]);
 
-  const captureInlineAttrs = useCallback((): Record<string, unknown> | null => {
+  const captureInlineAttrs = useCallback((suppliedRanges?: ToolbarInlineSelection): Record<string, unknown> | null => {
+    const mixed = mixedFormattingRanges(suppliedRanges);
+    if (mixed) { const style = mixedFormattingStyles(mixed)[0]; return style ? { ...style } : null; }
+    const target = tableFormattingTarget(suppliedRanges);
+    if (target) {
+      const style = tableFormattingStyles(target)[0];
+      return style ? { ...style } : null;
+    }
     const current = snapshotRef.current;
-    const range = readBlockTextSelection()[0];
-    if (!current || current.artifact.payload.kind !== "document" || !range) return null;
+    const range = (isTableInlineSelection(suppliedRanges) ? [] : suppliedRanges ?? readBlockTextSelection())[0];
+    if (!current || current.artifact.payload.kind !== "document") return null;
+    if (!range) {
+      const style = suppliedRanges === undefined ? caretFormatting() : null;
+      return style ? { ...style } : null;
+    }
     const block = projection.getBlock(range.blockId);
     if (!block?.content) return null;
     const chars = Array.from(block.content.text);
     const runs = block.content.runs.length > 0 ? block.content.runs : [{ start: 0, end: chars.length, style: emptyInlineStyle() }];
     return { ...(runs.find((run) => range.start >= run.start && range.start < run.end)?.style ?? emptyInlineStyle()) };
-  }, []);
+  }, [mixedFormattingRanges, mixedFormattingStyles, caretFormatting, projection, tableFormattingStyles, tableFormattingTarget]);
 
   /** Adjust the selected runs by one readable step without mutating the DOM. */
-  const adjustFontSize = useCallback((delta: -1 | 1) => {
+  const adjustFontSize = useCallback((delta: -1 | 1, suppliedRanges?: ToolbarInlineSelection) => {
+    const mixed = mixedFormattingRanges(suppliedRanges);
+    if (mixed) { applyMixedFormatting(mixed, range => ({ fontSize: Math.min(72, Math.max(8, (mixedFormattingStyles([range])[0]?.fontSize ?? 16) + delta)) })); return; }
+    const target = tableFormattingTarget(suppliedRanges);
+    if (target) {
+      const style = tableFormattingStyles(target)[0];
+      if (style) patchTableFormatting(target, { fontSize: Math.min(72, Math.max(8, (style.fontSize ?? 16) + delta)) });
+      return;
+    }
     const current = snapshotRef.current;
-    const ranges = readBlockTextSelection();
-    if (!current || current.artifact.payload.kind !== "document" || ranges.length === 0) return;
+    const ranges = isTableInlineSelection(suppliedRanges) ? [] : suppliedRanges ?? readBlockTextSelection();
+    if (!current || current.artifact.payload.kind !== "document") return;
+    if (ranges.length === 0) {
+      const style = suppliedRanges === undefined ? caretFormatting() : null;
+      if (style) patchTypingStyle({ fontSize: Math.min(72, Math.max(8, (style.fontSize ?? 16) + delta)) });
+      return;
+    }
     const blocks = new Map(ranges.map(({ blockId }) => [blockId, projection.getBlock(blockId)] as const));
     const commands = ranges.flatMap(({ blockId, start, end }) => {
       const block = blocks.get(blockId);
@@ -1075,55 +1765,173 @@ export function useBlockSession(documentId: string): BlockSessionApi {
         : [];
     });
     if (commands.length > 0 && dispatchCommands(commands)) requestAnimationFrame(() => restoreBlockTextSelection(ranges));
-  }, [dispatchCommands]);
+  }, [applyMixedFormatting, mixedFormattingRanges, mixedFormattingStyles, caretFormatting, dispatchCommands, patchTableFormatting, patchTypingStyle, tableFormattingStyles, tableFormattingTarget]);
 
-  const submitHistory = useCallback(async (action: "undo" | "redo") => {
-    if (!outbox.isEmpty) {
-      await flushAll();
-      // Never undo a server revision while unsaved local commands remain queued.
-      // Otherwise the history intent would target an older server state and the local
-      // queue could be silently reordered around it.
-      if (!outbox.isEmpty || flightRef.current) return;
-    }
-    const waitStarted = Date.now();
-    while (flightRef.current && Date.now() - waitStarted < 10_000) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    if (flightRef.current) {
-      reportError("保存仍在进行，暂时无法撤销或重做");
+  const restoreHistoryFocus = useCallback((root: HTMLElement) => {
+    if (historyFlightRef.current || writeLockedRef.current) return;
+    const pending = historyFocusRef.current;
+    if (!pending) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== pending.source) {
+      historyFocusRef.current = null;
       return;
     }
-    const baseRevision = baseRevisionRef.current;
-    setState((current) => ({ ...current, saving: true, error: null }));
+    const block = pending.blockId
+      ? root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(pending.blockId)}"]`)
+      : null;
+    const target = (pending.cellId
+      ? block?.querySelector<HTMLElement>(`[data-table-cell-id="${CSS.escape(pending.cellId)}"][contenteditable="true"]`)
+      : null)
+      ?? block?.querySelector<HTMLElement>('[contenteditable="true"], .block-image[tabindex]')
+      ?? root.querySelector<HTMLElement>('[contenteditable="true"], .block-image[tabindex]');
+    // A structural undo can replace every virtual root. Keep the request until
+    // its visible roots mount; a later user interaction still cancels it.
+    if (!target) return;
+    historyFocusRef.current = null;
+    target.focus({ preventScroll: true });
+  }, []);
+
+  const submitHistory = useCallback(async (action: "undo" | "redo") => {
+    if (historyFlightRef.current || conflictRef.current) return;
+    // IME owns the active DOM until compositionend. Capture that draft before exclusively
+    // locking writes so starting history cannot abandon a composing paragraph/table cell.
+    captureFocusedDraft();
+    clearTypingStyle();
+    const source = document.activeElement;
+    if (navigator.onLine === false || (action === "redo" && offlineRedoRef.current.length > 0)) {
+      const base = committedSnapshotRef.current;
+      const applier = commitApplierRef.current;
+      if (!base || !applier) return;
+      try {
+        const entries = outbox.entries();
+        const candidate = action === "undo" ? entries.at(-1) : offlineRedoRef.current.at(-1);
+        if (!candidate || candidate.attempts !== 0 || candidate.state !== "pending") {
+          reportError("离线时只能撤销尚未发送的操作；已发送操作请联网后处理。"); return;
+        }
+        const nextEntries = action === "undo" ? entries.slice(0, -1) : [...entries, candidate];
+        const next = applier.replayWithChange(base, nextEntries).snapshot;
+        if (action === "undo") { outbox.takeUnsentTail(); offlineRedoRef.current.push(candidate); }
+        else { offlineRedoRef.current.pop(); outbox.appendUnsent(candidate, base.artifact.revision); }
+        historyFocusRef.current = source?.closest(".editor") ? { source, blockId: source.closest<HTMLElement>("[data-block-id]")?.dataset.blockId ?? null, cellId: source.closest<HTMLElement>("[data-table-cell-id]")?.dataset.tableCellId ?? null } : null;
+        replaceEngine(next); snapshotRef.current = next; projection.replaceSnapshot(next, true); setSnapshot(next);
+        wordCountRef.current = next.artifact.payload.kind === "document" ? countWords(next.artifact.payload.data) : 0;
+        syncState(next, { dirty: !outbox.isEmpty, error: null, canUndo: outbox.entries().at(-1)?.attempts === 0, canRedo: offlineRedoRef.current.length > 0 });
+        persistOutbox();
+        if (navigator.onLine !== false) scheduleAutosave();
+      } catch (reason) { reportError(reason); }
+      return;
+    }
+    historyFocusRef.current = source?.closest(".editor") ? {
+      source,
+      blockId: source.closest<HTMLElement>("[data-block-id]")?.dataset.blockId ?? null,
+      cellId: source.closest<HTMLElement>("[data-table-cell-id]")?.dataset.tableCellId ?? null,
+    } : null;
+    historyFlightRef.current = true;
+    writeLockedRef.current = true;
+    clearAutosaveTimer();
+    setState((current) => ({ ...current, editingLocked: true, saving: true, error: null }));
     try {
-  const result = await historyAdapter.submit(documentId, action, baseRevision);
+      await flushAll();
+      // The lock covers draining autosave, history HTTP, and installing its snapshot.
+      if (!outbox.isEmpty || flightRef.current) return;
+      setState((current) => ({ ...current, saving: true }));
+      const result = await historyAdapter.submit(documentId, action, baseRevisionRef.current);
       await load(result.invalidation);
-      // The reload rebuilds block DOM, which drops focus to <body>; without
-      // restoring it the very next undo/redo shortcut is silently swallowed.
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLElement>('.block-row__content[contenteditable="true"]')?.focus(),
-      );
-      setState((current) => ({ ...current, canUndo: result.canUndo, canRedo: result.canRedo, saving: false }));
+      setState((current) => ({ ...current, canUndo: result.canUndo, canRedo: result.canRedo }));
     } catch (error) {
       reportError(error);
       await load();
     } finally {
-      setState((current) => ({ ...current, saving: false }));
+      historyFlightRef.current = false;
+      writeLockedRef.current = conflictRef.current !== null;
+      if (writeLockedRef.current) historyFocusRef.current = null;
+      // BlockEditor's layout effect consumes the request in this unlocked DOM commit.
+      // A frame callback can run before React remounts the content and lose it forever.
+      setState((current) => ({ ...current, saving: false, editingLocked: writeLockedRef.current }));
     }
-  }, [documentId, flushAll, historyAdapter, load, outbox, reportError]);
+  }, [captureFocusedDraft, clearAutosaveTimer, clearTypingStyle, documentId, flushAll, historyAdapter, load, outbox, persistOutbox, projection, replaceEngine, reportError, scheduleAutosave, syncState]);
 
   const undo = useCallback(() => { void submitHistory("undo"); }, [submitHistory]);
   const redo = useCallback(() => { void submitHistory("redo"); }, [submitHistory]);
 
   const save = useCallback(async () => {
+    if (writeLockedRef.current || historyFlightRef.current) {
+      reportError("当前正在处理历史操作或保存冲突，请完成后再保存");
+      return false;
+    }
+    captureFocusedDraft();
     clearAutosaveTimer();
     if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     retryTimerRef.current = null;
+    const failed = outbox.peek();
+    if (failed?.state === "failed") {
+      outbox.retry(failed.envelope.transactionId);
+      persistOutbox();
+    }
     await flushAll();
-  }, [clearAutosaveTimer, flushAll]);
+    return outbox.isEmpty && !flightRef.current && !conflictRef.current;
+  }, [captureFocusedDraft, clearAutosaveTimer, flushAll, outbox, persistOutbox, reportError]);
+
+  const resolveConflict = useCallback(async (choice: "local" | "remote") => {
+    if (!conflictRef.current || historyFlightRef.current || flightRef.current) return;
+    historyFlightRef.current = true;
+    setState((current) => ({ ...current, saving: true }));
+    try {
+      // Re-read before applying the user's choice. The next revision guard still protects
+      // another edit that arrives after this read, and will ask again if scopes overlap.
+      const latest = await api.getArtifact(documentId);
+      latestObservedSnapshotRef.current = latest;
+      const base = committedSnapshotRef.current;
+      const rebaser = conflictRebaserRef.current;
+      if (!base || !rebaser) throw new Error("缺少待解决冲突的文档快照");
+      const retained = choice === "remote" ? rebaser.retainNonConflicting(base, latest, outbox.entries()) : outbox.entries();
+      // Build/validate the resulting canonical snapshot before changing or discarding intent.
+      const local = rebaser.rebase(base, latest, retained, choice === "local").localSnapshot;
+      if (choice === "remote") outbox.replaceRejected(retained, latest.artifact.revision);
+      else {
+        outbox.retarget(latest.artifact.revision);
+        outbox.retry(outbox.peek()!.envelope.transactionId);
+      }
+      committedSnapshotRef.current = latest;
+      baseRevisionRef.current = latest.artifact.revision;
+      replaceEngine(local);
+      snapshotRef.current = local;
+      wordCountRef.current = local.artifact.payload.kind === "document" ? countWords(local.artifact.payload.data) : 0;
+      projection.replaceSnapshot(local, true);
+      setSnapshot(local);
+      persistOutbox();
+      conflictRef.current = null;
+      writeLockedRef.current = false;
+      syncState(local, { conflicts: null, editingLocked: false, error: null, dirty: !outbox.isEmpty });
+      if (!outbox.isEmpty) await flushAll();
+      else await load();
+    } catch (error) {
+      reportError(error);
+    } finally {
+      historyFlightRef.current = false;
+      writeLockedRef.current = conflictRef.current !== null;
+      setState((current) => ({ ...current, saving: false, editingLocked: writeLockedRef.current }));
+    }
+  }, [documentId, flushAll, load, outbox, persistOutbox, projection, replaceEngine, reportError, syncState]);
+
+  const downloadLocalDraft = useCallback(() => {
+    const local = engineRef.current?.readSnapshot();
+    if (!local) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(local, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${documentId}-local-draft.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }, [documentId]);
 
   const setActiveBlock = useCallback((id: string | null) => {
     setState((current) => ({ ...current, activeBlockId: id }));
+  }, []);
+
+  const readDocumentModel = useCallback(() => {
+    const payload = engineRef.current?.readSnapshot().artifact.payload;
+    return payload?.kind === "document" ? payload.data : null;
   }, []);
 
   const findText = useCallback((query: string, options: DocumentSearchOptions = {}) => (
@@ -1155,11 +1963,21 @@ export function useBlockSession(documentId: string): BlockSessionApi {
   }), [dispatchCommand]);
 
   return {
+    presence,
+    readDocumentModel,
+    readTypingStyle,
     snapshot,
     projection,
     state,
     setActiveBlock,
     updateContent,
+    clearTableCells,
+    pasteTableCells,
+    insertParagraphBreak,
+    mergeParagraphBoundary,
+    replaceTextSelection,
+    replaceMixedTextSelection,
+    pasteRichContent,
     findText,
     tableOfContents,
     printProjection,
@@ -1167,8 +1985,10 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     replaceTextMatch,
     convertBlock,
     setBlockPresentation,
+    formatParagraphs,
     insertAfter,
     insertBefore,
+    insertAttachmentAfter,
     insertPastedImage,
     setImageConfig,
     replaceImageAsset,
@@ -1190,9 +2010,11 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     setTableColumnWidth,
     setTableColumnWidths,
     setTableRowHeight,
+    applyTableProperties,
     mergeTableCells,
     splitTableCells,
     setPageSetup,
+    applyReferenceCommands: dispatchCommands,
     upsertSection,
     deleteSection,
     upsertNote,
@@ -1207,8 +2029,11 @@ export function useBlockSession(documentId: string): BlockSessionApi {
     adjustFontSize,
     undo,
     redo,
+    restoreHistoryFocus,
     save,
     reload: load,
+    resolveConflict,
+    downloadLocalDraft,
     reportError,
   };
 }
@@ -1258,6 +2083,7 @@ export function buildPastedImageInsertCommands({
     },
   };
   const replaceEmptyTextItem = source.data.type === "none"
+    && source.children.length === 0
     && (source.kind.type === "paragraph" || source.kind.type === "heading")
     && !source.content?.text.trim();
   const commands: DocumentCommand[] = [{
@@ -1327,6 +2153,9 @@ function toInlineStylePatch(attrs: Record<string, unknown | null>): InlineStyleP
       case "fontSize":
         if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) return null;
         patch.fontSize = value;
+        break;
+      case "link":
+        try { patch.link = value === null ? null : parseInlineLink(value); } catch { return null; }
         break;
       case "verticalAlign": {
         const align = readVerticalAlign(value);
@@ -1445,7 +2274,7 @@ function compactRuns(stylesByChar: InlineStyle[]): RichText["runs"] {
 }
 
 function emptyInlineStyle(): InlineStyle {
-  return { bold: false, italic: false, underline: false, strikethrough: false, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null };
+  return { bold: false, italic: false, underline: false, strikethrough: false, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null, link: null };
 }
 
 function countWords(model: DocumentModel): number {

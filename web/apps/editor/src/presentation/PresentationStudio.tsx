@@ -19,6 +19,8 @@ import { PresentationThumbnailNavigator } from "./PresentationThumbnails.js";
 import { PresentationPlayback } from "./PresentationPlayback.js";
 import { PresentationConnectorOverlay } from "./PresentationConnectorOverlay.js";
 import { usePresentationSession } from "./usePresentationSession.js";
+import { OfflineSyncPanel } from "../chrome/OfflineSyncPanel.js";
+import { ArtifactInputDraftProvider, artifactInputDraftKeys } from "../runtime/artifactInputDrafts.js";
 export { SlideNode } from "./PresentationStageNodes.js";
 import { PresenceOverlay, PresentationSnapGuides, SlideNodeWithUi } from "./PresentationStageOverlays.js";
 import {
@@ -87,7 +89,24 @@ export function PresentationStudio({ id, title, onBack }: PresentationStudioProp
     setError,
     setSaving,
     updatePresenceCursor,
+    offlineSession,
+    offlineState,
   } = usePresentationSession(id, selectedNodeIds);
+  const draftOwnerRestored = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data || draftOwnerRestored.current === `${id}:${offlineState.ownerId}`) return;
+    draftOwnerRestored.current = `${id}:${offlineState.ownerId}`;
+    const snapshot = offlineState.snapshot;
+    if (snapshot?.artifact.payload.kind !== "presentation") return;
+    const keys = artifactInputDraftKeys(id, offlineState.ownerId);
+    for (const slide of snapshot.artifact.payload.data.slides) {
+      const node = slide.nodes.find(node => node.kind.type === "text" && keys.includes(`presentation:${node.id}`));
+      if (!node) continue;
+      void refresh(slide.id);
+      setSelectedNodeId(node.id); setSelectedNodeIds([node.id]); setEditingNodeId(node.id);
+      break;
+    }
+  }, [data, id, offlineState.ownerId, offlineState.snapshot, refresh, setSelectedNodeId, setSelectedNodeIds, setEditingNodeId]);
   const playback = usePresentationLauncher(id);
   const [stageWidth, setStageWidth] = useState(920);
   const stageFrame = useRef<HTMLDivElement>(null);
@@ -250,6 +269,7 @@ export function PresentationStudio({ id, title, onBack }: PresentationStudioProp
   if (playback.launch) return <PresentationPlayback artifactId={id} title={title} launch={playback.launch} onExit={playback.exit} />;
 
   return (
+    <ArtifactInputDraftProvider artifactId={id} ownerId={offlineState.ownerId}>
     <main className="presentation-studio" aria-label="演示文稿编辑器">
       <input
         ref={imageInput}
@@ -270,12 +290,13 @@ export function PresentationStudio({ id, title, onBack }: PresentationStudioProp
           <strong>{title || "未命名演示文稿"}</strong>
         </div>
         <div className="presentation-studio__status" aria-live="polite">
-          {saving ? "正在保存…" : data ? `revision ${data.revision} · ${capabilitiesLoaded ? "已同步" : "正在读取能力…"}` : "正在加载…"}
+          {saving ? "正在保存…" : data ? `revision ${data.revision} · ${offlineState.pendingCount ? "待同步" : offlineState.offline ? "离线副本" : capabilitiesLoaded ? "已同步" : "正在读取能力…"}` : "正在加载…"}
         </div>
-        <button type="button" className="presentation-studio__refresh" onClick={() => void refresh(activeSlideId)}>刷新</button>
+        <button type="button" className="presentation-studio__refresh" onClick={() => void refresh().catch((reason: unknown) => setError(message(reason)))}>刷新</button>
       </header>
 
-      {error && <div className="presentation-studio__error" role="alert">{error}</div>}
+      <OfflineSyncPanel session={offlineSession} />
+      {error && !offlineState.error && <div className="presentation-studio__error" role="alert">{error}</div>}
 
       <PresentationCommandBar
         fontFamily={fontBody?.runs[0]?.style.fontFamily ?? ""}
@@ -326,6 +347,7 @@ export function PresentationStudio({ id, title, onBack }: PresentationStudioProp
               slides={data.slides}
               activeSlideId={activeSlideId}
               dirtySlideIds={thumbnailDirtyIds}
+              localSlides={data.thumbnailSlides}
               onOpen={openSlide}
             />}
           </div>
@@ -413,6 +435,7 @@ export function PresentationStudio({ id, title, onBack }: PresentationStudioProp
                         if (node.kind.type === "table") selectTableCell(node as PresentationTableNode, address, extend);
                       }}
                       onTextSave={saveText}
+                      onTextCancel={() => setEditingNodeId(null)}
                     />
                   ))}
                 </div>
@@ -489,6 +512,7 @@ export function PresentationStudio({ id, title, onBack }: PresentationStudioProp
         </aside>
       </section>
     </main>
+    </ArtifactInputDraftProvider>
   );
 }
 

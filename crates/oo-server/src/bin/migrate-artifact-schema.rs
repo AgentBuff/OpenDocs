@@ -1,20 +1,24 @@
-//! Offline schema v1/v2 → current Artifact snapshot migration.
+//! Offline migration of canonical `<artifact-id>/artifacts/<revision>.json` snapshots.
 //!
 //! Usage: `cargo run -p oo-server --bin migrate-artifact-schema -- <data-dir> --apply`
 //! Without `--apply` the command only reports candidates. Before every write it copies the
 //! original JSON outside BlobStore to `<data-dir>/schema-backup/`, then atomically replaces
 //! the snapshot through LocalFsStore. The running API must be stopped while this tool executes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oo_schema::{
-    migrate_artifact_v1_to_v3, migrate_artifact_v2_to_v3, migrate_artifact_v3_to_v4,
-    migrate_artifact_v4_to_v5, migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7,
-    migrate_artifact_v7_to_v8,
+    migrate_artifact_v10_to_v11, migrate_artifact_v11_to_v12, migrate_artifact_v1_to_v3,
+    migrate_artifact_v2_to_v3, migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5,
+    migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8,
+    migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10, ArtifactEnvelope,
+    CURRENT_SCHEMA_VERSION,
 };
-use oo_server::store::{BlobStore, LocalFsStore};
+use oo_server::db;
+use oo_server::store::{checksum, BlobStore, LocalFsStore};
 use serde_json::Value;
+use sqlx::SqlitePool;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -40,19 +44,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let store = Arc::new(LocalFsStore::new(format!("{data_dir}/blobs")).await?);
+    // Standalone file migrations remain supported. A running installation
+    // must keep its existing integrity metadata in sync with the new bytes.
+    let database_path = PathBuf::from(&data_dir).join("open-office.db");
+    let pool = if apply && database_path.is_file() {
+        Some(db::connect(&format!("sqlite://{}", database_path.display())).await?)
+    } else {
+        None
+    };
     let backup_root = PathBuf::from(&data_dir).join("schema-backup");
     let mut migrated = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
 
     for key in store.list("").await? {
-        if !key.ends_with(".json") {
+        let Some((snapshot_artifact_id, _)) = canonical_snapshot_identity(&key) else {
             skipped += 1;
             continue;
-        }
+        };
         if let Some(artifact_id) = artifact_id.as_deref() {
-            let expected_prefix = format!("{artifact_id}/artifacts/");
-            if !key.starts_with(&expected_prefix) {
+            if snapshot_artifact_id != artifact_id {
                 skipped += 1;
                 continue;
             }
@@ -67,7 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         let version = raw.get("schemaVersion").and_then(Value::as_u64);
-        if !matches!(version, Some(1..=7)) {
+        if !version.is_some_and(|version| (1..u64::from(CURRENT_SCHEMA_VERSION)).contains(&version))
+        {
             skipped += 1;
             continue;
         }
@@ -79,6 +91,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(5) => migrate_artifact_v5_to_v6(raw),
             Some(6) => migrate_artifact_v6_to_v7(raw),
             Some(7) => migrate_artifact_v7_to_v8(raw),
+            Some(8) => migrate_artifact_v8_to_v9(raw),
+            Some(9) => migrate_artifact_v9_to_v10(raw),
+            Some(10) => migrate_artifact_v10_to_v11(raw),
+            Some(11) => migrate_artifact_v11_to_v12(raw),
             _ => unreachable!(),
         };
         let migrated_artifact = match migrated_result {
@@ -90,14 +106,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         if apply {
-            let backup_path = backup_root.join(&key);
-            if let Some(parent) = backup_path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
+            if let Err(error) = apply_snapshot_migration(
+                pool.as_ref(),
+                store.as_ref(),
+                &backup_root,
+                &key,
+                &bytes,
+                &migrated_artifact,
+            )
+            .await
+            {
+                eprintln!("迁移失败 {key}：{error}");
+                failed += 1;
+                continue;
             }
-            tokio::fs::write(&backup_path, &bytes).await?;
-            store
-                .put(&key, &serde_json::to_vec_pretty(&migrated_artifact)?)
-                .await?;
         }
         migrated += 1;
     }
@@ -111,4 +133,515 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("存在迁移失败的 snapshot，未完成切换".into());
     }
     Ok(())
+}
+
+/// Match exactly the key produced by document_support::artifact_snapshot_key.
+/// Imported source JSON, exchange files, asset JSON and nested backup paths are not snapshots.
+fn canonical_snapshot_identity(key: &str) -> Option<(&str, u64)> {
+    let mut parts = key.split('/');
+    let artifact_id = parts.next()?;
+    if artifact_id.is_empty() || matches!(artifact_id, "." | "..") || parts.next()? != "artifacts" {
+        return None;
+    }
+    let stem = parts.next()?.strip_suffix(".json")?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let revision: i64 = stem.parse().ok()?;
+    (revision > 0 && revision.to_string() == stem).then_some((artifact_id, revision as u64))
+}
+
+async fn apply_snapshot_migration(
+    pool: Option<&SqlitePool>,
+    store: &dyn BlobStore,
+    backup_root: &Path,
+    snapshot_key: &str,
+    original: &[u8],
+    artifact: &ArtifactEnvelope,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (artifact_id, revision) = canonical_snapshot_identity(snapshot_key)
+        .ok_or("迁移只允许 canonical artifacts/<revision>.json snapshot，禁止写入来源文件")?;
+    if artifact_id != artifact.artifact_id || revision != artifact.revision {
+        return Err("snapshot 路径与 Artifact id/revision 不匹配".into());
+    }
+    let mut tracked_artifact = false;
+    if let Some(pool) = pool {
+        if let Some(integrity) = db::get_blob_integrity(pool, snapshot_key).await? {
+            if integrity.artifact_id != artifact.artifact_id || integrity.object_kind != "snapshot"
+            {
+                return Err("snapshot integrity 与 Artifact 不匹配".into());
+            }
+            if checksum(original) != integrity.checksum
+                || i64::try_from(original.len()).ok() != Some(integrity.size)
+            {
+                return Err(
+                    "原 snapshot checksum/size 不匹配；先从备份恢复，禁止重新认证损坏对象".into(),
+                );
+            }
+            tracked_artifact = true;
+        }
+        if let Some(meta) = db::get_artifact(pool, &artifact.artifact_id).await? {
+            let revision = i64::try_from(artifact.revision)?;
+            if meta.kind != artifact.kind || revision <= 0 || revision > meta.version {
+                return Err("snapshot kind/revision 与 Artifact 元数据边界不匹配".into());
+            }
+            if let Some(registered) =
+                db::get_artifact_snapshot(pool, &artifact.artifact_id, revision).await?
+            {
+                if registered.snapshot_key != snapshot_key {
+                    return Err("snapshot revision 已登记为其他对象".into());
+                }
+                tracked_artifact = true;
+            }
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(artifact)?;
+    let backup_path = backup_root.join(snapshot_key);
+    if let Some(parent) = backup_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    // Successive schema upgrades may touch the same immutable revision. Keep the initial
+    // backup at its documented path and retain each subsequent input by its digest.
+    let backup_path = match tokio::fs::read(&backup_path).await {
+        Ok(previous) if previous != original => {
+            backup_path.with_extension(format!("{}.json", checksum(original)))
+        }
+        Ok(_) => backup_path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => backup_path,
+        Err(error) => return Err(error.into()),
+    };
+    tokio::fs::write(backup_path, original).await?;
+    store.put(snapshot_key, &bytes).await?;
+    if let Some(pool) = pool.filter(|_| tracked_artifact) {
+        if let Err(error) = db::register_blob_integrity(
+            pool,
+            &artifact.artifact_id,
+            snapshot_key,
+            "snapshot",
+            &checksum(&bytes),
+            i64::try_from(bytes.len())?,
+        )
+        .await
+        {
+            // SQLite and the filesystem have no shared transaction. Keep the
+            // original checksum authoritative if its metadata update fails.
+            store.put(snapshot_key, original).await?;
+            return Err(error.into());
+        }
+    }
+    // This offline format rewrite never advances the Artifact revision or
+    // changes snapshot registry/history keys. Asset backfill is a separate step.
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oo_schema::{ArtifactPayload, DocumentModel};
+    use oo_server::asset_lifetime::rebuild_snapshot_asset_references;
+
+    #[test]
+    fn selects_only_exact_canonical_snapshot_paths() {
+        assert_eq!(
+            canonical_snapshot_identity("doc/artifacts/1.json"),
+            Some(("doc", 1))
+        );
+        for key in [
+            "doc/source.json",
+            "doc/source.mindmap.json",
+            "doc/assets/1.json",
+            "doc/artifacts/source.json",
+            "doc/artifacts/0.json",
+            "doc/artifacts/-1.json",
+            "doc/artifacts/+1.json",
+            "doc/artifacts/01.json",
+            "doc/artifacts/1.json/extra",
+            "backup/doc/artifacts/1.json",
+            "/artifacts/1.json",
+            "../artifacts/1.json",
+        ] {
+            assert_eq!(canonical_snapshot_identity(key), None, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_writing_source_json_even_if_it_contains_a_valid_artifact() {
+        let fixture = fixture().await;
+        for key in [
+            "old-doc/source.json",
+            "old-doc/source.mindmap.json",
+            "old-doc/assets/source.json",
+        ] {
+            fixture.store.put(key, &fixture.original).await.unwrap();
+            let result = apply_snapshot_migration(
+                None,
+                &fixture.store,
+                &fixture.root.join("schema-backup"),
+                key,
+                &fixture.original,
+                &fixture.artifact,
+            )
+            .await;
+            assert!(result.unwrap_err().to_string().contains("禁止写入来源文件"));
+            assert_eq!(fixture.store.get(key).await.unwrap(), fixture.original);
+            assert!(!fixture.root.join("schema-backup").join(key).exists());
+        }
+    }
+
+    struct Fixture {
+        pool: SqlitePool,
+        store: LocalFsStore,
+        root: PathBuf,
+        artifact: ArtifactEnvelope,
+        original: Vec<u8>,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    async fn fixture() -> Fixture {
+        let root =
+            std::env::temp_dir().join(format!("oo-schema-integrity-{}", uuid::Uuid::new_v4()));
+        let store = LocalFsStore::new(root.join("blobs")).await.unwrap();
+        let pool = db::connect("sqlite::memory:").await.unwrap();
+        let mut model = DocumentModel::empty();
+        let block: oo_schema::DocumentBlock = serde_json::from_value(serde_json::json!({
+            "id": "image", "kind": {"type": "image"},
+            "data": {"type": "image", "data": {"assetId": "image-asset"}}
+        }))
+        .unwrap();
+        model.root.push(block.id.clone());
+        model.blocks.push(block);
+        let mut artifact = ArtifactEnvelope::new("old-doc", ArtifactPayload::Document(model));
+        artifact.revision = 1;
+        let mut old = serde_json::to_value(&artifact).unwrap();
+        old["schemaVersion"] = Value::from(7);
+        let original = serde_json::to_vec(&old).unwrap();
+        db::insert_artifact(
+            &pool,
+            db::NewArtifact {
+                id: "old-doc",
+                kind: db::ArtifactKind::Document,
+                title: "Old",
+                owner_id: "dev-user",
+                size: 0,
+                source_key: "old-doc/source.docx",
+                snapshot_key: "old-doc/artifacts/1.json",
+                events: &[],
+            },
+        )
+        .await
+        .unwrap();
+        store
+            .put("old-doc/artifacts/1.json", &original)
+            .await
+            .unwrap();
+        db::register_blob_integrity(
+            &pool,
+            "old-doc",
+            "old-doc/artifacts/1.json",
+            "snapshot",
+            &checksum(&original),
+            original.len() as i64,
+        )
+        .await
+        .unwrap();
+        let image = b"image bytes";
+        store.put("old-doc/assets/image", image).await.unwrap();
+        let now = chrono::Utc::now();
+        db::insert_artifact_asset(
+            &pool,
+            &db::ArtifactAsset {
+                artifact_id: "old-doc".into(),
+                asset_id: "image-asset".into(),
+                object_key: "old-doc/assets/image".into(),
+                content_type: "image/png".into(),
+                file_name: "image.png".into(),
+                checksum: checksum(image),
+                size: image.len() as i64,
+                ref_count: 0,
+                created_at: now,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+        Fixture {
+            pool,
+            store,
+            root,
+            artifact,
+            original,
+        }
+    }
+
+    #[tokio::test]
+    async fn schema_migration_refreshes_verified_integrity_then_backfills_history_assets() {
+        let fixture = fixture().await;
+        let mut current =
+            ArtifactEnvelope::new("old-doc", ArtifactPayload::Document(DocumentModel::empty()));
+        current.revision = 2;
+        let mut old = serde_json::to_value(&current).unwrap();
+        old["schemaVersion"] = Value::from(7);
+        let original_current = serde_json::to_vec(&old).unwrap();
+        fixture
+            .store
+            .put("old-doc/artifacts/2.json", &original_current)
+            .await
+            .unwrap();
+        db::commit_artifact_transaction(
+            &fixture.pool,
+            db::ArtifactTransactionCommit {
+                id: "old-doc",
+                expected_version: 1,
+                snapshot_key: "old-doc/artifacts/2.json",
+                transaction_id: "remove-image",
+                author_id: "dev-user",
+                client_actor_id: "client",
+                changed_entities: &["image".into()],
+                structure_changed: true,
+                origin: "local",
+                commands_json: "[]",
+                before_snapshot_key: "old-doc/artifacts/1.json",
+                events: &[],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        db::register_blob_integrity(
+            &fixture.pool,
+            "old-doc",
+            "old-doc/artifacts/2.json",
+            "snapshot",
+            &checksum(&original_current),
+            original_current.len() as i64,
+        )
+        .await
+        .unwrap();
+        let meta = db::get_artifact(&fixture.pool, "old-doc").await.unwrap();
+        let snapshots = db::list_artifact_snapshots(&fixture.pool, "old-doc")
+            .await
+            .unwrap();
+        let history = db::get_artifact_history(&fixture.pool, "old-doc", false)
+            .await
+            .unwrap();
+        let backup = fixture.root.join("schema-backup");
+        let migrated_initial =
+            migrate_artifact_v7_to_v8(serde_json::from_slice(&fixture.original).unwrap()).unwrap();
+        let migrated_current =
+            migrate_artifact_v7_to_v8(serde_json::from_slice(&original_current).unwrap()).unwrap();
+        for (key, original, migrated) in [
+            (
+                "old-doc/artifacts/1.json",
+                &fixture.original,
+                &migrated_initial,
+            ),
+            (
+                "old-doc/artifacts/2.json",
+                &original_current,
+                &migrated_current,
+            ),
+        ] {
+            apply_snapshot_migration(
+                Some(&fixture.pool),
+                &fixture.store,
+                &backup,
+                key,
+                original,
+                migrated,
+            )
+            .await
+            .unwrap();
+            assert_eq!(tokio::fs::read(backup.join(key)).await.unwrap(), *original);
+            let bytes = fixture.store.get(key).await.unwrap();
+            let integrity = db::get_blob_integrity(&fixture.pool, key)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(integrity.checksum, checksum(&bytes));
+            assert_eq!(integrity.size, bytes.len() as i64);
+            assert_eq!(
+                serde_json::from_slice::<ArtifactEnvelope>(&bytes)
+                    .unwrap()
+                    .schema_version,
+                CURRENT_SCHEMA_VERSION
+            );
+        }
+        assert_eq!(
+            db::get_artifact(&fixture.pool, "old-doc").await.unwrap(),
+            meta
+        );
+        assert_eq!(
+            db::list_artifact_snapshots(&fixture.pool, "old-doc")
+                .await
+                .unwrap(),
+            snapshots
+        );
+        assert_eq!(
+            db::get_artifact_history(&fixture.pool, "old-doc", false)
+                .await
+                .unwrap(),
+            history
+        );
+        assert_eq!(
+            rebuild_snapshot_asset_references(&fixture.pool, &fixture.store)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            db::get_artifact_asset(&fixture.pool, "old-doc", "image-asset")
+                .await
+                .unwrap()
+                .unwrap()
+                .ref_count,
+            1
+        );
+        assert!(
+            !db::delete_artifact_asset(&fixture.pool, "old-doc", "image-asset")
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_migration_never_recertifies_corrupted_original_bytes() {
+        let fixture = fixture().await;
+        let mut corrupt: Value = serde_json::from_slice(&fixture.original).unwrap();
+        corrupt["payload"]["data"]["blocks"][0]["data"]["data"]["alt"] =
+            Value::String("tampered".into());
+        let corrupt = serde_json::to_vec(&corrupt).unwrap();
+        fixture
+            .store
+            .put("old-doc/artifacts/1.json", &corrupt)
+            .await
+            .unwrap();
+        let before = db::get_blob_integrity(&fixture.pool, "old-doc/artifacts/1.json")
+            .await
+            .unwrap();
+        let result = apply_snapshot_migration(
+            Some(&fixture.pool),
+            &fixture.store,
+            &fixture.root.join("schema-backup"),
+            "old-doc/artifacts/1.json",
+            &corrupt,
+            &fixture.artifact,
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("checksum/size"));
+        assert_eq!(
+            fixture.store.get("old-doc/artifacts/1.json").await.unwrap(),
+            corrupt
+        );
+        assert_eq!(
+            db::get_blob_integrity(&fixture.pool, "old-doc/artifacts/1.json")
+                .await
+                .unwrap(),
+            before
+        );
+        assert!(!fixture
+            .root
+            .join("schema-backup/old-doc/artifacts/1.json")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn schema_migration_checks_the_old_size_and_preserves_revision_boundaries() {
+        let fixture = fixture().await;
+        sqlx::query("UPDATE artifact_blob_integrity SET size = size + 1 WHERE object_key = ?")
+            .bind("old-doc/artifacts/1.json")
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+        assert!(apply_snapshot_migration(
+            Some(&fixture.pool),
+            &fixture.store,
+            &fixture.root.join("schema-backup"),
+            "old-doc/artifacts/1.json",
+            &fixture.original,
+            &fixture.artifact
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("checksum/size"));
+        db::register_blob_integrity(
+            &fixture.pool,
+            "old-doc",
+            "old-doc/artifacts/1.json",
+            "snapshot",
+            &checksum(&fixture.original),
+            fixture.original.len() as i64,
+        )
+        .await
+        .unwrap();
+        let mut future = fixture.artifact.clone();
+        future.revision = 2;
+        assert!(apply_snapshot_migration(
+            Some(&fixture.pool),
+            &fixture.store,
+            &fixture.root.join("schema-backup"),
+            "old-doc/artifacts/1.json",
+            &fixture.original,
+            &future
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("revision"));
+        assert_eq!(
+            db::get_artifact(&fixture.pool, "old-doc")
+                .await
+                .unwrap()
+                .unwrap()
+                .version,
+            1
+        );
+        assert_eq!(
+            fixture.store.get("old-doc/artifacts/1.json").await.unwrap(),
+            fixture.original
+        );
+    }
+    #[tokio::test]
+    async fn schema_migration_restores_original_blob_if_integrity_update_fails() {
+        let fixture = fixture().await;
+        sqlx::query("CREATE TRIGGER reject_integrity_update BEFORE UPDATE OF checksum ON artifact_blob_integrity BEGIN SELECT RAISE(ABORT, 'simulated metadata failure'); END")
+            .execute(&fixture.pool).await.unwrap();
+        let before = db::get_blob_integrity(&fixture.pool, "old-doc/artifacts/1.json")
+            .await
+            .unwrap();
+        let result = apply_snapshot_migration(
+            Some(&fixture.pool),
+            &fixture.store,
+            &fixture.root.join("schema-backup"),
+            "old-doc/artifacts/1.json",
+            &fixture.original,
+            &fixture.artifact,
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("simulated metadata failure"));
+        assert_eq!(
+            fixture.store.get("old-doc/artifacts/1.json").await.unwrap(),
+            fixture.original
+        );
+        assert_eq!(
+            db::get_blob_integrity(&fixture.pool, "old-doc/artifacts/1.json")
+                .await
+                .unwrap(),
+            before
+        );
+        assert_eq!(
+            tokio::fs::read(fixture.root.join("schema-backup/old-doc/artifacts/1.json"))
+                .await
+                .unwrap(),
+            fixture.original
+        );
+    }
 }

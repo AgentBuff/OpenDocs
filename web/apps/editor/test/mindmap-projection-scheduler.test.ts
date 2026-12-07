@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SnapshotEnvelope } from "@open-office/schema/artifact";
+import { CURRENT_SCHEMA_VERSION, type SnapshotEnvelope } from "@open-office/schema/artifact";
 import { MindmapProjectionScheduler, ProjectionCancelledError } from "../src/mindmap/projection-scheduler.js";
 
 class FakeWorker {
@@ -11,7 +11,7 @@ class FakeWorker {
 }
 
 function snapshot(revision: number): SnapshotEnvelope {
-  return { protocolVersion: 1, artifact: { format: "open-office-artifact", schemaVersion: 10, artifactId: "m", revision, kind: "mindmap", payload: { kind: "mindmap", data: { root: null, nodes: [], edges: [], summaries: [], boundaries: [], formulas: [], settings: { layout: "logicalRight", themeId: null, connector: { shape: "orthogonal", color: null, width: 2, dashed: false } } } } } };
+  return { protocolVersion: 1, artifact: { format: "open-office-artifact", schemaVersion: CURRENT_SCHEMA_VERSION, artifactId: "m", revision, kind: "mindmap", payload: { kind: "mindmap", data: { root: null, nodes: [], edges: [], summaries: [], boundaries: [], formulas: [], settings: { layout: "logicalRight", themeId: null, connector: { shape: "orthogonal", color: null, width: 2, dashed: false } } } } } };
 }
 
 describe("mindmap projection scheduler", () => {

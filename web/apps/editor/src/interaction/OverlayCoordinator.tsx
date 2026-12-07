@@ -18,6 +18,7 @@ export function OverlayCoordinator({ children, interaction }: PropsWithChildren<
       if (target instanceof Node) store.dismissOutsidePointer(target);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
       const overlayHandled = store.dismissEscape();
       interaction.dispatch({ type: "escape", overlayHandled });

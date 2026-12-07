@@ -151,10 +151,18 @@ pub(crate) async fn page(
     id: &str,
 ) -> Result<ArtifactPresencePage, AppError> {
     let (_, artifact) = load_presence_artifact(state, user, id).await?;
+    Ok(current_page(state, id, &artifact).await)
+}
+
+pub(crate) async fn current_page(
+    state: &AppState,
+    id: &str,
+    artifact: &oo_schema::ArtifactEnvelope,
+) -> ArtifactPresencePage {
     let mut store = state.presence.lock().await;
     purge_artifact(&mut store, id);
     if let Some(entries) = store.entries.get_mut(id) {
-        entries.retain(|_, entry| participant_is_live(&artifact, &entry.participant));
+        entries.retain(|_, entry| participant_is_live(artifact, &entry.participant));
     }
     let mut participants = store
         .entries
@@ -167,11 +175,11 @@ pub(crate) async fn page(
         })
         .unwrap_or_default();
     participants.sort_by(|left, right| left.session_id.cmp(&right.session_id));
-    Ok(ArtifactPresencePage {
+    ArtifactPresencePage {
         artifact_id: id.to_string(),
         participants,
         ttl_ms: PRESENCE_TTL.as_millis() as u64,
-    })
+    }
 }
 
 fn purge_artifact(store: &mut PresenceStore, artifact_id: &str) {

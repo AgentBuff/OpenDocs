@@ -1,0 +1,3 @@
+.oo-overlay.font-settings-popup {
+  z-index: calc(var(--oo-z-modal) + 1);
+}

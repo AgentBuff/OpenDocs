@@ -351,3 +351,48 @@ export const ToolbarIcon = ({ name, className }: { name: ToolbarIconName; classN
     case "delete": return <TrashIcon className={className} />;
   }
 };
+
+export const SearchIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <circle cx="7.2" cy="7.2" r="4.4" />
+    <path d="m10.5 10.5 3 3" />
+  </svg>
+);
+
+export const PlusIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M8 3v10M3 8h10" />
+  </svg>
+);
+
+export const ChevronDownIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+  </svg>
+);
+
+export const PencilIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M10.6 2.9a1.4 1.4 0 0 1 2 2L5.4 12.1l-2.9.8.8-2.9 7.3-7.1Z" />
+  </svg>
+);
+
+export const CloseIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="m4 4 8 8M12 4l-8 8" />
+  </svg>
+);
+
+export const PanelRightIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+    <path d="M10 2.5v11" />
+  </svg>
+);
+
+export const ClockIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="M8 5v3l2 1.3" />
+  </svg>
+);

@@ -25,6 +25,7 @@ export function SlideNode({
   tableSelection,
   onTableCellSelect,
   onTextSave,
+  onTextCancel,
 }: {
   artifactId: string;
   node: PresentationV5Node;
@@ -39,7 +40,8 @@ export function SlideNode({
   tableSelection?: TableSelection | null;
   /** Grid selection is renderer-local and never mutates the TableNode directly. */
   onTableCellSelect?: (address: TableCellAddress, extend: boolean) => void;
-  onTextSave: (node: PresentationV5Node, body: import("@open-office/schema").PresentationV5RichText) => void;
+  onTextSave: (node: PresentationV5Node, body: import("@open-office/schema").PresentationV5RichText) => boolean | Promise<boolean>;
+  onTextCancel: () => void;
 }) {
   const style = nodeStyle(transform, scale, node.opacity);
   const outline = adornments.find((adornment): adornment is Extract<PresentationNodeAdornment, { kind: "outline" }> => adornment.kind === "outline");
@@ -98,7 +100,7 @@ export function SlideNode({
       }}
     >
       {editing ? (
-        <PresentationTextEditor node={node} body={node.kind.data.frame.body} pointScale={12700 * scale} onSave={onTextSave} />
+        <PresentationTextEditor node={node} body={node.kind.data.frame.body} pointScale={12700 * scale} onSave={onTextSave} onCancel={onTextCancel} />
       ) : (
         <PresentationTextFrame
           body={node.kind.data.frame.body}

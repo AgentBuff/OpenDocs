@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { DocumentPrintContext, documentPrintPageRules } from "./runtime/documentOutput.js";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { flushSync } from "react-dom";
 
@@ -11,27 +12,30 @@ import { createEditorBlockRegistry } from "./blocks/editorRegistry.js";
 import { BlockNode, listOrdinalFor } from "./blocks/BlockNode.js";
 import type { BlockRegistry } from "./blocks/registry.js";
 import { readDomTextSelection } from "./interaction/domSelection.js";
-import { InteractionStore } from "./interaction/interactionStore.js";
+import { InteractionStore, useEditorSelection } from "./interaction/interactionStore.js";
 import { OverlayCoordinator } from "./interaction/OverlayCoordinator.js";
 import { routeEditorPointerDown } from "./interaction/pointerRouter.js";
 import { routeEditorKeyDown } from "./interaction/keyboardRouter.js";
 
 interface Props {
   session: BlockSessionApi;
+  interaction?: InteractionStore;
 }
 
 /** Block Tree 的 DOM 视图。每个 block 都有稳定 id，行首操作区永远在正文左侧。 */
-export function BlockEditor({ session }: Props) {
+export function BlockEditor({ session, interaction: sharedInteraction }: Props) {
   const registryRef = useRef<BlockRegistry | null>(null);
   const interactionRef = useRef<InteractionStore | null>(null);
   if (!registryRef.current) registryRef.current = createEditorBlockRegistry();
   if (!interactionRef.current) interactionRef.current= new InteractionStore();
   const store = session.projection;
   const registry = registryRef.current;
-  const interaction = interactionRef.current;
+  const interaction = sharedInteraction ?? interactionRef.current;
+  const editorSelection = useEditorSelection(interaction);
 
   const structure = useBlockProjectionStructure(store);
-  const printProjection = session.printProjection();
+  const { printProjection: readPrintProjection } = session;
+  const printProjection = useMemo(readPrintProjection, [readPrintProjection, session.state.revision, session.snapshot]);
   const stageRef = useRef<HTMLDivElement>(null);
   const measuredHeightsRef = useRef(new Map<string, number>());
   const [visibleRootIds, setVisibleRootIds] = useState<ReadonlySet<string>>(
@@ -43,12 +47,19 @@ export function BlockEditor({ session }: Props) {
     [session.state.activeBlockId, store, structure.root],
   );
 
+  useLayoutEffect(() => {
+    if (!session.state.loading && !session.state.editingLocked && stageRef.current) {
+      session.restoreHistoryFocus(stageRef.current);
+    }
+  });
+
   // Native DOM selection is a renderer concern, but its semantic projection
   // is session-scoped. Restrict this bridge to ordinary text blocks: table
   // cells and object blocks have their own adapters and must not be flattened
   // into a fake paragraph selection.
   useEffect(() => {
     const syncDomSelection = () => {
+      if (interaction.getSnapshot().kind === "document") return;
       const active = document.activeElement;
       if (!(active instanceof HTMLElement) || !active.matches(".block-row__content[contenteditable='true']")) return;
       const row = active.closest<HTMLElement>("[data-block-id]");
@@ -62,9 +73,13 @@ export function BlockEditor({ session }: Props) {
   }, [interaction]);
 
   useEffect(() => {
+    // The projection can publish roots while the session still renders its loading view.
+    // Wait for the stage to mount; missing DOM does not mean virtualization is unavailable.
+    if (session.state.loading) return;
     const stage = stageRef.current;
     const scrollRoot = stage?.closest<HTMLElement>(".editor__surface--blocks") ?? null;
-    if (!stage || !scrollRoot || typeof IntersectionObserver === "undefined") {
+    if (!stage || !scrollRoot) return;
+    if (typeof IntersectionObserver === "undefined") {
       setVisibleRootIds(new Set(structure.root));
       return;
     }
@@ -101,7 +116,7 @@ export function BlockEditor({ session }: Props) {
       intersectionObserver.disconnect();
       resizeObserver?.disconnect();
     };
-  }, [structure.root]);
+  }, [session.state.loading, structure.root]);
 
   useEffect(() => {
     const beforePrint = () => flushSync(() => setRenderAllForPrint(true));
@@ -117,16 +132,19 @@ export function BlockEditor({ session }: Props) {
   if (session.state.loading) return <div className="block-editor__loading">正在加载文档…</div>;
   if (structure.root.length === 0) return <div className="block-editor__loading">{session.state.error ?? "文档不可用"}</div>;
 
+  const sections = printProjection?.sections ?? [{ sectionId: null, rootBlockIds: structure.root, pageSetup: structure.pageSetup, header: null, footer: null, pageNumbering: null }];
   return (
     <OverlayCoordinator interaction={interaction}>
-    <div ref={stageRef} className="block-editor__stage" role="document" aria-label="文档正文">
-      {(printProjection?.sections ?? [{ sectionId: null, rootBlockIds: structure.root, pageSetup: structure.pageSetup, header: null, footer: null, pageNumbering: null }]).map((section) => (
+    <DocumentPrintContext.Provider value={renderAllForPrint}>
+    <div ref={stageRef} className="block-editor__stage" data-document-selected={editorSelection.kind === "document" || undefined} role="document" aria-label="文档正文">
+      <style media="print">{documentPrintPageRules(sections)}</style>
+      {sections.map((section, index) => (
         <article
           key={section.sectionId ?? "default-section"}
           className="block-editor__page"
           data-section-id={section.sectionId ?? undefined}
           aria-label={section.sectionId ? `文档节 ${section.sectionId}` : "文档编辑区"}
-          style={pageStyle(section.pageSetup)}
+          style={{ ...pageStyle(section.pageSetup), ...(section.pageSetup ? { page: `ooSection${index}` } : {}) }}
           onContextMenu={(event) => event.preventDefault()}
           onPointerDownCapture={(event) => routeEditorPointerDown(event, interaction)}
           onKeyDownCapture={(event) => routeEditorKeyDown(event, { interaction, registry, session })}
@@ -165,6 +183,7 @@ export function BlockEditor({ session }: Props) {
       {printProjection && <DocumentNotes title="脚注" notes={printProjection.footnotes} />}
       {printProjection && <DocumentNotes title="尾注" notes={printProjection.endnotes} />}
     </div>
+    </DocumentPrintContext.Provider>
     </OverlayCoordinator>
   );
 }

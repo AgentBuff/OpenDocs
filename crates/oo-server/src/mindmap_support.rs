@@ -116,7 +116,12 @@ pub async fn submit_transaction(
                 .to_record()
                 .map_err(|error| AppError::Internal(format!("Mutation 序列化失败：{error}")))?;
             Ok(DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &index.to_string(),
+                ),
                 type_id,
                 payload,
             })
@@ -294,7 +299,12 @@ async fn submit_history_transaction(
                 .to_record()
                 .map_err(|error| AppError::Internal(format!("Mutation 序列化失败：{error}")))?;
             Ok(DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &index.to_string(),
+                ),
                 type_id,
                 payload,
             })
@@ -302,7 +312,12 @@ async fn submit_history_transaction(
         .collect::<Result<Vec<_>, AppError>>()?;
     transaction_kernel::stamp_events(&mut events, &user.id);
     events.push(DomainEventRecord {
-        event_id: format!("{transaction_id}:{revision}:history"),
+        event_id: crate::events::transaction_event_id(
+            &id,
+            &transaction_id,
+            revision as u64,
+            "history",
+        ),
         type_id: "mindmap.historyApplied".into(),
         payload: serde_json::json!({
             "action": match history.action {

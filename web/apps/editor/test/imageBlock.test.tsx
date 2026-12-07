@@ -63,6 +63,8 @@ describe("ImageBlockView", () => {
     expect(selected).toContain('aria-label="翻转图片"');
     expect(selected).toContain('aria-label="恢复原图"');
     expect(selected).toContain('aria-label="提取图片文字"');
+    expect(selected.match(/<button[^>]*aria-label="提取图片文字"[^>]*>/)?.[0]).toContain('disabled=""');
+    expect(selected).toContain('title="此浏览器无法启动本地文字识别"');
     expect(selected).toContain('aria-label="压缩图片"');
     expect(selected).toContain('aria-label="图片题注"');
     expect(selected).toContain('aria-label="删除图片"');

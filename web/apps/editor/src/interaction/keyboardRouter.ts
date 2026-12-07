@@ -18,8 +18,9 @@ export function routeEditorKeyDown(
   },
 ): void {
   if (event.defaultPrevented) return;
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
   const target = event.target;
-  if (!(target instanceof Element)) return;
+  if (!(target instanceof Element) || target.closest("a[download]")) return;
   const row = target.closest<HTMLElement>("[data-block-id]");
   const blockId = row?.dataset.blockId;
   if (!blockId) return;
@@ -34,8 +35,13 @@ export function routeEditorKeyDown(
   // an image is being re-selected. Routing from the focused object keeps
   // Arrow/Enter deterministic without ever intercepting editable text.
   const selection = interaction.getSnapshot();
+  // Destructive keys require an existing semantic object selection. Focus
+  // recovery for navigation must not silently turn another selection into a
+  // request to delete an object.
+  if ((event.key === "Delete" || event.key === "Backspace")
+    && (selection.kind !== "object" || selection.blockId !== block.id)) return;
   if (selection.kind !== "object" || selection.blockId !== block.id) {
-    if (block.kind.type === "image" || block.kind.type === "code") {
+    if (block.kind.type === "image" || block.kind.type === "code" || block.kind.type === "attachment") {
       interaction.select({ kind: "object", blockId: block.id, objectType: block.kind.type });
     }
   }

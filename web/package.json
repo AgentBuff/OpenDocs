@@ -13,7 +13,7 @@
     "dev": "pnpm build:wasm && pnpm --filter @open-office/editor dev",
     "build:document-engine-wasm": "wasm-pack build ../crates/oo-document-wasm --target web --out-dir ../../web/packages/document-engine/wasm --no-pack",
     "build:mindmap-engine-wasm": "wasm-pack build ../crates/oo-mindmap-wasm --target web --out-dir ../../web/packages/mindmap-engine/wasm --no-pack",
-    "build:wasm": "pnpm build:document-engine-wasm && pnpm build:mindmap-engine-wasm",
+    "build:wasm": "pnpm build:document-engine-wasm && pnpm build:mindmap-engine-wasm && pnpm build:artifact-engine-wasm",
     "build": "pnpm build:wasm && pnpm --filter @open-office/editor build",
     "architecture:check": "node scripts/architecture-gate.mjs",
     "contract:check": "node ../scripts/check-generated-api-contract.mjs",
@@ -22,10 +22,12 @@
     "browser:smoke": "node scripts/browser-smoke.mjs",
     "browser:table-smoke": "node scripts/table-browser-smoke.mjs",
     "browser:visual-smoke": "node scripts/visual-smoke.mjs",
+    "test:docs-integration": "pnpm build:document-engine-wasm && cargo build --locked -p oo-server --example docs_test_transport && vitest run --config vitest.docs-integration.config.ts",
     "test:e2e": "pnpm build:wasm && playwright test",
     "test:e2e:update": "pnpm build:wasm && playwright test --update-snapshots",
     "test:visual": "pnpm build:wasm && playwright test e2e/visual",
-    "bench:editor": "node scripts/bench-editor.mjs"
+    "bench:editor": "node scripts/bench-editor.mjs",
+    "build:artifact-engine-wasm": "wasm-pack build ../crates/oo-artifact-wasm --target web --out-dir ../../web/packages/artifact-engine/wasm --no-pack"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

@@ -7,9 +7,10 @@
 use std::collections::HashSet;
 
 use oo_schema::{
-    BlockAlignment, BlockData, BlockId, BlockPresentation, CodeBlockConfig, Color, DocumentBlock,
-    DocumentBlockKind, DocumentModel, DocumentNote, DocumentPageSemantics, DocumentSection,
-    ImageBlock, ImageTransform, InlineRun, InlineStyle, LinkBlock, ListPresentation, PageSetup,
+    AttachmentBlock, BlockAlignment, BlockData, BlockId, BlockPresentation, CodeBlockConfig, Color,
+    DocumentBlock, DocumentBlockKind, DocumentBookmark, DocumentCaption, DocumentCrossReference,
+    DocumentModel, DocumentNote, DocumentPageSemantics, DocumentSection, ImageBlock,
+    ImageTransform, InlineLink, InlineRun, InlineStyle, LinkBlock, ListPresentation, PageSetup,
     ParagraphStyleRef, RichText, SchemaValidationError, TableBlock, TableBorder, TableCell,
     TableColumn, TableRange, TableRow, TodoBlock, VerticalAlign,
 };
@@ -73,6 +74,30 @@ pub struct DocumentCommandDescriptor {
 pub fn document_command_registry() -> &'static [DocumentCommandDescriptor] {
     const COMMANDS: &[DocumentCommandDescriptor] = &[
         DocumentCommandDescriptor {
+            type_id: "document.upsertBookmark",
+            scope: "document.references",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.deleteBookmark",
+            scope: "document.references",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.upsertCaption",
+            scope: "document.references",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.deleteCaption",
+            scope: "document.references",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.upsertCrossReference",
+            scope: "document.references",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.deleteCrossReference",
+            scope: "document.references",
+        },
+        DocumentCommandDescriptor {
             type_id: "document.insertBlock",
             scope: "document",
         },
@@ -86,6 +111,10 @@ pub fn document_command_registry() -> &'static [DocumentCommandDescriptor] {
         },
         DocumentCommandDescriptor {
             type_id: "document.insertLink",
+            scope: "document",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.insertAttachment",
             scope: "document",
         },
         DocumentCommandDescriptor {
@@ -232,6 +261,24 @@ pub fn document_command_registry() -> &'static [DocumentCommandDescriptor] {
     rename_all_fields = "camelCase"
 )]
 pub enum DocumentCommand {
+    UpsertBookmark {
+        bookmark: DocumentBookmark,
+    },
+    DeleteBookmark {
+        id: String,
+    },
+    UpsertCaption {
+        caption: DocumentCaption,
+    },
+    DeleteCaption {
+        id: String,
+    },
+    UpsertCrossReference {
+        reference: DocumentCrossReference,
+    },
+    DeleteCrossReference {
+        id: String,
+    },
     InsertBlock {
         block: DocumentBlock,
         #[serde(default)]
@@ -262,6 +309,13 @@ pub enum DocumentCommand {
         block_id: BlockId,
         content: RichText,
         url: String,
+        #[serde(default)]
+        parent_id: Option<BlockId>,
+        index: usize,
+    },
+    InsertAttachment {
+        block_id: BlockId,
+        attachment: AttachmentBlock,
         #[serde(default)]
         parent_id: Option<BlockId>,
         index: usize,
@@ -478,7 +532,11 @@ pub struct TableCellFormatPatch {
     /// cells. This is intentionally a patch rather than a second text model.
     #[serde(default)]
     pub text_attrs: Map<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub fill_color: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub horizontal_align: Option<String>,
@@ -664,6 +722,8 @@ pub struct InlineStylePatch {
     pub highlight: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     pub vertical_align: Option<Option<VerticalAlign>>,
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    pub link: Option<Option<InlineLink>>,
 }
 
 impl InlineStylePatch {
@@ -677,9 +737,13 @@ impl InlineStylePatch {
             && self.color.is_none()
             && self.highlight.is_none()
             && self.vertical_align.is_none()
+            && self.link.is_none()
     }
 
     fn validate(&self) -> Result<(), DocumentEngineError> {
+        if let Some(Some(link)) = &self.link {
+            link.validate()?;
+        }
         if self.is_empty() {
             return Err(DocumentEngineError::InvalidInlinePatch(
                 "至少设置或清除一个行内样式字段".into(),
@@ -929,6 +993,16 @@ impl DocumentEngine {
         let mut applied = Vec::new();
         let mut changes = ChangeTracker::default();
         for mutation in &entry {
+            if let Mutation::SetReferences { after, .. } = mutation {
+                let before = self.store.model.references.clone();
+                self.store.model.references = (**after).clone();
+                applied.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: after.clone(),
+                });
+                changes.structure_changed = true;
+                continue;
+            }
             if let Mutation::SetPageSemantics { after, .. } = mutation {
                 let before = self.store.model.page_semantics.clone();
                 self.store.model.page_semantics = (**after).clone();
@@ -1003,6 +1077,108 @@ impl DocumentEngine {
         changes: &mut ChangeTracker,
     ) -> Result<(), DocumentEngineError> {
         match command {
+            DocumentCommand::UpsertBookmark { bookmark } => {
+                self.store.block(&bookmark.block_id)?;
+                let before = self.store.model.references.clone();
+                let items = &mut self.store.model.references.bookmarks;
+                if let Some(old) = items.iter_mut().find(|value| value.id == bookmark.id) {
+                    *old = bookmark;
+                } else {
+                    items.push(bookmark);
+                }
+                journal.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: Box::new(self.store.model.references.clone()),
+                });
+                changes.structure_changed = true;
+                Ok(())
+            }
+            DocumentCommand::DeleteBookmark { id } => {
+                let before = self.store.model.references.clone();
+                self.store
+                    .model
+                    .references
+                    .bookmarks
+                    .retain(|item| item.id != id);
+                journal.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: Box::new(self.store.model.references.clone()),
+                });
+                changes.structure_changed = true;
+                Ok(())
+            }
+            DocumentCommand::UpsertCaption { caption } => {
+                self.store.block(&caption.block_id)?;
+                self.store.block(&caption.target_block_id)?;
+                let before = self.store.model.references.clone();
+                let items = &mut self.store.model.references.captions;
+                if let Some(old) = items.iter_mut().find(|value| value.id == caption.id) {
+                    *old = caption;
+                } else {
+                    items.push(caption);
+                }
+                journal.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: Box::new(self.store.model.references.clone()),
+                });
+                changes.structure_changed = true;
+                Ok(())
+            }
+            DocumentCommand::DeleteCaption { id } => {
+                let before = self.store.model.references.clone();
+                self.store
+                    .model
+                    .references
+                    .captions
+                    .retain(|item| item.id != id);
+                journal.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: Box::new(self.store.model.references.clone()),
+                });
+                changes.structure_changed = true;
+                Ok(())
+            }
+            DocumentCommand::UpsertCrossReference { reference } => {
+                self.store.block(&reference.block_id)?;
+                if oo_schema::resolve_document_reference(
+                    &self.store.model,
+                    &reference.target_id,
+                    &reference.display,
+                )
+                .is_none()
+                {
+                    return Err(DocumentEngineError::InvalidBlockPresentation(
+                        "引用目标不存在".into(),
+                    ));
+                }
+                let before = self.store.model.references.clone();
+                let items = &mut self.store.model.references.cross_references;
+                if let Some(old) = items.iter_mut().find(|value| value.id == reference.id) {
+                    *old = reference;
+                } else {
+                    items.push(reference);
+                }
+                journal.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: Box::new(self.store.model.references.clone()),
+                });
+                changes.structure_changed = true;
+                Ok(())
+            }
+            DocumentCommand::DeleteCrossReference { id } => {
+                let before = self.store.model.references.clone();
+                self.store
+                    .model
+                    .references
+                    .cross_references
+                    .retain(|item| item.id != id);
+                journal.push(Mutation::SetReferences {
+                    before: Box::new(before),
+                    after: Box::new(self.store.model.references.clone()),
+                });
+                changes.structure_changed = true;
+                Ok(())
+            }
             DocumentCommand::InsertBlock {
                 block,
                 parent_id,
@@ -1070,6 +1246,25 @@ impl DocumentEngine {
                     changes,
                 )
             }
+            DocumentCommand::InsertAttachment {
+                block_id,
+                attachment,
+                parent_id,
+                index,
+            } => self.insert_semantic_block(
+                DocumentBlock {
+                    id: block_id,
+                    kind: DocumentBlockKind::Attachment,
+                    presentation: BlockPresentation::default(),
+                    content: None,
+                    children: Vec::new(),
+                    data: BlockData::Attachment(attachment),
+                },
+                parent_id,
+                index,
+                journal,
+                changes,
+            ),
             DocumentCommand::InsertDivider {
                 block_id,
                 parent_id,
@@ -1516,15 +1711,17 @@ impl DocumentEngine {
             return Ok(());
         }
         let before = self.store.block(&block_id)?.clone();
-        let current = self.store.block_mut(&block_id)?;
-        if current.kind != DocumentBlockKind::Image {
+        let mut after = before.clone();
+        if after.kind != DocumentBlockKind::Image {
             return Err(DocumentEngineError::NotImageBlock(block_id));
         }
-        let BlockData::Image(image) = &mut current.data else {
+        let BlockData::Image(image) = &mut after.data else {
             return Err(DocumentEngineError::NotImageBlock(block_id));
         };
+        // A patch may reject a later field after modifying earlier fields.
+        // Validate the complete candidate before touching the live store.
         apply_image_patch(image, patch, &block_id)?;
-        let after = current.clone();
+        *self.store.block_mut(&block_id)? = after.clone();
         journal.push(Mutation::Update {
             block_id: block_id.clone(),
             before: Box::new(before),
@@ -1681,6 +1878,7 @@ impl DocumentEngine {
                 _ => BlockData::Code(Default::default()),
             },
             DocumentBlockKind::Link
+            | DocumentBlockKind::Attachment
             | DocumentBlockKind::Image
             | DocumentBlockKind::Table
             | DocumentBlockKind::Divider
@@ -1709,7 +1907,7 @@ impl DocumentEngine {
         block_id: BlockId,
         row_id: String,
         cell_id: String,
-        content: RichText,
+        mut content: RichText,
         journal: &mut Vec<Mutation>,
         changes: &mut ChangeTracker,
     ) -> Result<(), DocumentEngineError> {
@@ -1735,6 +1933,15 @@ impl DocumentEngine {
             .ok_or_else(|| {
                 DocumentEngineError::InvalidTableSelection(format!("不存在单元格 {cell_id}"))
             })?;
+        if cell.content.text.is_empty() && !content.text.is_empty() && content.runs.is_empty() {
+            if let Some(style) = &cell.style.default_text_style {
+                content.runs.push(InlineRun {
+                    start: 0,
+                    end: content.text.chars().count(),
+                    style: style.clone(),
+                });
+            }
+        }
         cell.content = content;
         let after = current.clone();
         journal.push(Mutation::Update {
@@ -1780,6 +1987,13 @@ impl DocumentEngine {
                 DocumentEngineError::InvalidTableSelection(format!("不存在单元格 {cell_id}"))
             })?;
         range.validate(cell.content.text.chars().count())?;
+        if cell.content.text.is_empty() {
+            let style = cell
+                .style
+                .default_text_style
+                .get_or_insert_with(InlineStyle::default);
+            apply_inline_style_patch(style, &patch);
+        }
         patch_rich_text_runs(&mut cell.content, range, patch);
         let after = current.clone();
         journal.push(Mutation::Update {
@@ -2097,6 +2311,34 @@ impl DocumentEngine {
         journal: &mut Vec<Mutation>,
         changes: &mut ChangeTracker,
     ) -> Result<(), DocumentEngineError> {
+        let inline_patch = if patch.text_attrs.is_empty() {
+            None
+        } else {
+            for key in patch.text_attrs.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "bold"
+                        | "italic"
+                        | "underline"
+                        | "strikethrough"
+                        | "fontFamily"
+                        | "fontSize"
+                        | "color"
+                        | "highlight"
+                        | "verticalAlign"
+                        | "link"
+                ) {
+                    return Err(DocumentEngineError::InvalidInlinePatch(format!(
+                        "不支持的行内样式字段: {key}"
+                    )));
+                }
+            }
+            let inline: InlineStylePatch =
+                serde_json::from_value(Value::Object(patch.text_attrs.clone()))
+                    .map_err(|error| DocumentEngineError::InvalidInlinePatch(error.to_string()))?;
+            inline.validate()?;
+            Some(inline)
+        };
         let before = self.store.block(&block_id)?.clone();
         let current = self.store.block_mut(&block_id)?;
         let BlockData::Table(table) = &mut current.data else {
@@ -2105,7 +2347,7 @@ impl DocumentEngine {
         let targets = table_cell_targets(table, &selection)?;
         for (row_index, cell_index) in targets {
             let cell = &mut table.rows[row_index].cells[cell_index];
-            apply_table_cell_format(cell, &patch);
+            apply_table_cell_format(cell, &patch, inline_patch.as_ref());
         }
         let after = current.clone();
         journal.push(Mutation::Update {
@@ -2455,6 +2697,9 @@ impl DocumentEngine {
             Mutation::SetPageSetup { before, .. } => {
                 self.store.model.page_setup = before.clone();
             }
+            Mutation::SetReferences { before, .. } => {
+                self.store.model.references = (**before).clone();
+            }
             Mutation::SetPageSemantics { before, .. } => {
                 self.store.model.page_semantics = (**before).clone();
             }
@@ -2471,6 +2716,10 @@ impl DocumentEngine {
                 *block = (**after).clone();
             }
             self.reindex_positions_only();
+            return;
+        }
+        if let Mutation::SetReferences { after, .. } = mutation {
+            self.store.model.references = (**after).clone();
             return;
         }
         if let Mutation::SetPageSemantics { after, .. } = mutation {
@@ -2883,6 +3132,7 @@ fn apply_inline_style_patch(style: &mut InlineStyle, patch: &InlineStylePatch) {
     apply_optional_color(&mut style.color, patch.color.clone());
     apply_optional_color(&mut style.highlight, patch.highlight.clone());
     apply_optional(&mut style.vertical_align, patch.vertical_align.clone());
+    apply_optional(&mut style.link, patch.link.clone());
 }
 
 fn apply_bool(target: &mut bool, patch: Option<Option<bool>>) {
@@ -2941,7 +3191,11 @@ fn table_range_targets(
         .map_err(Into::into)
 }
 
-fn apply_table_cell_format(cell: &mut TableCell, patch: &TableCellFormatPatch) {
+fn apply_table_cell_format(
+    cell: &mut TableCell,
+    patch: &TableCellFormatPatch,
+    inline_patch: Option<&InlineStylePatch>,
+) {
     if let Some(fill_color) = &patch.fill_color {
         cell.style.fill_color = fill_color.clone();
     }
@@ -2951,7 +3205,15 @@ fn apply_table_cell_format(cell: &mut TableCell, patch: &TableCellFormatPatch) {
     if let Some(vertical_align) = &patch.vertical_align {
         cell.style.vertical_align = Some(vertical_align.clone());
     }
-    if patch.text_attrs.is_empty() || cell.content.text.is_empty() {
+    let Some(inline_patch) = inline_patch else {
+        return;
+    };
+    let style = cell
+        .style
+        .default_text_style
+        .get_or_insert_with(InlineStyle::default);
+    apply_inline_style_patch(style, inline_patch);
+    if cell.content.text.is_empty() {
         return;
     }
     if cell.content.runs.is_empty() {
@@ -2962,58 +3224,7 @@ fn apply_table_cell_format(cell: &mut TableCell, patch: &TableCellFormatPatch) {
         });
     }
     for run in &mut cell.content.runs {
-        for (key, value) in &patch.text_attrs {
-            match key.as_str() {
-                "bold" => {
-                    if let Some(value) = value.as_bool() {
-                        run.style.bold = value;
-                    }
-                }
-                "italic" => {
-                    if let Some(value) = value.as_bool() {
-                        run.style.italic = value;
-                    }
-                }
-                "underline" => {
-                    if let Some(value) = value.as_bool() {
-                        run.style.underline = value;
-                    }
-                }
-                "strikethrough" => {
-                    if let Some(value) = value.as_bool() {
-                        run.style.strikethrough = value;
-                    }
-                }
-                "fontFamily" => {
-                    if let Some(value) = value.as_str() {
-                        run.style.font_family = Some(value.to_string());
-                    }
-                }
-                "fontSize" => {
-                    if let Some(value) = value
-                        .as_f64()
-                        .filter(|value| value.is_finite() && *value > 0.0 && *value <= 512.0)
-                    {
-                        run.style.font_size = Some(value as f32);
-                    }
-                }
-                "color" => {
-                    if let Some(value) = value.as_str() {
-                        if let Ok(value) = Color::new(value) {
-                            run.style.color = Some(value);
-                        }
-                    }
-                }
-                "highlight" => {
-                    if let Some(value) = value.as_str() {
-                        if let Ok(value) = Color::new(value) {
-                            run.style.highlight = Some(value);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        apply_inline_style_patch(&mut run.style, inline_patch);
     }
 }
 
@@ -3210,6 +3421,7 @@ fn mutation_to_command(mutation: &Mutation) -> Option<DocumentCommand> {
         Mutation::RemoveInserted { .. }
         | Mutation::Restore { .. }
         | Mutation::Update { .. }
+        | Mutation::SetReferences { .. }
         | Mutation::SetPageSemantics { .. } => None,
     }
 }
@@ -3271,7 +3483,7 @@ fn summarize_mutations(changes: &mut ChangeTracker, mutations: &[Mutation]) {
             Mutation::SetPageSetup { .. } => {
                 changes.structure_changed = true;
             }
-            Mutation::SetPageSemantics { .. } => {
+            Mutation::SetReferences { .. } | Mutation::SetPageSemantics { .. } => {
                 changes.structure_changed = true;
             }
         }
@@ -3290,7 +3502,7 @@ mod tests {
     #[test]
     fn command_registry_is_unique_and_engine_owned() {
         let registry = document_command_registry();
-        assert_eq!(registry.len(), 37);
+        assert_eq!(registry.len(), 44);
         let unique = registry
             .iter()
             .map(|descriptor| descriptor.type_id)
@@ -3331,6 +3543,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         let mut engine = DocumentEngine::new(model.clone(), 9).unwrap();
         let change = engine
@@ -3389,6 +3602,7 @@ mod tests {
             blocks: vec![paragraph("first", "路线图和路线图")],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         let mut engine = DocumentEngine::new(model, 3).unwrap();
         let target = DocumentTextTarget::Block {
@@ -3442,6 +3656,7 @@ mod tests {
             blocks: vec![paragraph("first", "one"), paragraph("second", "two")],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         let engine = DocumentEngine::new(model, 4).unwrap();
 
@@ -3678,6 +3893,56 @@ mod tests {
     }
 
     #[test]
+    fn invalid_image_patch_preserves_live_state_and_rolls_back_earlier_commands() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: image("image-1"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        for include_earlier_command in [false, true] {
+            let mut commands = Vec::new();
+            if include_earlier_command {
+                commands.push(DocumentCommand::SetImageConfig {
+                    block_id: "image-1".into(),
+                    patch: ImageBlockPatch {
+                        caption: Some("earlier command".into()),
+                        ..Default::default()
+                    },
+                });
+            }
+            commands.push(DocumentCommand::SetImageConfig {
+                block_id: "image-1".into(),
+                patch: ImageBlockPatch {
+                    asset_id: Some("asset-rejected".into()),
+                    alt: Some("rejected alt".into()),
+                    caption: Some("图".repeat(513)),
+                    ..Default::default()
+                },
+            });
+            assert!(matches!(
+                engine.execute(DocumentCommandBatch {
+                    base_revision: 5,
+                    commands,
+                }),
+                Err(DocumentEngineError::InvalidImageConfig(_))
+            ));
+            assert_eq!(engine.revision(), 5);
+            assert_eq!(engine.model(), &before);
+            assert_eq!(engine.read_block("image-1").unwrap(), &before.blocks[0]);
+        }
+        // A rejected batch must not create a history entry.
+        engine.undo().unwrap();
+        assert!(engine.read_block("image-1").is_err());
+    }
+
+    #[test]
     fn presentation_patch_accepts_canonical_wire_field_names() {
         let batch: DocumentCommandBatch = serde_json::from_value(serde_json::json!({
             "baseRevision": 4,
@@ -3910,6 +4175,182 @@ mod tests {
             assert_eq!(cell.style.vertical_align.as_deref(), Some("middle"));
             assert!(cell.content.runs[0].style.bold);
             assert_eq!(cell.content.runs[0].style.color.as_deref(), Some("#f53f3f"));
+        }
+    }
+
+    #[test]
+    fn table_inline_format_supports_tri_state_clear_and_atomic_history() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: table("table-1"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let set: DocumentCommand = serde_json::from_value(serde_json::json!({
+            "type": "formatTableCells", "blockId": "table-1", "selection": { "kind": "all" },
+            "patch": { "textAttrs": { "bold": true, "fontFamily": "Arial", "fontSize": 24, "color": "#ff0000", "highlight": "#ffff00", "verticalAlign": "superscript" }, "fillColor": "#eeeeee" }
+        })).unwrap();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![set],
+            })
+            .unwrap();
+        let styled = engine.model().clone();
+        let BlockData::Table(styled_table) = &styled.blocks[0].data else {
+            panic!("table expected");
+        };
+        assert_eq!(
+            styled_table.rows[0].cells[0].content.runs[0]
+                .style
+                .vertical_align,
+            Some(VerticalAlign::Superscript)
+        );
+        let clear: DocumentCommand = serde_json::from_value(serde_json::json!({
+            "type": "formatTableCells", "blockId": "table-1", "selection": { "kind": "all" },
+            "patch": { "textAttrs": { "bold": null, "fontFamily": null, "fontSize": null, "color": null, "highlight": null, "verticalAlign": null }, "fillColor": null }
+        })).unwrap();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![clear],
+            })
+            .unwrap();
+        let cleared = engine.model().clone();
+        let BlockData::Table(cleared_table) = &cleared.blocks[0].data else {
+            panic!("table expected");
+        };
+        for row in &cleared_table.rows {
+            for cell in &row.cells {
+                assert!(cell.style.fill_color.is_none());
+                for run in &cell.content.runs {
+                    assert_eq!(run.style, InlineStyle::default());
+                }
+            }
+        }
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &styled);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &cleared);
+    }
+
+    #[test]
+    fn empty_table_defaults_survive_reload_and_inherit_unicode_input_atomically() {
+        let mut engine = engine();
+        let mut block = table("table-1");
+        let BlockData::Table(ref mut data) = block.data else {
+            panic!("table");
+        };
+        for row in &mut data.rows {
+            for cell in &mut row.cells {
+                cell.content = RichText::default();
+            }
+        }
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block,
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        let command: DocumentCommand = serde_json::from_value(serde_json::json!({"type":"formatTableCells","blockId":"table-1","selection":{"kind":"all"},"patch":{"textAttrs":{"bold":true,"fontSize":26,"fontFamily":"Arial"}}})).unwrap();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![command],
+            })
+            .unwrap();
+        let styled = engine.model().clone();
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &before);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &styled);
+        let json = serde_json::to_string(&styled).unwrap();
+        let restored: DocumentModel = serde_json::from_str(&json).unwrap();
+        let mut fresh = DocumentEngine::new(restored, 10).unwrap();
+        fresh
+            .execute(DocumentCommandBatch {
+                base_revision: 10,
+                commands: vec![DocumentCommand::ReplaceTableCellText {
+                    block_id: "table-1".into(),
+                    row_id: "row-a".into(),
+                    cell_id: "cell-b".into(),
+                    content: RichText {
+                        text: "甲🙂".into(),
+                        runs: vec![],
+                    },
+                }],
+            })
+            .unwrap();
+        let BlockData::Table(data) = &fresh.model().blocks[0].data else {
+            panic!("table");
+        };
+        let cell = data.rows[0]
+            .cells
+            .iter()
+            .find(|cell| cell.id == "cell-b")
+            .unwrap();
+        assert_eq!(cell.content.text, "甲🙂");
+        assert_eq!(cell.content.runs[0].end, 2);
+        assert!(cell.content.runs[0].style.bold);
+        assert_eq!(cell.content.runs[0].style.font_size, Some(26.0));
+        for row in &data.rows {
+            for cell in &row.cells {
+                assert!(cell.style.default_text_style.as_ref().unwrap().bold);
+            }
+        }
+    }
+
+    #[test]
+    fn table_invalid_inline_patches_reject_the_entire_batch() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: table("table-1"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        for attrs in [
+            serde_json::json!({ "color": "javascript:alert(1)" }),
+            serde_json::json!({ "fontSize": 0 }),
+            serde_json::json!({ "unknownStyle": true }),
+            serde_json::json!({ "bold": "true" }),
+        ] {
+            let invalid: DocumentCommand = serde_json::from_value(serde_json::json!({
+                "type": "formatTableCells", "blockId": "table-1", "selection": { "kind": "all" }, "patch": { "textAttrs": attrs }
+            })).unwrap();
+            assert!(engine
+                .execute(DocumentCommandBatch {
+                    base_revision: 5,
+                    commands: vec![
+                        DocumentCommand::ReplaceTableCellText {
+                            block_id: "table-1".into(),
+                            row_id: "row-a".into(),
+                            cell_id: "cell-b".into(),
+                            content: RichText {
+                                text: "must roll back".into(),
+                                runs: vec![]
+                            }
+                        },
+                        invalid,
+                    ]
+                })
+                .is_err());
+            assert_eq!(engine.model(), &before);
         }
     }
 
@@ -4588,6 +5029,59 @@ mod tests {
     }
 
     #[test]
+    fn attachment_insertion_is_atomic_and_round_trips_through_history() {
+        use oo_schema::AssetReferenceSource;
+        let mut engine = engine();
+        let command = |id: &str, file_name: &str, index| DocumentCommand::InsertAttachment {
+            block_id: id.into(),
+            attachment: AttachmentBlock {
+                asset_id: "asset-1".into(),
+                file_name: file_name.into(),
+                size: 123,
+            },
+            parent_id: None,
+            index,
+        };
+        let batch = |commands| DocumentCommandBatch {
+            base_revision: 4,
+            commands,
+        };
+        let invalid = batch(vec![
+            command("valid", "季度说明.pdf", 0),
+            command("bad", "../bad", 1),
+        ]);
+        assert!(engine.execute(invalid).is_err());
+        assert_eq!(engine.revision(), 4);
+        assert!(engine.model().root.is_empty());
+
+        let change = engine
+            .execute(batch(vec![command("file", "季度说明.pdf", 0)]))
+            .unwrap();
+        assert!(
+            matches!(change.mutations.as_slice(), [Mutation::Insert { block, .. }] if block.id == "file")
+        );
+        let model = engine.model().clone();
+        let block = engine.read_block("file").unwrap();
+        assert_eq!(block.kind, DocumentBlockKind::Attachment);
+        assert_eq!(model.plain_text(), "季度说明.pdf");
+        let refs = model.asset_references();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].asset_id, "asset-1");
+        assert_eq!(refs[0].expected_file_name.as_deref(), Some("季度说明.pdf"));
+        assert_eq!(refs[0].expected_size, Some(123));
+        let serialized = serde_json::to_value(&model).unwrap();
+        assert_eq!(serialized["blocks"][0]["kind"]["type"], "attachment");
+        assert_eq!(
+            serde_json::from_value::<DocumentModel>(serialized).unwrap(),
+            model
+        );
+        engine.undo().unwrap();
+        assert!(engine.model().asset_references().is_empty());
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &model);
+    }
+
+    #[test]
     fn word_insert_commands_create_typed_blocks_and_support_undo_redo() {
         let mut engine = engine();
         let text = |value: &str| RichText {
@@ -5050,6 +5544,7 @@ mod tests {
                 blocks: vec![paragraph("p-1", "only")],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             9,
         )
@@ -5088,6 +5583,7 @@ mod tests {
                 ],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             0,
         )
@@ -5136,6 +5632,7 @@ mod tests {
                 ],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             0,
         )
@@ -5290,6 +5787,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: Default::default(),
+            references: Default::default(),
         };
         let mut engine = DocumentEngine::new(model.clone(), 10).unwrap();
         let error = engine
@@ -5332,6 +5830,7 @@ mod tests {
                 ],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             0,
         )
@@ -5400,6 +5899,7 @@ mod tests {
                 ],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             0,
         )
@@ -5535,6 +6035,7 @@ mod tests {
                 ],
                 page_setup: None,
                 page_semantics: Default::default(),
+                references: Default::default(),
             },
             0,
         )
@@ -5630,5 +6131,112 @@ mod tests {
         engine.redo().unwrap();
         assert_eq!(engine.model().page_semantics.sections[0].id, "section-1");
         assert_eq!(engine.model().page_semantics.footnotes[0].id, "footnote-1");
+    }
+    #[test]
+    fn reference_commands_and_inline_links_are_atomic_undoable_and_derived() {
+        let mut model = DocumentModel::empty();
+        model.blocks[0].content = Some(RichText {
+            text: "A中🙂Z".into(),
+            runs: vec![],
+        });
+        let first = model.root[0].clone();
+        let mut caption = model.blocks[0].clone();
+        caption.id = "caption".into();
+        caption.content = Some(RichText {
+            text: "说明文字".into(),
+            runs: vec![],
+        });
+        let mut engine = DocumentEngine::new(model.clone(), 0).unwrap();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 0,
+                commands: vec![
+                    DocumentCommand::PatchInlineRange {
+                        block_id: first.clone(),
+                        range: TextRange { start: 1, end: 3 },
+                        patch: InlineStylePatch {
+                            link: Some(Some(InlineLink::External {
+                                url: "https://example.org".into(),
+                            })),
+                            ..Default::default()
+                        },
+                    },
+                    DocumentCommand::InsertBlock {
+                        block: caption,
+                        parent_id: None,
+                        index: 1,
+                    },
+                    DocumentCommand::UpsertBookmark {
+                        bookmark: DocumentBookmark {
+                            id: "bookmark".into(),
+                            name: "目标".into(),
+                            block_id: first.clone(),
+                        },
+                    },
+                    DocumentCommand::UpsertCaption {
+                        caption: DocumentCaption {
+                            id: "caption-ref".into(),
+                            block_id: "caption".into(),
+                            target_block_id: first.clone(),
+                            label: "图".into(),
+                        },
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!(
+            engine.model().blocks[0].content.as_ref().unwrap().text,
+            "A中🙂Z"
+        );
+        assert!(engine.model().blocks[0]
+            .content
+            .as_ref()
+            .unwrap()
+            .runs
+            .iter()
+            .any(|run| run.start == 1 && run.end == 3 && run.style.link.is_some()));
+        assert_eq!(
+            oo_schema::resolve_document_reference(
+                engine.model(),
+                "caption-ref",
+                &oo_schema::ReferenceDisplay::LabelAndNumber
+            )
+            .unwrap()
+            .1,
+            "图 1"
+        );
+        let after = engine.model().clone();
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &model);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &after);
+        let revision = engine.revision();
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: revision,
+                commands: vec![DocumentCommand::UpsertBookmark {
+                    bookmark: DocumentBookmark {
+                        id: "duplicate".into(),
+                        name: "目标".into(),
+                        block_id: first.clone()
+                    }
+                }]
+            })
+            .is_err());
+        assert_eq!(engine.model(), &after);
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: revision,
+                commands: vec![DocumentCommand::DeleteBlock { block_id: first }],
+            })
+            .unwrap();
+        assert!(oo_schema::resolve_document_reference(
+            engine.model(),
+            "caption-ref",
+            &oo_schema::ReferenceDisplay::Number
+        )
+        .is_none());
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &after);
     }
 }

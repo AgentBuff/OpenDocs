@@ -210,6 +210,7 @@ function style(partial: Partial<InlineStyle>): InlineStyle {
     color: null,
     highlight: null,
     verticalAlign: null,
+    link: null,
     ...partial,
   };
 }

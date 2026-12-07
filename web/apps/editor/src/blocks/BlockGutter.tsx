@@ -20,6 +20,7 @@ export interface BlockGutterProps {
   onLink: () => void;
   onInsertTable: (rows: number, columns: number) => void;
   onInsertImage: (file: File) => Promise<void> | void;
+  onInsertAttachment: (file: File) => Promise<void> | void;
   onInsertQuote: () => void;
   onInsertCallout: () => void;
   onInsertTodo: () => void;
@@ -47,6 +48,7 @@ export function BlockGutter({
   onLink,
   onInsertTable,
   onInsertImage,
+  onInsertAttachment,
   onInsertQuote,
   onInsertCallout,
   onInsertTodo,
@@ -79,6 +81,7 @@ export function BlockGutter({
             onLink={onLink}
             onInsertTable={onInsertTable}
             onInsertImage={onInsertImage}
+            onInsertAttachment={onInsertAttachment}
             onInsertQuote={onInsertQuote}
             onInsertCallout={onInsertCallout}
             onInsertTodo={onInsertTodo}

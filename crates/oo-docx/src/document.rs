@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use oo_schema::{
     BlockAlignment, BlockData, BlockPresentation, DocumentBlock, DocumentBlockKind, DocumentModel,
-    DocumentPageNumbering, DocumentSection, ImageBlock, InlineRun, InlineStyle, PageNumberFormat,
-    PageSetup, ParagraphStyleRef, RichText,
+    DocumentPageNumbering, DocumentSection, ImageBlock, InlineLink, InlineRun, InlineStyle,
+    PageNumberFormat, PageSetup, ParagraphStyleRef, RichText,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -30,13 +30,27 @@ pub struct ImportLossCounters {
     pub dropped_list_numbering: usize,
     /// 指向外部目标（`r:id` 或 `w:anchor`）但目标未被捕获的超链接数。
     pub dropped_hyperlink_targets: usize,
+    /// Foreign Word fields retain their cached text; unsupported field semantics are reported.
+    pub flattened_fields: usize,
 }
 
+#[cfg(test)]
 pub fn parse_document(
     xml: &str,
     sheet: &StyleSheet,
     doc_id: impl Into<String>,
     media_relations: &HashMap<String, String>,
+) -> Result<(DocumentModel, ImportLossCounters), DocxError> {
+    parse_document_with_links(xml, sheet, doc_id, media_relations, &HashMap::new(), false)
+}
+
+pub fn parse_document_with_links(
+    xml: &str,
+    sheet: &StyleSheet,
+    doc_id: impl Into<String>,
+    media_relations: &HashMap<String, String>,
+    hyperlinks: &HashMap<String, String>,
+    has_reference_metadata: bool,
 ) -> Result<(DocumentModel, ImportLossCounters), DocxError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
@@ -54,12 +68,29 @@ pub fn parse_document(
                 // 表格尚未建模。这里不跳过它的子树，而是让内部的 w:p
                 // 落到下面的段落分支里——宁可把表格拍平成段落，也不要静默丢文字。
                 // 代价是结构丢失，因此必须计数并进入损失报告。
-                b"tbl" => losses.flattened_tables += 1,
+                b"tbl" => {
+                    let table = crate::tables::read_table(
+                        &mut reader,
+                        sheet,
+                        &mut paragraph_seq,
+                        &mut losses,
+                        hyperlinks,
+                        has_reference_metadata,
+                    )?;
+                    doc.root.push(table.id.clone());
+                    doc.blocks.push(table);
+                }
                 b"document" | b"body" | b"tr" | b"tc" => {}
                 b"p" => {
                     paragraph_seq += 1;
-                    let (para, media_ids) =
-                        read_paragraph(&mut reader, sheet, paragraph_seq, &mut losses)?;
+                    let (para, media_ids, _) = read_paragraph(
+                        &mut reader,
+                        sheet,
+                        paragraph_seq,
+                        &mut losses,
+                        hyperlinks,
+                        has_reference_metadata,
+                    )?;
                     doc.root.push(para.id.clone());
                     doc.blocks.push(para);
                     append_image_blocks(&mut doc, paragraph_seq, media_ids, media_relations)?;
@@ -104,22 +135,28 @@ pub fn parse_document(
 }
 
 /// 读取一个 `w:p`，直到它的结束标签。
-fn read_paragraph(
+pub(crate) fn read_paragraph(
     reader: &mut Reader<&[u8]>,
     sheet: &StyleSheet,
     seq: usize,
     losses: &mut ImportLossCounters,
-) -> Result<(DocumentBlock, Vec<String>), DocxError> {
+    hyperlinks: &HashMap<String, String>,
+    has_reference_metadata: bool,
+) -> Result<(DocumentBlock, Vec<String>, InlineStyle), DocxError> {
     let mut direct_para = ParaProps::default();
     // 段落标记自带的字符格式，作为本段所有 run 的基线之一。
     let mut mark_text = TextProps::default();
     let mut text = String::new();
     let mut runs: Vec<InlineRun> = Vec::new();
     let mut media_ids = Vec::new();
+    let mut link: Option<InlineLink> = None;
+    let mut generated: Option<String> = None;
+    let mut empty_style = None;
 
     loop {
         match reader.read_event()? {
             Event::Start(e) => match local_name(&e).as_slice() {
+                _ if generated.is_some() => skip_subtree(reader, &e)?,
                 b"pPr" => {
                     let (para, mark) = read_para_props(reader)?;
                     direct_para = direct_para.merge(&para);
@@ -129,19 +166,53 @@ fn read_paragraph(
                     // 规范要求 w:pPr 出现在所有 run 之前，因此此刻 direct_para 与
                     // mark_text 已经就绪，可以直接算出这个 run 的样式基线。
                     let base_text = resolve_base_text(sheet, &direct_para, &mark_text);
-                    read_run(reader, &base_text, &mut text, &mut runs, &mut media_ids)?;
+                    let before = text.len();
+                    let style = read_run(
+                        reader,
+                        &base_text,
+                        &mut text,
+                        &mut runs,
+                        &mut media_ids,
+                        link.as_ref(),
+                        losses,
+                    )?;
+                    if before == text.len() {
+                        empty_style = Some(style);
+                    }
                 }
                 // 超链接、书签等容器：不跳过子树，让内部的 w:r 照常被处理。
                 // 链接文字因此保留，但目标需要解析 rels 或 w:anchor，目前不捕获——
                 // 有目标就要计数，否则「文字还在、链接没了」会被误认为导入无损。
                 b"hyperlink" => {
-                    if attr(&e, "id").is_some() || attr(&e, "anchor").is_some() {
+                    link = attr(&e, "anchor")
+                        .map(|target_id| InlineLink::Reference {
+                            target_id: format!("docx-anchor:{target_id}"),
+                        })
+                        .or_else(|| {
+                            attr(&e, "id")
+                                .and_then(|id| hyperlinks.get(&id).cloned())
+                                .map(|url| InlineLink::External { url })
+                        });
+                    if link.is_none() && (attr(&e, "id").is_some() || attr(&e, "anchor").is_some())
+                    {
                         losses.dropped_hyperlink_targets += 1;
                     }
                 }
+                b"fldSimple" => losses.flattened_fields += 1,
                 b"smartTag" | b"sdtContent" | b"sdt" => {}
                 _ => skip_subtree(reader, &e)?,
             },
+            Event::Empty(e)
+                if local_name(&e) == b"bookmarkStart"
+                    && has_reference_metadata
+                    && attr(&e, "name").is_some_and(|name| name.starts_with("oo_g_")) =>
+            {
+                generated = attr(&e, "id")
+            }
+            Event::Empty(e) if local_name(&e) == b"bookmarkEnd" && attr(&e, "id") == generated => {
+                generated = None
+            }
+            Event::End(e) if end_local_name(&e) == b"hyperlink" => link = None,
             Event::End(e) if end_local_name(&e) == b"p" => break,
             Event::Eof => return Err(DocxError::UnexpectedEof("w:p")),
             _ => {}
@@ -153,7 +224,9 @@ fn read_paragraph(
     if style.list_level.is_some() {
         losses.dropped_list_numbering += 1;
     }
-    Ok((new_paragraph(seq, text, runs, &style), media_ids))
+    let default = empty_style
+        .unwrap_or_else(|| text_style(&resolve_base_text(sheet, &direct_para, &mark_text)));
+    Ok((new_paragraph(seq, text, runs, &style), media_ids, default))
 }
 
 fn append_image_blocks(
@@ -216,7 +289,9 @@ fn read_run(
     text: &mut String,
     runs: &mut Vec<InlineRun>,
     media_ids: &mut Vec<String>,
-) -> Result<(), DocxError> {
+    link: Option<&InlineLink>,
+    losses: &mut ImportLossCounters,
+) -> Result<InlineStyle, DocxError> {
     let mut props = base.clone();
     let start = text.chars().count();
 
@@ -242,6 +317,9 @@ fn read_run(
                 _ => skip_subtree(reader, &e)?,
             },
             Event::Empty(e) => match local_name(&e).as_slice() {
+                b"fldChar" if attr(&e, "fldCharType").as_deref() == Some("begin") => {
+                    losses.flattened_fields += 1
+                }
                 // 软换行：段落内的强制断行，排版引擎按 '\n' 处理。
                 b"br" => text.push('\n'),
                 b"tab" => text.push('\t'),
@@ -261,11 +339,17 @@ fn read_run(
             InlineRun {
                 start,
                 end,
-                style: text_style(&props),
+                style: InlineStyle {
+                    link: link.cloned(),
+                    ..text_style(&props)
+                },
             },
         );
     }
-    Ok(())
+    Ok(InlineStyle {
+        link: link.cloned(),
+        ..text_style(&props)
+    })
 }
 
 /// 读取一个 `w:drawing`，提取 DrawingML 图片关系的 `r:embed` 值。
@@ -452,9 +536,13 @@ mod tests {
 
         let (model, losses) = parse(xml);
 
-        assert_eq!(losses.flattened_tables, 1);
+        assert_eq!(losses.flattened_tables, 0);
+        assert!(model
+            .blocks
+            .iter()
+            .any(|block| matches!(block.data, BlockData::Table(_))));
         assert_eq!(losses.dropped_list_numbering, 1);
-        assert_eq!(losses.dropped_hyperlink_targets, 2);
+        assert_eq!(losses.dropped_hyperlink_targets, 1);
 
         // 降级的是结构，不是内容：文字必须一个不少。
         let text = model.plain_text();

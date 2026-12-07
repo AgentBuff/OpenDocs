@@ -3,7 +3,7 @@
 //! 正文不进数据库——原始文件和解析后的 Artifact snapshot 都放在 [`crate::store`] 里，
 //! 数据库只存元数据和指向对象的键。换成 Postgres 时这里的 SQL 基本不用动。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use oo_protocol::DomainEventRecord;
@@ -355,16 +355,21 @@ pub async fn rename_artifact(
     pool: &SqlitePool,
     id: &str,
     title: &str,
-) -> Result<ArtifactMeta, sqlx::Error> {
-    sqlx::query("UPDATE artifacts SET title = ?, updated_at = ? WHERE id = ?")
+    expected_title: Option<&str>,
+) -> Result<Option<ArtifactMeta>, sqlx::Error> {
+    let result = sqlx::query("UPDATE artifacts SET title = ?, updated_at = ? WHERE id = ? AND (? IS NULL OR title = ? OR title = ?)")
         .bind(title)
         .bind(Utc::now())
         .bind(id)
+        .bind(expected_title)
+        .bind(expected_title)
+        .bind(title)
         .execute(pool)
         .await?;
-    get_artifact(pool, id)
-        .await?
-        .ok_or(sqlx::Error::RowNotFound)
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get_artifact(pool, id).await
 }
 
 /// 列出某个用户的全部文档，最近更新的排在前面。
@@ -396,6 +401,33 @@ pub async fn get_artifact(
     .await?;
 
     row.as_ref().map(ArtifactMeta::from_row).transpose()
+}
+
+/// Read a revision and its immutable snapshot pointer from the same SQLite
+/// row version. Separate metadata and blob-key reads can straddle a commit.
+pub async fn get_artifact_head(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<(ArtifactMeta, ArtifactBlobKeys)>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT id, kind, title, owner_id, size, version, starred, created_at, updated_at,
+                source_key, snapshot_key
+         FROM artifacts WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(|row| {
+        Ok((
+            ArtifactMeta::from_row(&row)?,
+            ArtifactBlobKeys {
+                source_key: row.try_get("source_key")?,
+                snapshot_key: row.try_get("snapshot_key")?,
+            },
+        ))
+    })
+    .transpose()
 }
 
 /// 取出文档原件与最新 Artifact snapshot 对应的对象键。
@@ -540,6 +572,20 @@ pub async fn get_artifact_asset(
     row.as_ref().map(asset_from_row).transpose()
 }
 
+// A zero count is conclusive only once all retained snapshots are indexed.
+// Both online deletion and offline GC use this predicate.
+const UNREFERENCED_ASSET: &str = "ref_count = 0 AND NOT EXISTS (\
+    SELECT 1 FROM (\
+      SELECT artifact_id, snapshot_key FROM artifact_snapshots \
+      UNION SELECT artifact_id, before_snapshot_key FROM artifact_history \
+      UNION SELECT artifact_id, after_snapshot_key FROM artifact_history \
+      UNION SELECT id, snapshot_key FROM artifacts\
+    ) AS snapshots \
+    LEFT JOIN artifact_snapshot_asset_indexes AS indexes \
+      ON indexes.snapshot_key = snapshots.snapshot_key \
+    WHERE snapshots.artifact_id = artifact_assets.artifact_id \
+      AND indexes.snapshot_key IS NULL)";
+
 /// Returns a bounded, oldest-first batch of unreferenced assets for offline
 /// garbage collection. The grace cutoff prevents a freshly uploaded asset
 /// from being collected before its following semantic transaction arrives.
@@ -553,15 +599,16 @@ pub async fn list_unreferenced_artifact_assets_before(
             "asset GC limit 必须在 1..=10000".into(),
         ));
     }
-    let rows = sqlx::query(
+    let query = format!(
         "SELECT artifact_id, asset_id, object_key, content_type, file_name, checksum, size, ref_count, created_at, updated_at \
-         FROM artifact_assets WHERE ref_count = 0 AND updated_at < ? \
-         ORDER BY updated_at, artifact_id, asset_id LIMIT ?",
-    )
-    .bind(cutoff)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+         FROM artifact_assets WHERE {UNREFERENCED_ASSET} AND updated_at < ? \
+         ORDER BY updated_at, artifact_id, asset_id LIMIT ?"
+    );
+    let rows = sqlx::query(&query)
+        .bind(cutoff)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
     rows.iter().map(asset_from_row).collect()
 }
 
@@ -571,11 +618,53 @@ pub async fn set_artifact_asset_references(
     references: &[AssetReference],
 ) -> Result<(), sqlx::Error> {
     let mut transaction = pool.begin().await?;
-    set_asset_references_in_transaction(&mut transaction, artifact_id, references).await?;
+    let snapshot_key: String =
+        sqlx::query_scalar("SELECT snapshot_key FROM artifacts WHERE id = ?")
+            .bind(artifact_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+    set_asset_references_in_transaction(&mut transaction, artifact_id, &snapshot_key, references)
+        .await?;
     transaction.commit().await
 }
 
-/// Rebuild the asset reference counts while the caller's transaction is open.
+/// Used only by the offline backfill after validating canonical snapshot bytes.
+/// No online reader reconstructs an old schema or guesses asset lifetimes.
+pub async fn index_snapshot_asset_references(
+    pool: &SqlitePool,
+    artifact_id: &str,
+    snapshot_key: &str,
+    references: &[AssetReference],
+) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    set_asset_references_in_transaction(&mut transaction, artifact_id, snapshot_key, references)
+        .await?;
+    transaction.commit().await
+}
+
+pub async fn unindexed_artifact_snapshot_keys(
+    pool: &SqlitePool,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT snapshots.artifact_id, snapshots.snapshot_key FROM (\
+           SELECT artifact_id, snapshot_key FROM artifact_snapshots \
+           UNION SELECT artifact_id, before_snapshot_key FROM artifact_history \
+           UNION SELECT artifact_id, after_snapshot_key FROM artifact_history \
+           UNION SELECT id, snapshot_key FROM artifacts\
+         ) AS snapshots \
+         LEFT JOIN artifact_snapshot_asset_indexes AS indexes ON indexes.snapshot_key = snapshots.snapshot_key \
+         WHERE indexes.snapshot_key IS NULL ORDER BY snapshots.artifact_id, snapshots.snapshot_key",
+    ).fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| Ok((row.try_get("artifact_id")?, row.try_get("snapshot_key")?)))
+        .collect()
+}
+
+pub(crate) const INVALID_ATTACHMENT_REFERENCE: &str =
+    "附件资源不存在或文件名、大小与上传记录不一致";
+
+/// Index one immutable snapshot while the caller's transaction is open.
+/// Counts include all retained snapshots and are released by the deletion trigger.
 ///
 /// A missing asset id is rejected instead of silently producing a snapshot that
 /// cannot be deleted or garbage-collected correctly.  The caller's transaction
@@ -583,17 +672,31 @@ pub async fn set_artifact_asset_references(
 async fn set_asset_references_in_transaction(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     artifact_id: &str,
+    snapshot_key: &str,
     references: &[AssetReference],
 ) -> Result<(), sqlx::Error> {
     let now = Utc::now();
-    sqlx::query("UPDATE artifact_assets SET ref_count = 0, updated_at = ? WHERE artifact_id = ?")
-        .bind(now)
-        .bind(artifact_id)
+    let belongs: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifact_snapshots WHERE artifact_id = ? AND snapshot_key = ?)")
+        .bind(artifact_id).bind(snapshot_key).fetch_one(&mut **transaction).await?;
+    if !belongs {
+        return Err(sqlx::Error::Protocol("snapshot 与 Artifact 不匹配".into()));
+    }
+    // Reindexing is idempotent; the trigger subtracts the old contribution.
+    sqlx::query("DELETE FROM artifact_snapshot_asset_indexes WHERE snapshot_key = ?")
+        .bind(snapshot_key)
         .execute(&mut **transaction)
         .await?;
+    sqlx::query(
+        "INSERT INTO artifact_snapshot_asset_indexes (snapshot_key, artifact_id) VALUES (?, ?)",
+    )
+    .bind(snapshot_key)
+    .bind(artifact_id)
+    .execute(&mut **transaction)
+    .await?;
+    let mut counts = HashMap::<&str, i64>::new();
     for reference in references {
         let stored = sqlx::query(
-            "SELECT checksum, content_type FROM artifact_assets \
+            "SELECT checksum, content_type, file_name, size FROM artifact_assets \
              WHERE artifact_id = ? AND asset_id = ?",
         )
         .bind(artifact_id)
@@ -601,11 +704,28 @@ async fn set_asset_references_in_transaction(
         .fetch_optional(&mut **transaction)
         .await?
         .ok_or_else(|| {
+            if reference.expected_file_name.is_some() {
+                return sqlx::Error::InvalidArgument(INVALID_ATTACHMENT_REFERENCE.into());
+            }
             sqlx::Error::Protocol(format!(
                 "artifact {artifact_id} 引用了不存在的 asset {}",
                 reference.asset_id
             ))
         })?;
+        let file_name: String = stored.try_get("file_name")?;
+        let size: i64 = stored.try_get("size")?;
+        if reference
+            .expected_file_name
+            .as_ref()
+            .is_some_and(|name| name != &file_name)
+            || reference
+                .expected_size
+                .is_some_and(|expected| u64::try_from(size).ok() != Some(expected))
+        {
+            return Err(sqlx::Error::InvalidArgument(
+                INVALID_ATTACHMENT_REFERENCE.into(),
+            ));
+        }
         let checksum: String = stored.try_get("checksum")?;
         let content_type: String = stored.try_get("content_type")?;
         if reference
@@ -628,21 +748,15 @@ async fn set_asset_references_in_transaction(
                 reference.asset_id
             )));
         }
-        let result = sqlx::query(
-            "UPDATE artifact_assets SET ref_count = ref_count + 1, updated_at = ? \
-             WHERE artifact_id = ? AND asset_id = ?",
-        )
-        .bind(now)
-        .bind(artifact_id)
-        .bind(&reference.asset_id)
-        .execute(&mut **transaction)
-        .await?;
-        if result.rows_affected() != 1 {
-            return Err(sqlx::Error::Protocol(format!(
-                "artifact {artifact_id} 引用了不存在的 asset {}",
-                reference.asset_id
-            )));
-        }
+        *counts.entry(&reference.asset_id).or_default() += 1;
+    }
+    for (asset_id, count) in counts {
+        sqlx::query("INSERT INTO artifact_snapshot_asset_references (snapshot_key, artifact_id, asset_id, reference_count) VALUES (?, ?, ?, ?)")
+            .bind(snapshot_key).bind(artifact_id).bind(asset_id).bind(count)
+            .execute(&mut **transaction).await?;
+        sqlx::query("UPDATE artifact_assets SET ref_count = ref_count + ?, updated_at = ? WHERE artifact_id = ? AND asset_id = ?")
+            .bind(count).bind(now).bind(artifact_id).bind(asset_id)
+            .execute(&mut **transaction).await?;
     }
     Ok(())
 }
@@ -653,25 +767,22 @@ pub async fn delete_artifact_asset(
     asset_id: &str,
 ) -> Result<bool, sqlx::Error> {
     let mut transaction = pool.begin().await?;
-    let object_key = sqlx::query_scalar::<_, String>(
-        "SELECT object_key FROM artifact_assets \
-         WHERE artifact_id = ? AND asset_id = ? AND ref_count = 0",
-    )
-    .bind(artifact_id)
-    .bind(asset_id)
-    .fetch_optional(&mut *transaction)
-    .await?;
+    let select = format!("SELECT object_key FROM artifact_assets WHERE artifact_id = ? AND asset_id = ? AND {UNREFERENCED_ASSET}");
+    let object_key = sqlx::query_scalar::<_, String>(&select)
+        .bind(artifact_id)
+        .bind(asset_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
     let Some(object_key) = object_key else {
         transaction.rollback().await?;
         return Ok(false);
     };
-    let result = sqlx::query(
-        "DELETE FROM artifact_assets WHERE artifact_id = ? AND asset_id = ? AND ref_count = 0",
-    )
-    .bind(artifact_id)
-    .bind(asset_id)
-    .execute(&mut *transaction)
-    .await?;
+    let delete = format!("DELETE FROM artifact_assets WHERE artifact_id = ? AND asset_id = ? AND {UNREFERENCED_ASSET}");
+    let result = sqlx::query(&delete)
+        .bind(artifact_id)
+        .bind(asset_id)
+        .execute(&mut *transaction)
+        .await?;
     if result.rows_affected() != 1 {
         transaction.rollback().await?;
         return Ok(false);
@@ -833,24 +944,46 @@ pub async fn changed_entities_since(
     Ok(changed)
 }
 
-/// Bounded durable invalidation summary for realtime projection consumers.
-/// Entity keys retain the engine namespace separator and are decoded only at
-/// the client/engine adapter boundary.
+/// A bounded, complete revision interval for realtime projection invalidation.
+/// The caller advances only to `revision`, then requests the next interval.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ArtifactChangeSummary {
+    pub revision: u64,
+    pub changed_entities: Vec<String>,
+    pub structure_changed: bool,
+}
+
 pub async fn artifact_change_summary_since(
     pool: &SqlitePool,
     artifact_id: &str,
-    revision: u64,
-) -> Result<(Vec<String>, bool), sqlx::Error> {
-    let revision = i64::try_from(revision)
+    since_revision: u64,
+    through_revision: u64,
+) -> Result<ArtifactChangeSummary, sqlx::Error> {
+    let since = i64::try_from(since_revision)
         .map_err(|_| sqlx::Error::Protocol("revision 超出数据库范围".into()))?;
-    let rows = sqlx::query(
-        "SELECT changed_entities_json, structure_changed FROM artifact_transactions \
-         WHERE artifact_id = ? AND version > ? ORDER BY version LIMIT 100",
+    let through = i64::try_from(through_revision)
+        .map_err(|_| sqlx::Error::Protocol("revision 超出数据库范围".into()))?;
+    if through < since {
+        return Err(sqlx::Error::Protocol(
+            "摘要上界不能早于起始 revision".into(),
+        ));
+    }
+    let mut rows = sqlx::query(
+        "SELECT version, changed_entities_json, structure_changed FROM artifact_transactions \
+         WHERE artifact_id = ? AND version > ? AND version <= ? ORDER BY version LIMIT 101",
     )
     .bind(artifact_id)
-    .bind(revision)
+    .bind(since)
+    .bind(through)
     .fetch_all(pool)
     .await?;
+    let has_more = rows.len() > 100;
+    rows.truncate(100);
+    let revision = if has_more {
+        rows.last().unwrap().try_get::<i64, _>("version")? as u64
+    } else {
+        through_revision
+    };
     let mut changed = HashSet::new();
     let mut structure_changed = false;
     for row in rows {
@@ -860,9 +993,13 @@ pub async fn artifact_change_summary_since(
         changed.extend(entities);
         structure_changed |= row.try_get::<bool, _>("structure_changed")?;
     }
-    let mut changed = changed.into_iter().collect::<Vec<_>>();
-    changed.sort();
-    Ok((changed, structure_changed))
+    let mut changed_entities = changed.into_iter().collect::<Vec<_>>();
+    changed_entities.sort();
+    Ok(ArtifactChangeSummary {
+        revision,
+        changed_entities,
+        structure_changed,
+    })
 }
 
 /// Returns the next logical history entry without exposing object-store keys to
@@ -1133,7 +1270,7 @@ pub async fn commit_artifact_transaction(
     pool: &SqlitePool,
     commit: ArtifactTransactionCommit<'_>,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
-    commit_artifact_transaction_internal(pool, commit, None).await
+    commit_artifact_transaction_internal(pool, commit, None, None).await
 }
 
 /// Commit a document snapshot and atomically rebuild its asset references.
@@ -1142,13 +1279,14 @@ pub async fn commit_artifact_transaction_with_assets(
     commit: ArtifactTransactionCommit<'_>,
     references: &[AssetReference],
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
-    commit_artifact_transaction_internal(pool, commit, Some(references)).await
+    commit_artifact_transaction_internal(pool, commit, Some(references), None).await
 }
 
-async fn commit_artifact_transaction_internal(
+pub(crate) async fn commit_artifact_transaction_internal(
     pool: &SqlitePool,
     commit: ArtifactTransactionCommit<'_>,
     references: Option<&[AssetReference]>,
+    accepted_review: Option<&str>,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
     let changed_entities_json = serde_json::to_string(commit.changed_entities)
         .map_err(|error| sqlx::Error::Protocol(format!("事务摘要序列化失败：{error}")))?;
@@ -1172,6 +1310,22 @@ async fn commit_artifact_transaction_internal(
     if result.rows_affected() == 0 {
         transaction.rollback().await?;
         return Ok(None);
+    }
+    if let Some(thread) = accepted_review {
+        let changed = sqlx::query(
+            "UPDATE artifact_review_threads SET state = 'accepted', state_version = state_version + 1, updated_at = ?
+             WHERE artifact_id = ? AND thread_id = ? AND kind = 'suggestion' AND state = 'open' AND accept_transaction_id = ?",
+        )
+        .bind(now)
+        .bind(commit.id)
+        .bind(thread)
+        .bind(commit.transaction_id)
+        .execute(&mut *transaction)
+        .await?;
+        if changed.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
     }
     sqlx::query(
         "INSERT INTO artifact_snapshots (artifact_id, version, snapshot_key, created_at) \
@@ -1222,7 +1376,13 @@ async fn commit_artifact_transaction_internal(
     .execute(&mut *transaction)
     .await?;
     if let Some(references) = references {
-        set_asset_references_in_transaction(&mut transaction, commit.id, references).await?;
+        set_asset_references_in_transaction(
+            &mut transaction,
+            commit.id,
+            commit.snapshot_key,
+            references,
+        )
+        .await?;
     }
     insert_domain_events(
         &mut transaction,
@@ -1345,7 +1505,13 @@ async fn commit_artifact_history_internal(
         return Ok(None);
     }
     if let Some(references) = references {
-        set_asset_references_in_transaction(&mut transaction, commit.id, references).await?;
+        set_asset_references_in_transaction(
+            &mut transaction,
+            commit.id,
+            commit.snapshot_key,
+            references,
+        )
+        .await?;
     }
     insert_domain_events(
         &mut transaction,
@@ -1627,9 +1793,9 @@ mod tests {
         let changed_entities = Vec::new();
         let referenced = vec![
             AssetReference {
-                asset_id: "asset-1".into(),
                 expected_checksum: Some("checksum".into()),
                 expected_content_type: Some("image/png".into()),
+                ..AssetReference::by_id("asset-1")
             },
             AssetReference::by_id("asset-1"),
         ];
@@ -1667,17 +1833,33 @@ mod tests {
             (
                 "asset-tx-bad-checksum",
                 AssetReference {
-                    asset_id: "asset-1".into(),
                     expected_checksum: Some("forged".into()),
                     expected_content_type: Some("image/png".into()),
+                    ..AssetReference::by_id("asset-1")
                 },
             ),
             (
                 "asset-tx-bad-mime",
                 AssetReference {
-                    asset_id: "asset-1".into(),
                     expected_checksum: Some("checksum".into()),
                     expected_content_type: Some("image/jpeg".into()),
+                    ..AssetReference::by_id("asset-1")
+                },
+            ),
+            (
+                "asset-tx-wrong-file-name",
+                AssetReference {
+                    expected_file_name: Some("other.png".into()),
+                    expected_size: Some(3),
+                    ..AssetReference::by_id("asset-1")
+                },
+            ),
+            (
+                "asset-tx-wrong-file-size",
+                AssetReference {
+                    expected_file_name: Some("image.png".into()),
+                    expected_size: Some(10),
+                    ..AssetReference::by_id("asset-1")
                 },
             ),
             ("asset-tx-missing", AssetReference::by_id("missing")),
@@ -1718,6 +1900,9 @@ mod tests {
     async fn asset_gc_lists_only_expired_unreferenced_rows_and_removes_integrity_metadata() {
         let pool = pool().await;
         insert_artifact(&pool, new_doc("d1", "x")).await.unwrap();
+        set_artifact_asset_references(&pool, "d1", &[])
+            .await
+            .unwrap();
         let old = Utc::now() - chrono::Duration::hours(48);
         let checksum = "0".repeat(64);
         for (asset_id, ref_count) in [("garbage", 0), ("live", 1)] {
@@ -1764,6 +1949,228 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(!delete_artifact_asset(&pool, "d1", "live").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn historical_asset_references_protect_deletion_gc_and_survive_reindexing() {
+        let pool = pool().await;
+        insert_artifact(&pool, new_doc("d1", "x")).await.unwrap();
+        set_artifact_asset_references(&pool, "d1", &[])
+            .await
+            .unwrap();
+        let old = Utc::now() - chrono::Duration::hours(48);
+        insert_artifact_asset(
+            &pool,
+            &ArtifactAsset {
+                artifact_id: "d1".into(),
+                asset_id: "image".into(),
+                object_key: "d1/assets/image".into(),
+                content_type: "image/png".into(),
+                file_name: "image.png".into(),
+                checksum: "0".repeat(64),
+                size: 3,
+                ref_count: 0,
+                created_at: old,
+                updated_at: old,
+            },
+        )
+        .await
+        .unwrap();
+        let references = [AssetReference::by_id("image")];
+        for (version, refs) in [(1, references.as_slice()), (2, &[][..])] {
+            let snapshot_key = format!("d1-v{}", version + 1);
+            let transaction_id = format!("tx-{version}");
+            let before = if version == 1 {
+                "d1".to_owned()
+            } else {
+                format!("d1-v{version}")
+            };
+            commit_artifact_transaction_with_assets(
+                &pool,
+                ArtifactTransactionCommit {
+                    id: "d1",
+                    expected_version: version,
+                    snapshot_key: &snapshot_key,
+                    transaction_id: &transaction_id,
+                    author_id: "dev-user",
+                    client_actor_id: "test-client",
+                    changed_entities: &[],
+                    structure_changed: true,
+                    origin: "local",
+                    commands_json: "[]",
+                    before_snapshot_key: &before,
+                    events: &[],
+                },
+                refs,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        assert_eq!(
+            get_artifact_asset(&pool, "d1", "image")
+                .await
+                .unwrap()
+                .unwrap()
+                .ref_count,
+            1
+        );
+        // Rebuilding a historical index must not duplicate its contribution.
+        index_snapshot_asset_references(&pool, "d1", "d1-v2", &references)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_artifact_asset(&pool, "d1", "image")
+                .await
+                .unwrap()
+                .unwrap()
+                .ref_count,
+            1
+        );
+        assert!(!delete_artifact_asset(&pool, "d1", "image").await.unwrap());
+        assert!(list_unreferenced_artifact_assets_before(
+            &pool,
+            Utc::now() + chrono::Duration::hours(1),
+            100
+        )
+        .await
+        .unwrap()
+        .is_empty());
+        // Deleting the whole Artifact must cascade through indexes and assets.
+        assert!(delete_artifact(&pool, "d1").await.unwrap());
+        assert!(get_artifact_asset(&pool, "d1", "image")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn unindexed_retained_snapshots_fail_closed_until_offline_backfill() {
+        let pool = pool().await;
+        insert_artifact(&pool, new_doc("d1", "x")).await.unwrap();
+        let old = Utc::now() - chrono::Duration::hours(48);
+        insert_artifact_asset(
+            &pool,
+            &ArtifactAsset {
+                artifact_id: "d1".into(),
+                asset_id: "upload".into(),
+                object_key: "d1/assets/upload".into(),
+                content_type: "image/png".into(),
+                file_name: "upload.png".into(),
+                checksum: "0".repeat(64),
+                size: 3,
+                ref_count: 0,
+                created_at: old,
+                updated_at: old,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unindexed_artifact_snapshot_keys(&pool).await.unwrap(),
+            vec![("d1".into(), "d1".into())]
+        );
+        assert!(!delete_artifact_asset(&pool, "d1", "upload").await.unwrap());
+        assert!(
+            list_unreferenced_artifact_assets_before(&pool, Utc::now(), 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // A failed reference check must not mark the snapshot as indexed.
+        assert!(index_snapshot_asset_references(
+            &pool,
+            "d1",
+            "d1",
+            &[AssetReference::by_id("missing")]
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            unindexed_artifact_snapshot_keys(&pool).await.unwrap().len(),
+            1
+        );
+        index_snapshot_asset_references(&pool, "d1", "d1", &[])
+            .await
+            .unwrap();
+        assert!(unindexed_artifact_snapshot_keys(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            list_unreferenced_artifact_assets_before(&pool, Utc::now(), 100)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(delete_artifact_asset(&pool, "d1", "upload").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn revision_summaries_cover_every_batch_and_respect_the_observed_upper_bound() {
+        let pool = pool().await;
+        insert_artifact(&pool, new_doc("d1", "x")).await.unwrap();
+        for index in 0..201 {
+            let entities = [format!("mindmap.edge\u{1f}edge-{index}")];
+            let transaction_id = format!("tx-{index}");
+            let snapshot_key = format!("d1-v{}", index + 2);
+            let before = if index == 0 {
+                "d1".to_owned()
+            } else {
+                format!("d1-v{}", index + 1)
+            };
+            commit_artifact_transaction(
+                &pool,
+                ArtifactTransactionCommit {
+                    id: "d1",
+                    expected_version: index + 1,
+                    snapshot_key: &snapshot_key,
+                    transaction_id: &transaction_id,
+                    author_id: "dev-user",
+                    client_actor_id: "test-client",
+                    changed_entities: &entities,
+                    structure_changed: index == 200,
+                    origin: "local",
+                    commands_json: "[]",
+                    before_snapshot_key: &before,
+                    events: &[],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        let first = artifact_change_summary_since(&pool, "d1", 1, 202)
+            .await
+            .unwrap();
+        assert_eq!(first.revision, 101);
+        assert_eq!(first.changed_entities.len(), 100);
+        assert!(!first.structure_changed);
+        let second = artifact_change_summary_since(&pool, "d1", first.revision, 202)
+            .await
+            .unwrap();
+        assert_eq!(second.revision, 201);
+        assert_eq!(second.changed_entities.len(), 100);
+        assert!(!second.structure_changed);
+        let last = artifact_change_summary_since(&pool, "d1", second.revision, 202)
+            .await
+            .unwrap();
+        assert_eq!(last.revision, 202);
+        assert_eq!(last.changed_entities, vec!["mindmap.edge\u{1f}edge-200"]);
+        assert!(last.structure_changed);
+        let bounded = artifact_change_summary_since(&pool, "d1", 100, 102)
+            .await
+            .unwrap();
+        assert_eq!(bounded.revision, 102);
+        assert_eq!(
+            bounded.changed_entities,
+            vec!["mindmap.edge\u{1f}edge-100", "mindmap.edge\u{1f}edge-99"]
+        );
+        assert!(!bounded.structure_changed);
+        assert!(artifact_change_summary_since(&pool, "d1", 202, 201)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

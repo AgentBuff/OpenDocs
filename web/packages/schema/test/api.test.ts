@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ArtifactApiClient,
@@ -72,7 +72,12 @@ describe("framework-free Artifact API boundary", () => {
       sections: [{ sectionId: "s-1", rootBlockIds: ["b-1"], pageSetup: null, header: null, footer: null, pageNumbering: null }],
       footnotes: [],
       endnotes: [],
+      generatedReferences: [],
     }).sections[0]?.rootBlockIds).toEqual(["b-1"]);
+    const print = { revision: 4, sections: [], footnotes: [], endnotes: [], generatedReferences: [{ referenceId: "caption", blockId: "caption-block", targetBlockId: "image", text: "图 1", placement: "before", valid: true }] };
+    expect(parseDocumentPrintProjection(print).generatedReferences[0]?.text).toBe("图 1");
+    expect(() => parseDocumentPrintProjection({ ...print, generatedReferences: [{ ...print.generatedReferences[0], valid: "true" }] })).toThrow();
+    expect(() => parseDocumentPrintProjection({ ...print, generatedReferences: [{ ...print.generatedReferences[0], placement: "replace" }] })).toThrow();
     expect(parseProjectionItems({ items: [{ blockId: "b-1", kind: "paragraph", parentId: null, order: 0, children: [] }] }).items[0]?.blockId).toBe("b-1");
     expect(parseProjectionItem({ blockId: "b-1", kind: "paragraph", parentId: null, order: 0, children: [], refs: [{
       artifactId: "a-1", blockId: "b-1", revision: 4, textRange: { start: 0, end: 3 }, headingPath: [],
@@ -92,6 +97,17 @@ describe("framework-free Artifact API boundary", () => {
     expect(() => parseApiError({ error: "bad", code: "bad_request", requestId: "err-1" })).toThrow("retryable");
   });
 
+  it("accepts the server's empty 201 reply acknowledgement and transmits review state preconditions", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 201 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const client = new ArtifactApiClient({ fetcher });
+    await client.replyDocumentReview("doc", "thread", { messageId: "same", body: "回复", mentions: [] });
+    await client.updateDocumentReview("doc", "thread", "resolved", 2);
+    expect(fetcher.mock.calls[0][1].method).toBe("POST");
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ state: "resolved", expectedStateVersion: 2 });
+  });
+
   it("parses Document review and ephemeral selection references strictly", () => {
     expect(parseDocumentPresencePage({
       artifactId: "doc-1",
@@ -107,8 +123,9 @@ describe("framework-free Artifact API boundary", () => {
       revision: 4,
       threads: [{
         threadId: "thread-1", artifactId: "doc-1", kind: "suggestion", state: "open",
-        authorId: "user-1", anchorState: "stale", baseRevision: 3,
-        anchor: { blockId: "b-1", start: 1, end: 3, revision: 3 },
+        authorId: "user-1", anchorState: "stale", baseRevision: 3, stateVersion: 0,
+        anchor: { version: 2, revision: 3, ranges: [{ blockId: "b-1", start: 1, end: 3 }] },
+        quotedText: "中🙂",
         suggestion: { originalText: "中🙂", replacement: "text" },
         messages: [{ messageId: "m-1", authorId: "user-1", body: "change", mentions: ["reviewer"], createdAt: "2026-09-10T00:00:00Z" }],
         createdAt: "2026-09-10T00:00:00Z", updatedAt: "2026-09-10T00:00:00Z",

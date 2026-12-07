@@ -37,6 +37,19 @@ export class HistoryAdapter {
     return this.dependencies.getState(documentId);
   }
 
+  /** A cached idempotent ACK describes its own revision, not a later authoritative snapshot. */
+  async stateAfterCommit(
+    documentId: string,
+    commit: HistoryCommitResult,
+    snapshotRevision: number,
+  ): Promise<HistoryState> {
+    if (commit.artifactId !== documentId) throw new Error("history CommitResult artifactId 与文档不一致");
+    if (!Number.isSafeInteger(snapshotRevision) || snapshotRevision < 0) throw new Error("history snapshot revision 无效");
+    return snapshotRevision > commit.revision
+      ? this.readState(documentId)
+      : { canUndo: commit.canUndo, canRedo: commit.canRedo };
+  }
+
   async submit(
     documentId: string,
     action: DocumentHistoryAction,

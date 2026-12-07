@@ -104,9 +104,9 @@ button {
 .alert {
   margin: 0.5rem 1.5rem;
   padding: 0.6rem 0.9rem;
-  border: 1px solid #ffd8d6;
+  border: 1px solid color-mix(in srgb, var(--oo-color-danger) 28%, transparent);
   border-radius: 6px;
-  background: #fff5f5;
+  background: var(--oo-color-danger-soft);
   color: var(--oo-color-danger);
   font-size: 0.85rem;
 }

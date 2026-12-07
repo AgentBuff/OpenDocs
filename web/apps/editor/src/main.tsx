@@ -1,3 +1,4 @@
+import { registerOfflineShell } from "./offline/registerOfflineShell.js";
 import React from "react";
 import { observeRenderedFonts } from "./typography/font-loading.js";
 import { createRoot } from "react-dom/client";
@@ -20,3 +21,5 @@ createRoot(container).render(
     </ThemeRuntime>
   </React.StrictMode>,
 );
+
+void registerOfflineShell();

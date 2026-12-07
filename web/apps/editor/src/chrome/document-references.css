@@ -1,0 +1,15 @@
+.document-references { width: 290px; max-height: 70vh; overflow:auto; padding:16px; border-left:1px solid var(--border,#ddd); background:var(--surface,#fff); }
+.document-references header,.document-references fieldset>div { display:flex; justify-content:space-between; gap:8px; }
+.document-references fieldset { margin:14px 0; display:grid; gap:8px; border:1px solid var(--border,#ddd); border-radius:6px; }
+.document-references label { display:grid; gap:4px; }
+.document-references input,.document-references select { width:100%; padding:6px; box-sizing:border-box; }
+.document-reference-value { display:inline-block; margin:0 8px; color:var(--accent,#2563eb); }
+.document-reference-value button { border:0; background:none; color:inherit; font:inherit; cursor:pointer; }
+.block-row__content a[data-inline-link] { color:#2563eb; text-decoration:underline; cursor:pointer; }
+
+.block-row__content-frame:has([data-reference-kind]) .block-row__content { display:inline-block; width:auto; min-width:2em; }
+@media print {
+  .document-references { display:none !important; }
+  .document-reference-value { color:inherit; }
+  .document-reference-value button { color:inherit; padding:0; }
+}

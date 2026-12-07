@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { OpenOfficeSdk, isVersionConflict, type SemanticCommandInput } from "@open-office/sdk";
+import { OpenOfficeSdk, type SemanticCommandInput } from "@open-office/sdk";
 import type {
   ArtifactTransactionHistoryState,
   PresentationDeckProjection,
@@ -9,8 +9,9 @@ import type {
   PresentationSlideProjection,
 } from "@open-office/schema/api";
 
-import { presentationHistoryTransaction } from "./commands.js";
-import { thumbnailInvalidationIds } from "./PresentationThumbnails.js";
+import { projectOfflinePresentation } from "./projectOfflinePresentation.js";
+import { useOfflineArtifactSession } from "../hooks/useOfflineArtifactSession.js";
+import { useArtifactCapabilities } from "../hooks/useArtifactCapabilities.js";
 
 const sdk = new OpenOfficeSdk();
 const ACTOR_ID = "presentation-web";
@@ -19,6 +20,7 @@ export type PresentationStudioData = {
   deck: PresentationDeckProjection;
   slides: PresentationSlideOutlineItem[];
   activeSlide: PresentationSlideProjection | null;
+  thumbnailSlides: PresentationSlideProjection[];
   history: ArtifactTransactionHistoryState;
   revision: number;
 };
@@ -39,13 +41,14 @@ export function usePresentationSession(
   artifactId: string,
   selectedNodeIds: readonly string[],
 ) {
-  const [data, setData] = useState<PresentationStudioData | null>(null);
+  const { session: offlineSession, state: offlineState } = useOfflineArtifactSession(artifactId, "presentation", ACTOR_ID);
   const [activeSlideId, setActiveSlideId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [availableCapabilities, setAvailableCapabilities] = useState<ReadonlySet<string>>(() => new Set());
-  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
-  const [thumbnailDirtyIds, setThumbnailDirtyIds] = useState<readonly string[]>([]);
+  const [externalSaving, setSaving] = useState(false);
+  const saving = externalSaving || offlineState.saving;
+  const { availableCapabilities, capabilitiesLoaded } = useArtifactCapabilities("presentation");
+  const data = useMemo(() => offlineState.snapshot ? projectOfflinePresentation(offlineState.snapshot, { canUndo: offlineState.canUndo || offlineState.canUndoPending, canRedo: offlineState.canRedo || offlineState.canRedoPending }, undefined, activeSlideId) : null, [offlineState.snapshot, offlineState.canUndo, offlineState.canRedo, offlineState.canUndoPending, offlineState.canRedoPending, activeSlideId]);
+  const thumbnailDirtyIds = useMemo(() => data?.slides.map(slide => slide.slideId) ?? [], [data]);
   const [remotePresence, setRemotePresence] = useState<readonly PresentationPresenceParticipant[]>([]);
   const presenceSessionId = useRef(createPresenceSessionId());
   const presenceCursor = useRef<{ x: number; y: number } | undefined>(undefined);
@@ -96,97 +99,30 @@ export function usePresentationSession(
     };
   }, [artifactId]);
 
+  useEffect(() => { if (data && !data.slides.some(slide => slide.slideId === activeSlideId)) setActiveSlideId(data.activeSlide?.slideId ?? null); }, [data, activeSlideId]);
+
   const refresh = useCallback(async (preferredSlideId?: string | null) => {
-    const [deckEnvelope, outlineEnvelope, history] = await Promise.all([
-      sdk.presentation(artifactId),
-      sdk.presentationOutline(artifactId, { limit: 200, maxBytes: 256_000 }),
-      sdk.history(artifactId),
-    ]);
-    const slides = outlineEnvelope.data.items;
-    const nextSlideId = preferredSlideId ?? activeSlideId ?? slides[0]?.slideId ?? null;
-    const activeSlide = nextSlideId
-      ? (await sdk.presentationSlide(artifactId, nextSlideId, {
-          include: ["nodes", "notes", "timeline"],
-          maxBytes: 512_000,
-        })).data
-      : null;
-    setData({
-      deck: deckEnvelope.data,
-      slides,
-      activeSlide,
-      history,
-      revision: Math.max(deckEnvelope.revision, outlineEnvelope.revision),
-    });
-    setActiveSlideId(nextSlideId);
-  }, [activeSlideId, artifactId]);
-
-  useEffect(() => {
-    void refresh().catch((reason: unknown) => setError(presentationErrorMessage(reason)));
-  }, [refresh]);
-
-  useEffect(() => {
-    let disposed = false;
-    void sdk.capabilities().then((catalog) => {
-      if (disposed) return;
-      const presentation = catalog.artifacts.find((artifact) => artifact.kind === "presentation");
-      setAvailableCapabilities(new Set(
-        presentation?.commands.map((command) => command.typeId) ?? [],
-      ));
-      setCapabilitiesLoaded(true);
-    }).catch((reason: unknown) => {
-      if (!disposed) {
-        setCapabilitiesLoaded(true);
-        setError(presentationErrorMessage(reason));
-      }
-    });
-    return () => {
-      disposed = true;
-    };
-  }, []);
+    if (preferredSlideId !== undefined) setActiveSlideId(preferredSlideId);
+    if (offlineSession.readState().snapshot) return;
+    await offlineSession.open();
+  }, [offlineSession]);
 
   const submit = useCallback(async (
     commands: readonly SemanticCommandInput[],
     origin: PresentationTransactionOrigin = "local",
-    preferredSlideId: string | null = activeSlideId,
+    preferredSlideId?: string | null,
   ) => {
-    if (!data || commands.length === 0) return false;
-    setSaving(true);
+    if (!offlineSession.readState().snapshot || commands.length === 0) return false;
     setError(null);
-    try {
-      const result = await sdk.submit({
-        artifactId,
-        baseRevision: data.revision,
-        actorId: ACTOR_ID,
-        origin,
-        commands,
-      });
-      setThumbnailDirtyIds(thumbnailInvalidationIds(result.events));
-      await refresh(preferredSlideId);
-      setData((current) => current ? {
-        ...current,
-        history: { canUndo: result.canUndo, canRedo: result.canRedo },
-      } : current);
-      return true;
-    } catch (reason) {
-      if (isVersionConflict(reason)) {
-        await refresh(activeSlideId);
-        setError("此演示文稿已更新，已按最新 revision/ETag 刷新；请重新执行操作。");
-      } else {
-        setError(presentationErrorMessage(reason));
-      }
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  }, [activeSlideId, artifactId, data, refresh]);
+    const accepted = await offlineSession.submit(commands, origin);
+    if (accepted && preferredSlideId !== undefined) setActiveSlideId(preferredSlideId);
+    return accepted;
+  }, [offlineSession]);
 
   const submitHistory = useCallback((action: "undo" | "redo") => {
-    if (!availableCapabilities.has("presentation.history") || !data || saving) return;
-    const enabled = action === "undo" ? data.history.canUndo : data.history.canRedo;
-    if (!enabled) return;
-    const transaction = presentationHistoryTransaction(action);
-    void submit(transaction.commands, transaction.origin);
-  }, [availableCapabilities, data, saving, submit]);
+    if (!availableCapabilities.has("presentation.history") || saving) return;
+    void offlineSession.submitHistory(action);
+  }, [availableCapabilities, saving, offlineSession]);
 
   const updatePresenceCursor = useCallback((cursor: { x: number; y: number }) => {
     const previous = presenceCursor.current;
@@ -200,8 +136,10 @@ export function usePresentationSession(
   return {
     data,
     activeSlideId,
-    error,
+    error: error ?? offlineState.error,
     saving,
+    offlineSession,
+    offlineState,
     availableCapabilities,
     capabilitiesLoaded,
     thumbnailDirtyIds,

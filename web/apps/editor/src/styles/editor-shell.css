@@ -7,8 +7,31 @@
   overflow: hidden;
 }
 
+.editor__conflict {
+  flex: 0 0 auto;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--oo-color-border);
+  background: var(--oo-color-surface);
+}
+
+.editor__conflict pre {
+  max-height: 8rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.35rem 0 0.65rem;
+}
+
+.editor__conflict button {
+  margin: 0.25rem 0.5rem 0.25rem 0;
+}
+
 .editor__topbar {
   display: flex;
+  flex-shrink: 0;
+  overflow-x: auto;
   align-items: center;
   gap: 0.55rem;
   min-height: 48px;
@@ -22,6 +45,14 @@
   height: 30px;
   padding: 0;
   color: #596273;
+}
+
+.editor__topbar .btn--ghost.btn--sm {
+  width: auto;
+  flex-shrink: 0;
+  padding-inline: 0.5rem;
+  white-space: nowrap;
+  color: var(--oo-color-text-secondary);
 }
 
 .editor__topbar .btn--ghost:hover:not(:disabled) {

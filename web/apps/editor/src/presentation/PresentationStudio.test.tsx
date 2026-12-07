@@ -67,7 +67,8 @@ describe("PresentationStudio node rendering smoke", () => {
         onSelect={() => undefined}
         onEdit={() => undefined}
         onPointerDown={() => undefined}
-        onTextSave={() => undefined}
+        onTextSave={() => true}
+        onTextCancel={() => undefined}
       />,
     );
 
@@ -92,7 +93,8 @@ describe("PresentationStudio node rendering smoke", () => {
         onSelect={() => undefined}
         onEdit={() => undefined}
         onPointerDown={() => undefined}
-        onTextSave={() => undefined}
+        onTextSave={() => true}
+        onTextCancel={() => undefined}
       />,
     );
     expect(html).not.toContain('aria-label="调整对象大小"');
@@ -114,7 +116,8 @@ describe("PresentationStudio node rendering smoke", () => {
         onEdit={() => undefined}
         onPointerDown={() => undefined}
         onTableCellSelect={() => undefined}
-        onTextSave={() => undefined}
+        onTextSave={() => true}
+        onTextCancel={() => undefined}
       />,
     );
 

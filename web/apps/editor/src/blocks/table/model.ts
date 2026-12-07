@@ -303,7 +303,7 @@ export function tableSelectionFormatState(table: TableBlock, selection: TableSel
     const columnId = table.columns[columnIndex]?.id;
     return columnId ? selectionIncludesCell(table, selection, row.id, columnId, cell.id) : false;
   }));
-  const runStyle = (key: string) => cells.flatMap((cell) => cell.content.runs.map((run) => run.style[key as keyof typeof run.style]));
+  const runStyle = (key: string) => cells.flatMap((cell) => !cell.content.text && cell.style?.defaultTextStyle ? [cell.style.defaultTextStyle[key as keyof typeof cell.style.defaultTextStyle]] : cell.content.runs.map((run) => run.style[key as keyof typeof run.style]));
   const commonString = (key: string) => {
     const value = commonValue(runStyle(key));
     return typeof value === "string" ? value : null;
@@ -410,6 +410,18 @@ export function tableContextSelectionForCell(
   return { kind: "cell", rowId, cellId };
 }
 
+/** Inclusive indexes for a structural command, including the visible span of a merged cell. */
+export function tableAxisSpan(table: TableBlock, selection: TableSelection, axis: "row" | "column"): [number, number] | null {
+  let range = mergedRangeForSelection(table, selection) ?? tableRangeForSelection(table, selection);
+  if (!range && selection.kind === "cell") {
+    const column = cellColumnId(table, selection.rowId, selection.cellId);
+    if (!column) return null;
+    range = { startRowId: selection.rowId, endRowId: selection.rowId, startColumnId: column, endColumnId: column };
+  }
+  const bounds = range && indexBounds(table, range);
+  return bounds ? axis === "row" ? bounds.rows : bounds.columns : null;
+}
+
 export function rowIndexForSelection(table: TableBlock, selection: TableSelection): number | null {
   if (selection.kind !== "row") return null;
   const index = table.rows.findIndex((row) => row.id === selection.id);
@@ -497,7 +509,7 @@ export function tableSelectionText(table: TableBlock, selection: TableSelection)
   }
   if (selection.kind === "row") {
     const row = table.rows.find((candidate) => candidate.id === selection.id);
-    return row?.cells.map((cell) => cell.content.text).join("\t") ?? "";
+    return row?.cells.map((cell) => quoteTableField(cell.content.text)).join("\t") ?? "";
   }
   if (selection.kind === "range") {
     const rowIndexes = [table.rows.findIndex((row) => row.id === selection.startRowId), table.rows.findIndex((row) => row.id === selection.endRowId)];
@@ -505,15 +517,21 @@ export function tableSelectionText(table: TableBlock, selection: TableSelection)
     if ([...rowIndexes, ...columnIndexes].some((index) => index < 0)) return "";
     const [fromRow, toRow] = rowIndexes[0] <= rowIndexes[1] ? rowIndexes : [rowIndexes[1], rowIndexes[0]];
     const [fromColumn, toColumn] = columnIndexes[0] <= columnIndexes[1] ? columnIndexes : [columnIndexes[1], columnIndexes[0]];
-    return table.rows.slice(fromRow, toRow + 1).map((row) => row.cells.slice(fromColumn, toColumn + 1).map((cell) => cell.content.text).join("\t")).join("\n");
+    return table.rows.slice(fromRow, toRow + 1).map((row) => row.cells.slice(fromColumn, toColumn + 1).map((cell) => quoteTableField(cell.content.text)).join("\t")).join("\n");
   }
   if (selection.kind === "column") {
     const columnIndex = table.columns.findIndex((column) => column.id === selection.id);
     return columnIndex < 0
       ? ""
-      : table.rows.map((row) => row.cells[columnIndex]?.content.text ?? "").join("\n");
+      : table.rows.map((row) => quoteTableField(row.cells[columnIndex]?.content.text ?? "")).join("\n");
   }
-  return table.rows.map((row) => row.cells.map((cell) => cell.content.text).join("\t")).join("\n");
+  return table.rows.map((row) => row.cells.map((cell) => quoteTableField(cell.content.text)).join("\t")).join("\n");
+}
+
+function quoteTableField(text: string): string {
+  // Quote empty fields so a final single-column empty row cannot be mistaken
+  // for the optional record terminator accepted from external TSV producers.
+  return text === "" || /[\t\n\r"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 export function emptyTableGeometry(): TableGeometry {

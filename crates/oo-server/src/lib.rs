@@ -4,6 +4,7 @@
 //! 各 Artifact engine 通过同一资源层接入，尚未实现的命令能力会返回稳定的能力错误。
 
 pub mod artifact_routes;
+pub mod asset_lifetime;
 pub mod auth;
 pub mod db;
 #[path = "routes.rs"]
@@ -153,6 +154,10 @@ pub fn build_router(state: AppState) -> Router {
             get(artifact_routes::list_assets)
                 .post(artifact_routes::upload_asset)
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
+        )
+        .route(
+            artifact_routes::ARTIFACT_ACCESS_PATH,
+            get(artifact_routes::access),
         )
         .route(
             artifact_routes::ARTIFACT_COLLABORATORS_PATH,

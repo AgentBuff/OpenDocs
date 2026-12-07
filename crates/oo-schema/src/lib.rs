@@ -4,6 +4,9 @@
 //! 的数据结构。Document 使用 Block Tree；Spreadsheet、Presentation、Mindmap、Whiteboard
 //! 使用各自的模型，避免把所有产品错误地抽象成 Paragraph 或 Block。
 
+mod document_references;
+pub use document_references::*;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::de::{self, Deserializer};
@@ -22,10 +25,10 @@ pub mod presentation_migration;
 pub mod presentation_v5;
 
 pub use migration::{
-    migrate_artifact_v1_to_v3, migrate_artifact_v2_to_v3, migrate_artifact_v3_to_v4,
-    migrate_artifact_v4_to_v5, migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7,
-    migrate_artifact_v7_to_v8, migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10,
-    ArtifactMigrationError,
+    migrate_artifact_v10_to_v11, migrate_artifact_v11_to_v12, migrate_artifact_v1_to_v3,
+    migrate_artifact_v2_to_v3, migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5,
+    migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8,
+    migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10, ArtifactMigrationError,
 };
 
 pub type ArtifactId = String;
@@ -34,7 +37,7 @@ pub type ElementId = String;
 pub type AssetId = String;
 
 /// 持久化 schema 版本，与服务端 revision、协同 clock 完全分离。
-pub const CURRENT_SCHEMA_VERSION: u16 = 10;
+pub const CURRENT_SCHEMA_VERSION: u16 = 12;
 
 /// 所有可编辑内容共享的外层信封。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +152,8 @@ pub struct AssetReference {
     pub asset_id: AssetId,
     pub expected_checksum: Option<String>,
     pub expected_content_type: Option<String>,
+    pub expected_file_name: Option<String>,
+    pub expected_size: Option<u64>,
 }
 
 impl AssetReference {
@@ -157,6 +162,8 @@ impl AssetReference {
             asset_id: asset_id.into(),
             expected_checksum: None,
             expected_content_type: None,
+            expected_file_name: None,
+            expected_size: None,
         }
     }
 }
@@ -171,6 +178,13 @@ impl AssetReferenceSource for DocumentModel {
     fn asset_references(&self) -> Vec<AssetReference> {
         let mut references = Vec::new();
         for block in &self.blocks {
+            if let BlockData::Attachment(file) = &block.data {
+                references.push(AssetReference {
+                    expected_file_name: Some(file.file_name.clone()),
+                    expected_size: Some(file.size),
+                    ..AssetReference::by_id(file.asset_id.clone())
+                });
+            }
             if let BlockData::Image(image) = &block.data {
                 references.push(AssetReference::by_id(image.asset_id.clone()));
                 if let Some(original_asset_id) = &image.original_asset_id {
@@ -195,9 +209,9 @@ impl AssetReferenceSource for presentation_v5::Deck {
             .assets
             .iter()
             .map(|asset| AssetReference {
-                asset_id: asset.asset_id.clone(),
                 expected_checksum: Some(asset.digest.clone()),
                 expected_content_type: Some(asset.mime_type.clone()),
+                ..AssetReference::by_id(asset.asset_id.clone())
             })
             .collect::<Vec<_>>();
         references.sort_by(|left, right| left.asset_id.cmp(&right.asset_id));
@@ -237,6 +251,7 @@ pub struct DocumentModel {
     /// Ordered section boundaries. A section starts at a root block and owns
     /// only page semantics; block content remains in the canonical tree.
     pub page_semantics: DocumentPageSemantics,
+    pub references: DocumentReferences,
 }
 
 impl DocumentModel {
@@ -273,10 +288,12 @@ impl DocumentModel {
             blocks: vec![block],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         }
     }
 
     pub fn validate(&self) -> Result<(), SchemaValidationError> {
+        self.references.validate()?;
         let mut ids = HashSet::new();
         let by_id: HashMap<&str, &DocumentBlock> = self
             .blocks
@@ -659,6 +676,9 @@ fn collect_text(id: &str, by_id: &HashMap<&str, &DocumentBlock>, lines: &mut Vec
     if let Some(content) = &block.content {
         lines.push(content.text.clone());
     }
+    if let BlockData::Attachment(file) = &block.data {
+        lines.push(file.file_name.clone());
+    }
     if let BlockData::Table(table) = &block.data {
         for row in &table.rows {
             lines.push(
@@ -677,6 +697,40 @@ fn collect_text(id: &str, by_id: &HashMap<&str, &DocumentBlock>, lines: &mut Vec
 
 fn validate_block_data(block: &DocumentBlock) -> Result<(), SchemaValidationError> {
     match (&block.kind, &block.data) {
+        (DocumentBlockKind::Attachment, BlockData::Attachment(file)) => {
+            if block.content.is_some() || !block.children.is_empty() {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "附件块 {} 不能包含正文或子块",
+                    block.id
+                )));
+            }
+            if file.asset_id.trim().is_empty() {
+                return Err(SchemaValidationError::EmptyId("attachment assetId"));
+            }
+            if file.file_name.trim().is_empty()
+                || matches!(file.file_name.as_str(), "." | "..")
+                || file.file_name.chars().count() > 255
+                || file.file_name.contains(['/', '\\'])
+                || file.file_name.chars().any(char::is_control)
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "附件块 {} 的文件名无效",
+                    block.id
+                )));
+            }
+            if !(1..=(1u64 << 53) - 1).contains(&file.size) {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "附件块 {} 的字节数必须是正的安全整数",
+                    block.id
+                )));
+            }
+        }
+        (DocumentBlockKind::Attachment, _) => {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "附件块 {} 缺少 attachment data",
+                block.id
+            )));
+        }
         (DocumentBlockKind::Image, BlockData::Image(image)) => {
             if image.asset_id.trim().is_empty() {
                 return Err(SchemaValidationError::EmptyId("image assetId"));
@@ -833,6 +887,9 @@ fn validate_table_payload(table: &TableBlock, block_id: &str) -> Result<(), Sche
         for cell in &row.cells {
             cell.content.validate(block_id)?;
             cell.style.borders.validate(block_id, &cell.id)?;
+            if let Some(style) = &cell.style.default_text_style {
+                style.validate(block_id)?;
+            }
         }
     }
     for (index, range) in table.merged_ranges.iter().enumerate() {
@@ -974,6 +1031,7 @@ pub struct DocumentBlock {
 pub enum BlockData {
     #[default]
     None,
+    Attachment(AttachmentBlock),
     Image(ImageBlock),
     Table(TableBlock),
     Code(CodeBlockConfig),
@@ -1310,6 +1368,15 @@ fn validate_code_identifier(
     Ok(())
 }
 
+/// Attachment bytes stay in the Artifact-scoped asset store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachmentBlock {
+    pub asset_id: AssetId,
+    pub file_name: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageBlock {
@@ -1502,6 +1569,8 @@ pub struct TableCell {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellStyle {
+    #[serde(default)]
+    pub default_text_style: Option<InlineStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1613,6 +1682,7 @@ pub enum DocumentBlockKind {
     Heading { level: u8 },
     Quote,
     Code,
+    Attachment,
     Image,
     Table,
     Callout,
@@ -1635,6 +1705,7 @@ enum KnownDocumentBlockKind {
     Heading { level: u8 },
     Quote,
     Code,
+    Attachment,
     Image,
     Table,
     Callout,
@@ -1698,8 +1769,9 @@ impl<'de> Deserialize<'de> for DocumentBlockKind {
             });
         }
         match type_id {
-            "paragraph" | "heading" | "quote" | "code" | "image" | "table" | "callout" | "todo"
-            | "divider" | "page" | "columns" | "column" | "link" | "extension" => {
+            "paragraph" | "heading" | "quote" | "code" | "attachment" | "image" | "table"
+            | "callout" | "todo" | "divider" | "page" | "columns" | "column" | "link"
+            | "extension" => {
                 let known: KnownDocumentBlockKind =
                     serde_json::from_value(value).map_err(de::Error::custom)?;
                 Ok(known.into())
@@ -1721,6 +1793,7 @@ impl TryFrom<&DocumentBlockKind> for KnownDocumentBlockKind {
             DocumentBlockKind::Heading { level } => Self::Heading { level: *level },
             DocumentBlockKind::Quote => Self::Quote,
             DocumentBlockKind::Code => Self::Code,
+            DocumentBlockKind::Attachment => Self::Attachment,
             DocumentBlockKind::Image => Self::Image,
             DocumentBlockKind::Table => Self::Table,
             DocumentBlockKind::Callout => Self::Callout,
@@ -1745,6 +1818,7 @@ impl From<KnownDocumentBlockKind> for DocumentBlockKind {
             KnownDocumentBlockKind::Heading { level } => Self::Heading { level },
             KnownDocumentBlockKind::Quote => Self::Quote,
             KnownDocumentBlockKind::Code => Self::Code,
+            KnownDocumentBlockKind::Attachment => Self::Attachment,
             KnownDocumentBlockKind::Image => Self::Image,
             KnownDocumentBlockKind::Table => Self::Table,
             KnownDocumentBlockKind::Callout => Self::Callout,
@@ -1849,10 +1923,15 @@ pub struct InlineStyle {
     pub highlight: Option<Color>,
     #[serde(default)]
     pub vertical_align: Option<VerticalAlign>,
+    #[serde(default)]
+    pub link: Option<InlineLink>,
 }
 
 impl InlineStyle {
     fn validate(&self, block_id: &str) -> Result<(), SchemaValidationError> {
+        if let Some(link) = &self.link {
+            link.validate()?;
+        }
         if self
             .font_family
             .as_ref()
@@ -3534,6 +3613,7 @@ mod tests {
             blocks: vec![image("image-1", "shared"), image("image-2", "shared")],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         });
         assert_eq!(
             document
@@ -3556,14 +3636,53 @@ mod tests {
         assert_eq!(
             deck.asset_references(),
             vec![AssetReference {
-                asset_id: "poster".into(),
                 expected_checksum: Some("digest-1".into()),
                 expected_content_type: Some("image/png".into()),
+                ..AssetReference::by_id("poster")
             }]
         );
 
         assert!(SpreadsheetModel::default().asset_references().is_empty());
         assert!(WhiteboardModel::default().asset_references().is_empty());
+    }
+
+    #[test]
+    fn attachment_is_a_leaf_with_a_valid_uploaded_file_descriptor() {
+        let block: DocumentBlock = serde_json::from_value(serde_json::json!({
+            "id": "file", "kind": {"type":"attachment"},
+            "data": {"type":"attachment","data":{"assetId":"asset", "fileName":"资料 📙.txt", "size":20}}
+        })).unwrap();
+        assert!(validate_block_data(&block).is_ok());
+        for (field, invalid) in [
+            ("assetId", serde_json::json!(" ")),
+            ("fileName", serde_json::json!("  ")),
+            ("fileName", serde_json::json!("..")),
+            ("fileName", serde_json::json!("a/b")),
+            ("fileName", serde_json::json!("a\\b")),
+            ("fileName", serde_json::json!("a\nb")),
+            ("fileName", serde_json::json!("文".repeat(256))),
+            ("size", serde_json::json!(0)),
+            ("size", serde_json::json!(1u64 << 53)),
+        ] {
+            let mut value = serde_json::to_value(&block).unwrap();
+            value["data"]["data"][field] = invalid;
+            assert!(
+                validate_block_data(&serde_json::from_value(value).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+        let mut changed = block.clone();
+        changed.content = Some(RichText::default());
+        assert!(validate_block_data(&changed).is_err());
+        changed = block.clone();
+        changed.children.push("child".into());
+        assert!(validate_block_data(&changed).is_err());
+        changed = block.clone();
+        changed.data = BlockData::None;
+        assert!(validate_block_data(&changed).is_err());
+        changed = block;
+        changed.kind = DocumentBlockKind::Paragraph;
+        assert!(validate_block_data(&changed).is_err());
     }
 
     fn block(id: &str, kind: DocumentBlockKind, children: Vec<&str>) -> DocumentBlock {
@@ -3589,6 +3708,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         document.validate().unwrap();
         let json = serde_json::to_string(&document).unwrap();
@@ -3656,6 +3776,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             document.validate(),
@@ -3674,6 +3795,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             multiple_parent.validate(),
@@ -3688,6 +3810,7 @@ mod tests {
             ],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             orphan.validate(),
@@ -3738,6 +3861,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             invalid_runs.validate(),
@@ -3795,6 +3919,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             invalid_block.validate(),
@@ -3816,6 +3941,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             invalid_link.validate(),
@@ -3850,6 +3976,7 @@ mod tests {
             }],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             invalid_color.validate(),
@@ -3913,6 +4040,7 @@ mod tests {
             blocks: vec![table],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         document.validate().unwrap();
         assert_eq!(document.plain_text(), "A\tB");
@@ -3962,6 +4090,7 @@ mod tests {
             blocks: vec![table.clone()],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             document.validate(),
@@ -3973,6 +4102,7 @@ mod tests {
             blocks: vec![table],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             mismatch.validate(),
@@ -4008,6 +4138,7 @@ mod tests {
             blocks: vec![code],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         document.validate().unwrap();
         let json = serde_json::to_value(&document).unwrap();
@@ -4041,6 +4172,7 @@ mod tests {
             blocks: vec![code.clone()],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             document.validate(),
@@ -4062,6 +4194,7 @@ mod tests {
             blocks: vec![wrong],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             document.validate(),
@@ -4088,6 +4221,7 @@ mod tests {
             blocks: vec![invalid_language],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             document.validate(),
@@ -4111,6 +4245,7 @@ mod tests {
             blocks: vec![invalid_indent],
             page_setup: None,
             page_semantics: DocumentPageSemantics::default(),
+            references: Default::default(),
         };
         assert!(matches!(
             document.validate(),

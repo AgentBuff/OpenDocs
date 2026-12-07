@@ -8,6 +8,11 @@ export interface BlockContextMenuTarget {
   y: number;
   hasSelection: boolean;
   canCut: boolean;
+  canPaste?: boolean;
+  canParagraph?: boolean;
+  canFont?: boolean;
+  canReview?: boolean;
+  error?: string;
 }
 
 interface BlockContextMenuProps {
@@ -15,6 +20,10 @@ interface BlockContextMenuProps {
   onDismiss: () => void;
   onCut: () => void;
   onCopy: () => void;
+  onPaste: (plainOnly?: boolean) => void;
+  onClearFormat: () => void;
+  onLink: () => void;
+  onSettings: (kind: "paragraph" | "font" | "review" | "references") => void;
 }
 
 /**
@@ -22,7 +31,7 @@ interface BlockContextMenuProps {
  * menu.  Commands without a semantic document implementation stay disabled;
  * this keeps the office vocabulary visible without manufacturing writes.
  */
-export function BlockContextMenu({ target, onDismiss, onCut, onCopy }: BlockContextMenuProps) {
+export function BlockContextMenu({ target, onDismiss, onCut, onCopy, onPaste, onClearFormat, onLink, onSettings }: BlockContextMenuProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   useManagedOverlay({
     id: `block-context-menu:${target.x}:${target.y}`,
@@ -47,19 +56,20 @@ export function BlockContextMenu({ target, onDismiss, onCut, onCopy }: BlockCont
         onMouseDown={keepSelection}
         onContextMenu={(event) => event.preventDefault()}
       >
+        {target.error && <div role="alert">{target.error}</div>}
         <MenuItem disabled={!target.canCut} onClick={onCut} trailing="⌘X">剪切</MenuItem>
         <MenuItem disabled={!target.hasSelection} onClick={onCopy} trailing="⌘C">复制</MenuItem>
-        <MenuItem disabled trailing="⌘V">粘贴</MenuItem>
-        <MenuItem disabled trailing="⌘⇧V">仅文本粘贴</MenuItem>
+        <MenuItem disabled={!target.canPaste} onClick={() => onPaste()} trailing="⌘V">粘贴</MenuItem>
+        <MenuItem disabled={!target.canPaste} onClick={() => onPaste(true)} trailing="⌘⇧V">仅文本粘贴</MenuItem>
         <MenuSeparator />
-        <MenuItem disabled>段落设置</MenuItem>
-        <MenuItem disabled>字体设置</MenuItem>
+        <MenuItem disabled={!target.canParagraph} onClick={() => onSettings("paragraph")}>段落设置</MenuItem>
+        <MenuItem disabled={!target.canFont} onClick={() => onSettings("font")}>字体设置</MenuItem>
         <MenuSeparator />
-        <MenuItem disabled trailing="⌘⌥M">批注</MenuItem>
+        <MenuItem disabled={!target.canReview} title={!target.canReview ? "请选择需要批注的正文范围" : undefined} onClick={() => onSettings("review")} trailing="⌘⌥M">批注</MenuItem>
         <MenuSeparator />
-        <MenuItem disabled trailing="⌘K">插入链接</MenuItem>
-        <MenuItem disabled>书签</MenuItem>
-        <MenuItem disabled>清除格式</MenuItem>
+        <MenuItem disabled={!target.hasSelection} onClick={onLink} trailing="⌘K">插入链接</MenuItem>
+        <MenuItem onClick={() => onSettings("references")}>书签</MenuItem>
+        <MenuItem disabled={!target.hasSelection} onClick={onClearFormat}>清除格式</MenuItem>
       </MenuPanel>
       </div>
     </Portal>

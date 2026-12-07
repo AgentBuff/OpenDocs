@@ -30,12 +30,12 @@ function block(id: string, text: string): DocumentBlock {
 }
 
 function snapshot(
-  model: Omit<DocumentModel, "pageSemantics"> & Partial<Pick<DocumentModel, "pageSemantics">>,
+  model: Omit<DocumentModel, "pageSemantics" | "references"> & Partial<Pick<DocumentModel, "pageSemantics" | "references">>,
   revision = 1,
 ): SnapshotEnvelope {
   const completeModel: DocumentModel = {
     ...model,
-    pageSemantics: model.pageSemantics ?? { sections: [], footnotes: [], endnotes: [] },
+    references: { bookmarks: [], captions: [], crossReferences: [] }, pageSemantics: model.pageSemantics ?? { sections: [], footnotes: [], endnotes: [] },
   };
   return {
     protocolVersion: 1,

@@ -1,0 +1,22 @@
+[package]
+name = "oo-artifact-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Canonical Grid and Scene Graph engine browser bindings"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oo-schema.workspace = true
+oo-protocol.workspace = true
+oo-spreadsheet.workspace = true
+oo-presentation.workspace = true
+oo-whiteboard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true

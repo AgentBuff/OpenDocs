@@ -14,7 +14,7 @@ export function ContentBlockRenderer({
   lineHeight,
   placeholder,
   onInput,
-  onKeyDown,
+  onKeyDown: onContentKeyDown,
   onFocus,
 }: BlockRendererProps) {
   const isTodo = block.kind.type === "todo";
@@ -31,6 +31,10 @@ export function ContentBlockRenderer({
     textAlign: align,
     lineHeight: effectiveLineHeight,
     paddingBlock: baselinePadding === undefined ? undefined : `${baselinePadding}px`,
+  };
+  const onKeyDown: BlockRendererProps["onKeyDown"] = (event) => {
+    if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    onContentKeyDown?.(event);
   };
 
   return (
@@ -51,7 +55,8 @@ export function ContentBlockRenderer({
       <div
         ref={contentRef}
         className="block-row__content"
-        contentEditable
+        contentEditable={!session.state.editingLocked}
+        aria-readonly={session.state.editingLocked || undefined}
         suppressContentEditableWarning
         role="textbox"
         tabIndex={0}

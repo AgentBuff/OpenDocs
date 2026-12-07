@@ -29,9 +29,7 @@ use oo_schema::presentation_v5::{
     Deck, SceneNode, Slide, SlideLayout, SlideMaster, SlidePageSpec, Timeline,
 };
 use oo_schema::{ArtifactPayload, DocumentBlock, DocumentBlockKind, DocumentModel};
-use oo_spreadsheet::{
-    calculate_targets_with_errors, CellAddress, GridViewport, SparseGridViewport,
-};
+use oo_spreadsheet::GridViewport;
 use oo_whiteboard::export_projection as export_whiteboard_projection;
 
 const DEFAULT_MAX_BYTES: usize = 256 * 1024;
@@ -112,9 +110,11 @@ where
 impl SpreadsheetProjectionQuery {
     fn viewport(&self) -> Result<GridViewport, AppError> {
         let start_row = self.start_row.unwrap_or(0);
-        let end_row = self.end_row.unwrap_or_else(|| start_row + 30);
+        let end_row = self.end_row.unwrap_or_else(|| start_row.saturating_add(30));
         let start_column = self.start_column.unwrap_or(0);
-        let end_column = self.end_column.unwrap_or_else(|| start_column + 20);
+        let end_column = self
+            .end_column
+            .unwrap_or_else(|| start_column.saturating_add(20));
         if start_row >= end_row || start_column >= end_column {
             return Err(AppError::BadRequest(
                 "网格窗口必须是半开区间 [start, end)".into(),
@@ -264,61 +264,11 @@ pub async fn artifact_projection(
                 ));
             };
             let viewport = query.spreadsheet.viewport()?;
-            let projection =
-                SparseGridViewport::project(model, sheet_id, viewport).map_err(|error| {
+            let data = oo_spreadsheet::projection::project_grid(model, sheet_id, viewport)
+                .map_err(|error| {
                     AppError::BadRequest(format!("spreadsheet projection 失败：{error}"))
                 })?;
-            // Formula results are computed by the canonical Rust calculator, never
-            // reconstructed in the browser. Evaluation is target-bounded: only the
-            // materialized cells in this window (plus the formulas they transitively
-            // read) are evaluated, so a 100k-cell sheet stays a bounded request
-            // instead of a whole-model recalculation per scroll.
-            let targets: Vec<CellAddress> = projection
-                .cells
-                .iter()
-                .map(|cell| cell.address.clone())
-                .collect();
-            let calculated = calculate_targets_with_errors(model, &targets).map_err(|error| {
-                AppError::Internal(format!("spreadsheet 公式计算失败：{error}"))
-            })?;
-            let mut values = std::collections::BTreeMap::new();
-            for cell_value in &calculated.values {
-                let (address, value) = cell_value;
-                if address.sheet_id != sheet_id || !viewport.contains(address.row, address.column) {
-                    continue;
-                }
-                values.insert(
-                    format!("{}:{}", address.row, address.column),
-                    serde_json::to_value(value).map_err(|error| {
-                        AppError::Internal(format!("spreadsheet 计算结果序列化失败：{error}"))
-                    })?,
-                );
-            }
-            // Conditional formats are evaluated server-side as read-only hit
-            // markers: the renderer consumes `{"r:c": [ruleId]}` and applies
-            // the rule styles, without re-deriving predicates in the browser.
-            let conditional_styles =
-                conditional_format_hits(model, sheet_id, &viewport, &calculated.values);
-            // Filter predicates are evaluated server-side too: the renderer
-            // hides the reported rows but the row numbering itself is never
-            // rewritten, so a window stays a pure coordinate window.
-            let filtered_out_rows = filtered_out_rows(model, sheet_id, &viewport);
-            (
-                ArtifactProjectionKind::Spreadsheet,
-                serde_json::json!({
-                    "sheetId": sheet_id,
-                    "startRow": viewport.start_row,
-                    "endRow": viewport.end_row,
-                    "startColumn": viewport.start_column,
-                    "endColumn": viewport.end_column,
-                    "cells": projection.cells,
-                    "cellCount": projection.materialized_cell_count,
-                    "sparse": projection.is_sparse(),
-                    "values": values,
-                    "conditionalStyles": conditional_styles,
-                    "filteredOutRows": filtered_out_rows,
-                }),
-            )
+            (ArtifactProjectionKind::Spreadsheet, data)
         }
         ("spreadsheet", _) => {
             return Err(AppError::UnsupportedCapability(format!(
@@ -1097,133 +1047,6 @@ fn presentation_includes(raw: Option<&str>, allowed: &[&str]) -> Result<HashSet<
 fn reject_presentation_include(raw: Option<&str>, allowed: &[&str]) -> Result<(), AppError> {
     let _ = presentation_includes(raw, allowed)?;
     Ok(())
-}
-
-/// Evaluates `CellIs` conditional format rules against the calculated values
-/// of one viewport. `Formula` and `ColorScale` predicates are skipped: they
-/// need the calculator's full grammar and a color interpolation contract that
-/// the projection does not own yet; a skipped rule never reports a false hit.
-fn conditional_format_hits(
-    model: &oo_schema::SpreadsheetModel,
-    sheet_id: &str,
-    viewport: &GridViewport,
-    calculated: &std::collections::BTreeMap<
-        oo_spreadsheet::CellAddress,
-        oo_spreadsheet::CalculatedValue,
-    >,
-) -> std::collections::BTreeMap<String, Vec<String>> {
-    let Some(sheet) = model.sheets.iter().find(|sheet| sheet.id == sheet_id) else {
-        return Default::default();
-    };
-    if sheet.metadata.conditional_formats.is_empty() {
-        return Default::default();
-    }
-    let mut hits: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for (address, value) in calculated {
-        if address.sheet_id != sheet_id || !viewport.contains(address.row, address.column) {
-            continue;
-        }
-        let oo_spreadsheet::CalculatedValue::Number(number) = *value else {
-            continue;
-        };
-        for rule in &sheet.metadata.conditional_formats {
-            if !(address.row >= rule.range.start_row
-                && address.row <= rule.range.end_row
-                && address.column >= rule.range.start_column
-                && address.column <= rule.range.end_column)
-            {
-                continue;
-            }
-            let oo_schema::ConditionalPredicate::CellIs {
-                operator,
-                value: operand,
-            } = &rule.predicate
-            else {
-                continue;
-            };
-            let Some(operand) = operand.as_f64() else {
-                continue;
-            };
-            let hit = match operator {
-                oo_schema::ComparisonOperator::Equal => number == operand,
-                oo_schema::ComparisonOperator::NotEqual => number != operand,
-                oo_schema::ComparisonOperator::GreaterThan => number > operand,
-                oo_schema::ComparisonOperator::GreaterThanOrEqual => number >= operand,
-                oo_schema::ComparisonOperator::LessThan => number < operand,
-                oo_schema::ComparisonOperator::LessThanOrEqual => number <= operand,
-            };
-            if hit {
-                hits.entry(format!("{}:{}", address.row, address.column))
-                    .or_default()
-                    .push(rule.id.clone());
-            }
-        }
-    }
-    hits
-}
-
-/// Rows inside the viewport whose filter predicate evaluates to false. Only
-/// `Equals`/`Contains`/numeric predicates over materialized cells are judged;
-/// rows without a cell in a filtered column count as not matching, so an
-/// empty sheet reports every row as filtered out only when a predicate exists.
-fn filtered_out_rows(
-    model: &oo_schema::SpreadsheetModel,
-    sheet_id: &str,
-    viewport: &GridViewport,
-) -> Vec<u32> {
-    let Some(sheet) = model.sheets.iter().find(|sheet| sheet.id == sheet_id) else {
-        return Vec::new();
-    };
-    let Some(filter) = sheet.metadata.auto_filter.as_ref() else {
-        return Vec::new();
-    };
-    if filter.columns.is_empty() {
-        return Vec::new();
-    }
-    let cell_value = |row: u32, column: u32| -> Option<&serde_json::Value> {
-        sheet
-            .cells
-            .iter()
-            .find(|cell| cell.row == row && cell.column == column)
-            .and_then(|cell| cell.value.as_ref())
-    };
-    let mut rows = Vec::new();
-    for row in viewport.start_row..viewport.end_row {
-        if row < filter.range.start_row || row > filter.range.end_row {
-            continue;
-        }
-        let excluded = filter
-            .columns
-            .iter()
-            .any(|column| match cell_value(row, column.column) {
-                None => true,
-                Some(value) => !filter_predicate_matches(&column.predicate, value),
-            });
-        if excluded {
-            rows.push(row);
-        }
-    }
-    rows
-}
-
-fn filter_predicate_matches(
-    predicate: &oo_schema::FilterPredicate,
-    value: &serde_json::Value,
-) -> bool {
-    use oo_schema::FilterPredicate;
-    match predicate {
-        FilterPredicate::Values(allowed) => allowed.contains(value),
-        FilterPredicate::Equals(expected) => value == expected,
-        FilterPredicate::Contains(needle) => value
-            .as_str()
-            .is_some_and(|text| text.contains(needle.as_str())),
-        FilterPredicate::GreaterThan(threshold) => {
-            value.as_f64().is_some_and(|number| number > *threshold)
-        }
-        FilterPredicate::LessThan(threshold) => {
-            value.as_f64().is_some_and(|number| number < *threshold)
-        }
-    }
 }
 
 fn projection_response(

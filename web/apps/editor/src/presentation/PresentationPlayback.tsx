@@ -6,6 +6,7 @@ import type { ColorRef, PresentationV5Node, PresentationV5Transform } from "@ope
 import type { PresentationDeckProjection, PresentationSlideOutlineItem, PresentationSlideProjection } from "@open-office/schema/api";
 
 import { api } from "../api.js";
+import { loadPresentationOutline } from "./loadPresentationOutline.js";
 import {
   advancePlaybackClock,
   initialPlaybackState,
@@ -57,9 +58,9 @@ export function PresentationPlayback({ artifactId, title, launch, onExit }: { ar
     void (async () => {
       const [deck, outline] = await Promise.all([
         sdk.presentation(artifactId),
-        sdk.presentationOutline(artifactId, { limit: 500, maxBytes: 512_000 }),
+        loadPresentationOutline(sdk, artifactId, 500, 512_000),
       ]);
-      const items = outline.data.items;
+      const items = outline.items;
       const slideEnvelopes = await Promise.all(items.map(async (item) => sdk.presentationSlide(artifactId, item.slideId, {
         include: ["nodes", "notes", "timeline"], maxBytes: 512_000,
       })));

@@ -47,6 +47,8 @@ pub async fn health() -> impl IntoResponse {
 #[serde(rename_all = "camelCase")]
 pub struct PatchRequest {
     pub title: Option<String>,
+    #[serde(default, rename = "expectedTitle")]
+    pub expected_title: Option<String>,
     pub starred: Option<bool>,
 }
 
@@ -284,7 +286,7 @@ async fn save_artifact_transaction(
     let revision = u64::try_from(next_version)
         .map_err(|_| AppError::Internal("事务 revision 超出协议范围".into()))?;
     let events = vec![DomainEventRecord {
-        event_id: format!("{transaction_id}:{revision}:0"),
+        event_id: crate::events::transaction_event_id(&id, &transaction_id, revision as u64, "0"),
         type_id: event_type.into(),
         payload: serde_json::json!({ "documentId": id, "revision": revision }),
     }];
@@ -405,6 +407,16 @@ pub async fn submit_transaction(
 ) -> Result<Json<TransactionCommit>, AppError> {
     let prepared = transaction_kernel::prepare(&headers, &id, &body)?;
 
+    commit_document_commands(state, user, id, prepared, None).await
+}
+
+pub(crate) async fn commit_document_commands(
+    state: AppState,
+    user: CurrentUser,
+    id: String,
+    prepared: transaction_kernel::PreparedTransaction,
+    accepted_review: Option<&str>,
+) -> Result<Json<TransactionCommit>, AppError> {
     // Document transaction 使用独立日志做幂等。重试时即使文档已经进入更高 revision，
     // 也返回原提交摘要，不重复应用 block 操作。
     let _write_guard = state.write_lock.lock().await;
@@ -473,12 +485,13 @@ pub async fn submit_transaction(
         .checked_add(1)
         .ok_or_else(|| AppError::Internal("事务 revision 超出服务端范围".into()))?;
     let events = document_events(
+        &id,
         &transaction_id,
         revision as u64,
         &result.mutations,
         &user.id,
     )?;
-    let committed = transaction_kernel::commit_candidate(
+    let committed = transaction_kernel::commit_review_candidate(
         &state,
         &snapshot_key,
         db::ArtifactTransactionCommit {
@@ -496,6 +509,7 @@ pub async fn submit_transaction(
             events: &events,
         },
         &referenced_assets,
+        accepted_review,
     )
     .await?;
     let revision = u64::try_from(committed.version)
@@ -610,7 +624,12 @@ async fn submit_history_transaction(
         .checked_add(1)
         .ok_or_else(|| AppError::Internal("事务 revision 超出服务端范围".into()))?;
     let events = vec![DomainEventRecord {
-        event_id: format!("{transaction_id}:{revision}:history"),
+        event_id: crate::events::transaction_event_id(
+            &id,
+            &transaction_id,
+            revision as u64,
+            "history",
+        ),
         type_id: "document.historyApplied".into(),
         payload: serde_json::json!({
             "action": match history.action {
@@ -708,6 +727,7 @@ fn mutation_records(mutations: &[DocumentMutation]) -> Result<Vec<MutationRecord
 /// events are emitted only after the database commit succeeds; an idempotent retry intentionally
 /// returns no events because no new commit happened.
 fn document_events(
+    id: &str,
     transaction_id: &str,
     revision: u64,
     mutations: &[DocumentMutation],
@@ -769,6 +789,9 @@ fn document_events(
                 DocumentMutation::SetPageSemantics { .. } => {
                     ("document.pageSemanticsChanged", serde_json::json!({}))
                 }
+                DocumentMutation::SetReferences { .. } => {
+                    ("document.referencesChanged", serde_json::json!({}))
+                }
                 DocumentMutation::RemoveInserted { block, .. } => (
                     "document.blockDeleted",
                     serde_json::json!({ "blockId": block.id }),
@@ -779,7 +802,12 @@ fn document_events(
                 ),
             };
             Ok(DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &index.to_string(),
+                ),
                 type_id: type_id.into(),
                 payload,
             })
@@ -797,6 +825,7 @@ fn document_command_from_record(record: CommandRecord) -> Result<DocumentCommand
         DocumentCommand::InsertQuote { .. } => "document.insertQuote",
         DocumentCommand::InsertTodo { .. } => "document.insertTodo",
         DocumentCommand::InsertLink { .. } => "document.insertLink",
+        DocumentCommand::InsertAttachment { .. } => "document.insertAttachment",
         DocumentCommand::InsertDivider { .. } => "document.insertDivider",
         DocumentCommand::SetBlockPresentation { .. } => "document.setBlockPresentation",
         DocumentCommand::PatchInlineRange { .. } => "document.patchInlineRange",
@@ -804,6 +833,12 @@ fn document_command_from_record(record: CommandRecord) -> Result<DocumentCommand
         DocumentCommand::ResetBlock { .. } => "document.resetBlock",
         DocumentCommand::MoveBlock { .. } => "document.moveBlock",
         DocumentCommand::SetPageSetup { .. } => "document.setPageSetup",
+        DocumentCommand::UpsertBookmark { .. } => "document.upsertBookmark",
+        DocumentCommand::DeleteBookmark { .. } => "document.deleteBookmark",
+        DocumentCommand::UpsertCaption { .. } => "document.upsertCaption",
+        DocumentCommand::DeleteCaption { .. } => "document.deleteCaption",
+        DocumentCommand::UpsertCrossReference { .. } => "document.upsertCrossReference",
+        DocumentCommand::DeleteCrossReference { .. } => "document.deleteCrossReference",
         DocumentCommand::UpsertSection { .. } => "document.upsertSection",
         DocumentCommand::DeleteSection { .. } => "document.deleteSection",
         DocumentCommand::UpsertNote { .. } => "document.upsertNote",
@@ -865,7 +900,15 @@ fn transaction_id_header(headers: &HeaderMap) -> Result<String, AppError> {
 }
 
 pub(crate) fn download_content_disposition(title: &str, extension: &str) -> String {
-    let mut fallback: String = title
+    content_disposition(title, &format!(".{extension}"))
+}
+
+pub(crate) fn uploaded_file_content_disposition(file_name: &str) -> String {
+    content_disposition(file_name, "")
+}
+
+fn content_disposition(file_name: &str, suffix: &str) -> String {
+    let mut fallback: String = file_name
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, ' ' | '-' | '_' | '.') {
@@ -879,7 +922,7 @@ pub(crate) fn download_content_disposition(title: &str, extension: &str) -> Stri
     if fallback.is_empty() {
         fallback = "document".into();
     }
-    let encoded = title
+    let encoded = file_name
         .as_bytes()
         .iter()
         .flat_map(|byte| {
@@ -891,9 +934,7 @@ pub(crate) fn download_content_disposition(title: &str, extension: &str) -> Stri
             }
         })
         .collect::<String>();
-    format!(
-        "attachment; filename=\"{fallback}.{extension}\"; filename*=UTF-8''{encoded}.{extension}"
-    )
+    format!("attachment; filename=\"{fallback}{suffix}\"; filename*=UTF-8''{encoded}{suffix}")
 }
 
 fn hex_digit(value: u8) -> char {
@@ -928,5 +969,8 @@ mod tests {
         assert!(value.contains("filename*=UTF-8''"));
         assert!(!value.contains('\n'));
         assert!(!value.contains('\r'));
+        assert_eq!(uploaded_file_content_disposition("报价 & A.pdf"),
+            "attachment; filename=\"__ _ A.pdf\"; filename*=UTF-8''%E6%8A%A5%E4%BB%B7%20%26%20A.pdf");
+        assert!(uploaded_file_content_disposition("LICENSE").ends_with("UTF-8''LICENSE"));
     }
 }

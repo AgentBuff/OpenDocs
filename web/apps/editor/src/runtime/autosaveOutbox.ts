@@ -7,7 +7,7 @@ import type {
 /** A queued local transaction together with the commands required for local replay. */
 export type AutosaveTransaction = PendingTransaction & {
   commands: DocumentCommand[];
-  /** Identity for an unsent local edit stream; never persisted or replayed. */
+  /** Local-only identity for an unsent edit stream; never sent or replayed as a command. */
   coalesceKey: string | null;
   state: OutboxTransactionState;
   attempts: number;
@@ -17,7 +17,7 @@ export type AutosaveTransaction = PendingTransaction & {
 
 /** The delivery state is intentionally explicit so UI and lifecycle callers can distinguish
  * an item that is waiting, in flight, retryable, or permanently blocked. */
-export type OutboxTransactionState = "pending" | "sending" | "retrying" | "failed" | "acknowledged";
+export type OutboxTransactionState = "pending" | "sending" | "retrying" | "failed" | "conflicted" | "acknowledged";
 
 export interface OutboxRetryResult {
   state: OutboxTransactionState;
@@ -84,19 +84,19 @@ export class AutosaveOutbox {
   /** Return the head only when it is eligible for delivery at `now`. */
   peekReady(now = Date.now()): AutosaveTransaction | null {
     const transaction = this.peek();
-    if (!transaction || transaction.state === "sending" || transaction.state === "failed") return null;
+    if (!transaction || transaction.state === "sending" || transaction.state === "failed" || transaction.state === "conflicted") return null;
     if (transaction.nextAttemptAt !== null && transaction.nextAttemptAt > now) return null;
     return transaction;
   }
 
   get blocked(): boolean {
-    return this.transactions[0]?.state === "failed";
+    return this.transactions[0]?.state === "failed" || this.transactions[0]?.state === "conflicted";
   }
 
   /** Milliseconds until the head can be attempted; null means no queued work. */
   nextAttemptDelay(now = Date.now()): number | null {
     const transaction = this.peek();
-    if (!transaction || transaction.state === "failed" || transaction.state === "sending") return null;
+    if (!transaction || transaction.state === "failed" || transaction.state === "conflicted" || transaction.state === "sending") return null;
     return transaction.nextAttemptAt === null ? 0 : Math.max(0, transaction.nextAttemptAt - now);
   }
 
@@ -169,6 +169,35 @@ export class AutosaveOutbox {
     return true;
   }
 
+  markConflicted(transactionId: string, error: unknown): boolean {
+    if (!this.markFailed(transactionId, error)) return false;
+    this.transactions[0].state = "conflicted";
+    return true;
+  }
+
+  /** Restore durable intent; an uncertain request must retry its original, unchanged envelope. */
+  restore(transactions: readonly AutosaveTransaction[]): void {
+    if (!this.isEmpty) throw new Error("不能用恢复队列覆盖待提交更改");
+    this.transactions.push(...transactions.map((transaction) => ({
+      ...transaction,
+      envelope: { ...transaction.envelope },
+      commands: [...transaction.commands],
+      state: transaction.state === "sending" ? "pending" as const : transaction.state,
+      coalesceKey: transaction.attempts > 0 ? null : transaction.coalesceKey,
+      nextAttemptAt: null,
+    })));
+  }
+
+  /** Replace rejected intent after explicit conflict resolution, preserving surviving IDs. */
+  replaceRejected(transactions: readonly AutosaveTransaction[], baseRevision: number): void {
+    if (this.transactions.some((transaction) => transaction.state === "sending")) {
+      throw new Error("不能替换正在提交的事务");
+    }
+    this.transactions.length = 0;
+    this.restore(transactions.map((transaction) => ({ ...transaction, state: "pending", coalesceKey: null })));
+    this.retarget(baseRevision);
+  }
+
   acknowledge(transactionId: string): AutosaveTransaction | null {
     const transaction = this.findHead(transactionId);
     if (!transaction || transaction.state !== "sending") {
@@ -187,6 +216,18 @@ export class AutosaveOutbox {
         baseRevision: baseRevision + index,
       };
     });
+  }
+
+  /** A never-transmitted tail can be undone locally without guessing server acknowledgement. */
+  takeUnsentTail(): AutosaveTransaction | null {
+    const tail = this.transactions.at(-1);
+    if (!tail || tail.attempts !== 0 || tail.state !== "pending") return null;
+    return this.transactions.pop() ?? null;
+  }
+
+  appendUnsent(transaction: AutosaveTransaction, baseRevision: number): void {
+    if (transaction.attempts !== 0) throw new Error("已尝试发送的事务不能作为未发送重做");
+    this.transactions.push({ ...transaction, state: "pending", coalesceKey: null, nextAttemptAt: null, envelope: { ...transaction.envelope, baseRevision: baseRevision + this.transactions.length } });
   }
 
   clear(): void {

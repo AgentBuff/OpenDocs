@@ -25,11 +25,14 @@ export function BlockToolbar({
   onInsertTodo,
   onInsertDivider,
   onInsertImage,
+  onInsertAttachment,
   onInlineAttrs,
+  onCaptureInlineAttrs,
   onBlockPresentation,
   onHistory,
   historyOpen,
-  exportHref,
+  onExport,
+  exportDisabled,
   onPageSetupOpenChange,
   pageSetupOpen,
   pageSetup,
@@ -51,11 +54,14 @@ export function BlockToolbar({
   onInsertTodo: () => void;
   onInsertDivider: () => void;
   onInsertImage: (file: File) => Promise<void> | void;
+  onInsertAttachment: (file: File) => Promise<void> | void;
   onInlineAttrs: (attrs: Record<string, unknown | null>) => void;
+  onCaptureInlineAttrs?: () => (attrs: Record<string, unknown | null>) => void;
   onBlockPresentation: (patch: Extract<DocumentCommand, { type: "setBlockPresentation" }>["patch"]) => void;
   onHistory: () => void;
   historyOpen: boolean;
-  exportHref: string;
+  onExport: () => void;
+  exportDisabled: boolean;
   onPageSetupOpenChange: (open: boolean) => void;
   pageSetupOpen: boolean;
   pageSetup: ArtifactPageSetup;
@@ -133,6 +139,7 @@ export function BlockToolbar({
         onInsertDivider={onInsertDivider}
         onInsertLink={actionContext.onLink}
         onInsertImage={onInsertImage}
+        onInsertAttachment={onInsertAttachment}
         onInsertTable={actionContext.onInsertTable}
       />;
     }
@@ -167,13 +174,17 @@ export function BlockToolbar({
       <FontPicker
         className="toolbar-select--font"
         value={toolbarSelection.fontFamily ?? ""}
-        disabled={!actionContext.hasTextSelection}
+        disabled={!(actionContext.hasTextSelection || actionContext.hasTextCaret)}
         onChange={nextValue => onInlineAttrs({ fontFamily: nextValue })}
+        captureChange={onCaptureInlineAttrs ? () => {
+          const apply = onCaptureInlineAttrs();
+          return nextValue => apply({ fontFamily: nextValue });
+        } : undefined}
       />
       <ToolbarSelect
         className="toolbar-select--size"
         value={toolbarSelection.fontSize ? String(Math.round(toolbarSelection.fontSize)) : ""}
-        disabled={!actionContext.hasTextSelection}
+        disabled={!(actionContext.hasTextSelection || actionContext.hasTextCaret)}
         onValueChange={(nextValue) => {
           const size = Number(nextValue);
           if (Number.isFinite(size)) onInlineAttrs({ fontSize: size });
@@ -196,7 +207,7 @@ export function BlockToolbar({
         primaryContent={<Icon name="font-colors" />}
         role="text"
         selectedColor={toolbarSelection.color}
-        disabled={!actionContext.hasTextSelection}
+        disabled={!(actionContext.hasTextSelection || actionContext.hasTextCaret)}
         defaultColor="#1d2129"
         onApply={(color) => onInlineAttrs({ color })}
       />
@@ -207,7 +218,7 @@ export function BlockToolbar({
         primaryContent={<Icon name="highlight" />}
         role="highlight"
         selectedColor={toolbarSelection.highlight}
-        disabled={!actionContext.hasTextSelection}
+        disabled={!(actionContext.hasTextSelection || actionContext.hasTextCaret)}
         defaultColor="#fff2ac"
         onApply={(color) => onInlineAttrs({ highlight: color })}
       />
@@ -257,7 +268,7 @@ export function BlockToolbar({
         ))}
         <span className="toolbar__utility" role="group" aria-label="文档工具">
           <ToolbarButton className="toolbar__utility-button" onClick={onHistory} aria-label="历史版本" aria-expanded={historyOpen}><Icon name="history" /><span className="toolbar__utility-button-label">历史版本</span></ToolbarButton>
-          <a className="toolbar__utility-button" href={exportHref} download aria-label="导出 DOCX"><Icon name="download" /><span className="toolbar__utility-button-label">导出 DOCX</span></a>
+          <button type="button" className="toolbar__utility-button" onClick={onExport} disabled={exportDisabled} aria-label="导出 DOCX"><Icon name="download" /><span className="toolbar__utility-button-label">导出 DOCX</span></button>
           <Popover
             open={pageSetupOpen}
             onOpenChange={onPageSetupOpenChange}

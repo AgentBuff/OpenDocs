@@ -1,3 +1,4 @@
+import { parseInlineLink } from "@open-office/schema/artifact";
 import type { InlineStyle, RichText, VerticalAlign } from "@open-office/schema/artifact";
 
 /**
@@ -35,6 +36,12 @@ export function richTextToDom(content: RichText | null): DocumentFragment {
     if (run.style.italic) wrapped = wrapDom("em", wrapped);
     if (run.style.underline) wrapped = wrapDom("u", wrapped);
     if (run.style.strikethrough) wrapped = wrapDom("s", wrapped);
+    if (run.style.link) {
+      const link = document.createElement("a"); link.dataset.inlineLink = JSON.stringify(run.style.link);
+      if (run.style.link.type === "external") { link.href = run.style.link.url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.title = `${run.style.link.url}（按住 Ctrl 或 ⌘ 点击打开）`; }
+      else { link.href = `#reference-${encodeURIComponent(run.style.link.targetId)}`; link.title = "跳转到文档书签（按住 Ctrl 或 ⌘ 点击）"; }
+      link.append(wrapped); wrapped = link;
+    }
     fragment.append(wrapped);
   }
   // A trailing break leaves the last visual line empty. Browsers only render
@@ -88,6 +95,9 @@ export function richTextFromHtml(element: HTMLElement): RichText {
     if (node.tagName === "S" || node.tagName === "STRIKE") next.strikethrough = true;
     if (node.tagName === "SUP") next.verticalAlign = "superscript";
     if (node.tagName === "SUB") next.verticalAlign = "subscript";
+    if (node.tagName === "A") {
+      try { next.link = node.dataset.inlineLink ? parseInlineLink(JSON.parse(node.dataset.inlineLink)) : parseInlineLink({ type: "external", url: node.getAttribute("href") }); } catch { next.link = null; }
+    }
     readRunStyles(node, next);
     if (isBlockLevelElement(node)) breakLine(next);
     node.childNodes.forEach((child) => visit(child, next));
@@ -107,6 +117,40 @@ function trailingPaddingBreak(element: HTMLElement): Node | null {
 /** Length in Unicode scalars of the rich text `element` parses to. */
 export function richTextScalarLength(element: HTMLElement): number {
   return Array.from(richTextFromHtml(element).text).length;
+}
+
+export function richTextEquals(left: RichText, right: RichText | null): boolean {
+  if (right === null || left.text !== right.text) return false;
+  // The wire format permits implicit default formatting (`runs: []`), while
+  // parsing the same DOM creates an explicit default run. Comparing JSON here
+  // creates a phantom edit at save/undo and makes one undo appear to do nothing.
+  const normalized = (content: RichText) => {
+    const source = content.runs.length ? content.runs : content.text
+      ? [{ start: 0, end: Array.from(content.text).length, style: emptyInlineStyle() }] : [];
+    const runs: { start: number; end: number; style: string }[] = [];
+    for (const run of source) {
+      const style = JSON.stringify(Object.keys(emptyInlineStyle()).map((key) => {
+        const value = run.style[key as keyof InlineStyle] ?? null;
+        return (key === "color" || key === "highlight") && typeof value === "string" ? comparableColor(value) : value;
+      }));
+      const previous = runs.at(-1);
+      if (previous && previous.end === run.start && previous.style === style) previous.end = run.end;
+      else runs.push({ start: run.start, end: run.end, style });
+    }
+    return runs;
+  };
+  return JSON.stringify(normalized(left)) === JSON.stringify(normalized(right));
+}
+
+/** CSSOM serializes renderer colors as rgb/rgba even when the snapshot used hex. */
+function comparableColor(value: string): string | readonly number[] {
+  const color = value.trim().toLowerCase();
+  if (/^#[\da-f]{3,4}$/.test(color) || /^#[\da-f]{6}(?:[\da-f]{2})?$/.test(color)) {
+    const hex = color.length <= 5 ? [...color.slice(1)].map((part) => part + part).join("") : color.slice(1);
+    return [Number.parseInt(hex.slice(0, 2), 16), Number.parseInt(hex.slice(2, 4), 16), Number.parseInt(hex.slice(4, 6), 16), hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) : 255];
+  }
+  const match = color.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3]), Math.round(Number(match[4] ?? 1) * 255)] : color;
 }
 
 /**
@@ -163,6 +207,7 @@ function emptyInlineStyle(): InlineStyle {
     color: null,
     highlight: null,
     verticalAlign: null,
+    link: null,
   };
 }
 

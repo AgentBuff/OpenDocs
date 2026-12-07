@@ -106,6 +106,7 @@ pub async fn submit_transaction(
     let referenced_assets = engine.deck().asset_references();
     let changed_entities = presentation_entity_keys(&change_set.invalidation);
     let events = presentation_events(
+        &id,
         &transaction_id,
         revision,
         &change_set.mutations,
@@ -287,6 +288,7 @@ async fn submit_history_transaction(
     let referenced_assets = engine.deck().asset_references();
     let changed_entities = presentation_entity_keys(&change_set.invalidation);
     let mut events = presentation_events(
+        id,
         transaction_id,
         revision,
         &change_set.mutations,
@@ -294,7 +296,12 @@ async fn submit_history_transaction(
         &user.id,
     )?;
     events.push(DomainEventRecord {
-        event_id: format!("{transaction_id}:{revision}:history"),
+        event_id: crate::events::transaction_event_id(
+            &id,
+            &transaction_id,
+            revision as u64,
+            "history",
+        ),
         type_id: "presentation.historyApplied".into(),
         payload: serde_json::json!({
             "action": match history.action {
@@ -488,6 +495,7 @@ fn mutation_records(mutations: &[PresentationMutation]) -> Result<Vec<MutationRe
 }
 
 fn presentation_events(
+    id: &str,
     transaction_id: &str,
     revision: u64,
     mutations: &[PresentationMutation],
@@ -503,7 +511,12 @@ fn presentation_events(
             })?;
             let MutationRecord { type_id, payload } = record;
             Ok(DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &index.to_string(),
+                ),
                 type_id,
                 payload,
             })
@@ -517,7 +530,12 @@ fn presentation_events(
             .iter()
             .enumerate()
             .map(|(index, slide_id)| DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:thumbnail:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &format!("thumbnail:{index}"),
+                ),
                 type_id: "presentation.thumbnailInvalidated".into(),
                 payload: serde_json::json!({ "slideId": slide_id }),
             }),

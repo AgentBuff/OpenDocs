@@ -4,16 +4,18 @@ import type { InlineStylePatch, RichText, TextRange } from "@open-office/schema/
 import { richTextFromHtml, richTextToDom } from "../blocks/richText.js";
 import { applyDomTextSelection, readDomTextSelection } from "../interaction/domSelection.js";
 import { preserveTextRuns } from "../typography/preserve-text-runs.js";
+import { useArtifactInputDraft } from "../runtime/artifactInputDrafts.js";
 
 export function MindmapRichTextEditor({ nodeId, content, disabled, patchDisabled, onCommit, onPatch, onCancel }: {
   nodeId: string;
   content: RichText;
   disabled: boolean;
   patchDisabled: boolean;
-  onCommit: (content: RichText) => void;
-  onPatch: (draft: RichText, range: TextRange, patch: InlineStylePatch) => void;
+  onCommit: (content: RichText) => boolean | Promise<boolean>;
+  onPatch: (draft: RichText, range: TextRange, patch: InlineStylePatch) => boolean | Promise<boolean>;
   onCancel: () => void;
 }) {
+  const persisted = useArtifactInputDraft(`mindmap:${nodeId}`, content, isRichInputDraft);
   const editorRef = useRef<HTMLDivElement>(null);
   const draftRef = useRef(content);
   const selectionRef = useRef<TextRange>({ start: 0, end: [...content.text].length });
@@ -25,11 +27,12 @@ export function MindmapRichTextEditor({ nodeId, content, disabled, patchDisabled
   useLayoutEffect(() => {
     const editor = editorRef.current;
     if (!editor || composingRef.current) return;
-    draftRef.current = content;
-    editor.replaceChildren(richTextToDom(content));
+    if (editor.childNodes.length && JSON.stringify(draftRef.current) === JSON.stringify(persisted.value)) return;
+    draftRef.current = persisted.value;
+    editor.replaceChildren(richTextToDom(persisted.value));
     editor.focus();
     applyDomTextSelection(editor, selectionRef.current);
-  }, [content, nodeId]);
+  }, [persisted.value, nodeId]);
 
   const readSelection = useCallback(() => {
     const editor = editorRef.current;
@@ -39,18 +42,24 @@ export function MindmapRichTextEditor({ nodeId, content, disabled, patchDisabled
     return selectionRef.current;
   }, [nodeId]);
 
-  const commit = useCallback(() => {
-    if (!cancelledRef.current) onCommit(normalizeNodeText(draftRef.current));
-  }, [onCommit]);
+  const commit = useCallback((force = false) => {
+    if (cancelledRef.current || (persisted.conflicted && !force)) return;
+    const value = draftRef.current;
+    void Promise.resolve(onCommit(normalizeNodeText(value))).then(accepted => { if (accepted) persisted.clearIf(value); });
+  }, [onCommit, persisted]);
 
   const patch = (field: "bold" | "italic" | "underline") => {
     const range = readSelection();
     if (range.start === range.end) return;
     const active = rangeHasStyle(draftRef.current, range, field);
-    onPatch(draftRef.current, range, { [field]: !active });
+    if (persisted.conflicted) return;
+    const value = draftRef.current;
+    void Promise.resolve(onPatch(value, range, { [field]: !active })).then(accepted => { if (accepted) persisted.clearIf(value); });
   };
 
   return <div className="mindmap-rich-editor" onPointerDown={(event) => event.stopPropagation()}>
+    {persisted.conflicted && <div role="alert">远端主题文字已变化，你的输入草稿仍保留。<button onPointerDown={event => event.preventDefault()} onClick={() => { persisted.acceptRemoteBaseline(); commit(true); }}>保留我的输入</button><button onPointerDown={event => event.preventDefault()} onClick={() => { persisted.clear(); onCancel(); }}>使用远端文字</button></div>}
+    {persisted.warning && <div role="alert">{persisted.warning}</div>}
     <div className="mindmap-rich-editor__toolbar" role="toolbar" aria-label="所选主题文字格式">
       {(["bold", "italic", "underline"] as const).map((field) => <button
         key={field}
@@ -76,6 +85,7 @@ export function MindmapRichTextEditor({ nodeId, content, disabled, patchDisabled
         draftRef.current = parsed.runs.every((run) => isDefaultStyle(run.style))
           ? preserveTextRuns(draftRef.current, parsed.text)
           : parsed;
+        persisted.update(draftRef.current);
         readSelection();
       }}
       onSelect={readSelection}
@@ -88,6 +98,7 @@ export function MindmapRichTextEditor({ nodeId, content, disabled, patchDisabled
         draftRef.current = parsed.runs.every((run) => isDefaultStyle(run.style))
           ? preserveTextRuns(draftRef.current, parsed.text)
           : parsed;
+        persisted.update(draftRef.current);
         readSelection();
         if (blurredRef.current) commit();
       }}
@@ -102,6 +113,7 @@ export function MindmapRichTextEditor({ nodeId, content, disabled, patchDisabled
         if (event.key === "Escape") {
           event.preventDefault();
           cancelledRef.current = true;
+          persisted.clear();
           onCancel();
         }
       }}
@@ -129,4 +141,12 @@ function isDefaultStyle(style: RichText["runs"][number]["style"]): boolean {
   return !style.bold && !style.italic && !style.underline && !style.strikethrough
     && style.fontFamily === null && style.fontSize === null && style.color === null
     && style.highlight === null && style.verticalAlign === null;
+}
+
+function isRichInputDraft(value: unknown): value is RichText {
+  if (!value || typeof value !== "object") return false;
+  const item = value as RichText;
+  if (typeof item.text !== "string" || !Array.isArray(item.runs)) return false;
+  const length = [...item.text].length;
+  return item.runs.every(run => run && Number.isInteger(run.start) && Number.isInteger(run.end) && run.start >= 0 && run.end >= run.start && run.end <= length && run.style && typeof run.style === "object");
 }

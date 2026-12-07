@@ -91,3 +91,12 @@ cd web && pnpm build:document-engine-wasm && pnpm typecheck && pnpm test && pnpm
 - 兼容迁移只允许存在于数据库 schema 演进或离线导入脚本，不得成为在线编辑路径。
 
 架构背景与决策见 `docs/architecture.md`、`docs/adr/` 和 `docs/cutover.md`。
+
+
+<claude-mem-context>
+# Memory Context
+
+# [open-office] recent context, 2026-11-04 3:04pm GMT+8
+
+No previous sessions found.
+</claude-mem-context>

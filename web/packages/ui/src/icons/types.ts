@@ -4,6 +4,7 @@ export type IconName =
   | "arrow-down"
   | "arrow-left"
   | "arrow-right"
+  | "attachment"
   | "arrow-up"
   | "align-left"
   | "align-bottom"

@@ -1,4 +1,5 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { DocumentPrintContext } from "../../runtime/documentOutput.js";
+import { useCallback, useContext, useDeferredValue, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 
 import type { CodeBlockConfig, DocumentBlock } from "@open-office/schema/artifact";
 import { Icon, Popover, ToolbarSelect } from "@open-office/ui";
@@ -81,6 +82,7 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gutterRef = useRef<HTMLPreElement>(null);
   const source = block.content?.text ?? "";
+  const printing = useContext(DocumentPrintContext);
   if (block.data.type !== "code") {
     throw new Error(`code block ${block.id} 缺少 code data`);
   }
@@ -123,11 +125,11 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
     session.setCodeConfig(block.id, next);
   }, [block.id, config, session]);
 
-  const commitSource = useCallback(() => {
+  const commitSource = useCallback((coalesce = true) => {
     const value = textareaRef.current?.value ?? "";
     if (value === sourceRef.current) return;
     sourceRef.current = value;
-    session.updateContent(block.id, { text: value, runs: [] });
+    session.updateContent(block.id, { text: value, runs: [] }, coalesce);
   }, [block.id, session]);
 
   const copy = useCallback(async () => {
@@ -212,6 +214,7 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
 
   return (
     <div ref={codeBlockRef} className="code-block code-block--light" data-code-language={config.language}>
+      {printing && <pre className="code-block__print">{source}</pre>}
       <header className="code-block__toolbar">
         <ToolbarSelect
           className="code-block__select code-block__select--language"
@@ -274,7 +277,7 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
             aria-label="代码内容"
             spellCheck={false}
             wrap={config.wrap ? "soft" : "off"}
-            onInput={commitSource}
+            onInput={() => commitSource(true)}
             onBlur={() => void session.save()}
             onScroll={(event) => {
               const target = event.currentTarget;
@@ -290,7 +293,7 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
               const start = element.selectionStart;
               const end = element.selectionEnd;
               element.setRangeText(indentation, start, end, "end");
-              commitSource();
+              commitSource(false);
             }}
           />
         </div>

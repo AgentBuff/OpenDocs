@@ -135,6 +135,45 @@ pub struct SpreadsheetCommandDescriptor {
     pub scope: &'static str,
 }
 
+impl super::SpreadsheetCommand {
+    /// Canonical wire identity shared by the server, capabilities and browser binding.
+    pub const fn type_id(&self) -> &'static str {
+        match self {
+            Self::CreateSheet { .. } => "spreadsheet.createSheet",
+            Self::RenameSheet { .. } => "spreadsheet.renameSheet",
+            Self::DeleteSheet { .. } => "spreadsheet.deleteSheet",
+            Self::SetCell { .. } => "spreadsheet.setCell",
+            Self::SetCellStyle { .. } => "spreadsheet.setCellStyle",
+            Self::SetRowLayout { .. } => "spreadsheet.setRowLayout",
+            Self::SetSheetMetadata { .. } => "spreadsheet.setSheetMetadata",
+            Self::ClearCell { .. } => "spreadsheet.clearCell",
+            Self::InsertRows { .. } => "spreadsheet.insertRows",
+            Self::DeleteRows { .. } => "spreadsheet.deleteRows",
+            Self::InsertColumns { .. } => "spreadsheet.insertColumns",
+            Self::DeleteColumns { .. } => "spreadsheet.deleteColumns",
+            Self::MergeCells { .. } => "spreadsheet.mergeCells",
+            Self::UnmergeCells { .. } => "spreadsheet.unmergeCells",
+            Self::SortRange { .. } => "spreadsheet.sortRange",
+            Self::FormatRange { .. } => "spreadsheet.formatRange",
+            Self::ClearRange { .. } => "spreadsheet.clearRange",
+            Self::ReplaceRange { .. } => "spreadsheet.replaceRange",
+            Self::PasteRange { .. } => "spreadsheet.pasteRange",
+            Self::FillRange { .. } => "spreadsheet.fillRange",
+            Self::SetFreezePane { .. } => "spreadsheet.setFreezePane",
+            Self::SetAutoFilter { .. } => "spreadsheet.setAutoFilter",
+            Self::UpsertFilterColumn { .. } => "spreadsheet.upsertFilterColumn",
+            Self::ClearFilterColumn { .. } => "spreadsheet.clearFilter",
+            Self::SetCalculationMode { .. } => "spreadsheet.setCalculationMode",
+            Self::SetRowDimensions { .. } => "spreadsheet.setRowDimensions",
+            Self::SetColumnDimensions { .. } => "spreadsheet.setColumnDimensions",
+            Self::UpsertConditionalFormat { .. } => "spreadsheet.upsertConditionalFormat",
+            Self::DeleteConditionalFormat { .. } => "spreadsheet.deleteConditionalFormat",
+            Self::UpsertDataValidation { .. } => "spreadsheet.upsertDataValidation",
+            Self::DeleteDataValidation { .. } => "spreadsheet.deleteDataValidation",
+        }
+    }
+}
+
 /// Spreadsheet 引擎命令注册表——`/api/capabilities` 与服务端 typeId 校验的
 /// 唯一事实源。此列表必须与 `SpreadsheetCommand` 枚举一一对应；一致性由
 /// `registry_entries_deserialize_into_real_commands` 测试强制（每个条目
@@ -348,39 +387,7 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
     commands
         .into_iter()
         .map(|command| {
-            let type_id = match &command {
-                C::CreateSheet { .. } => "spreadsheet.createSheet",
-                C::RenameSheet { .. } => "spreadsheet.renameSheet",
-                C::DeleteSheet { .. } => "spreadsheet.deleteSheet",
-                C::SetCell { .. } => "spreadsheet.setCell",
-                C::SetCellStyle { .. } => "spreadsheet.setCellStyle",
-                C::SetRowLayout { .. } => "spreadsheet.setRowLayout",
-                C::SetSheetMetadata { .. } => "spreadsheet.setSheetMetadata",
-                C::ClearCell { .. } => "spreadsheet.clearCell",
-                C::InsertRows { .. } => "spreadsheet.insertRows",
-                C::DeleteRows { .. } => "spreadsheet.deleteRows",
-                C::InsertColumns { .. } => "spreadsheet.insertColumns",
-                C::DeleteColumns { .. } => "spreadsheet.deleteColumns",
-                C::MergeCells { .. } => "spreadsheet.mergeCells",
-                C::UnmergeCells { .. } => "spreadsheet.unmergeCells",
-                C::SortRange { .. } => "spreadsheet.sortRange",
-                C::FormatRange { .. } => "spreadsheet.formatRange",
-                C::ClearRange { .. } => "spreadsheet.clearRange",
-                C::ReplaceRange { .. } => "spreadsheet.replaceRange",
-                C::PasteRange { .. } => "spreadsheet.pasteRange",
-                C::FillRange { .. } => "spreadsheet.fillRange",
-                C::SetFreezePane { .. } => "spreadsheet.setFreezePane",
-                C::SetAutoFilter { .. } => "spreadsheet.setAutoFilter",
-                C::UpsertFilterColumn { .. } => "spreadsheet.upsertFilterColumn",
-                C::ClearFilterColumn { .. } => "spreadsheet.clearFilter",
-                C::SetCalculationMode { .. } => "spreadsheet.setCalculationMode",
-                C::SetRowDimensions { .. } => "spreadsheet.setRowDimensions",
-                C::SetColumnDimensions { .. } => "spreadsheet.setColumnDimensions",
-                C::UpsertConditionalFormat { .. } => "spreadsheet.upsertConditionalFormat",
-                C::DeleteConditionalFormat { .. } => "spreadsheet.deleteConditionalFormat",
-                C::UpsertDataValidation { .. } => "spreadsheet.upsertDataValidation",
-                C::DeleteDataValidation { .. } => "spreadsheet.deleteDataValidation",
-            };
+            let type_id = command.type_id();
             SpreadsheetCommandDescriptor {
                 type_id,
                 scope: scope_of(&command),

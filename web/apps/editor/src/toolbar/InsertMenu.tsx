@@ -13,6 +13,7 @@ interface InsertMenuProps {
   onInsertDivider: () => void;
   onInsertLink: () => void;
   onInsertImage: (file: File) => Promise<void> | void;
+  onInsertAttachment: (file: File) => Promise<void> | void;
   onInsertTable: (rows: number, columns: number) => void;
 }
 
@@ -27,9 +28,11 @@ export function InsertMenu({
   onInsertDivider,
   onInsertLink,
   onInsertImage,
+  onInsertAttachment,
   onInsertTable,
 }: InsertMenuProps) {
   const [open, setOpen] = useState(false);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
 
   const run = (callback: () => void) => {
@@ -54,6 +57,7 @@ export function InsertMenu({
           <MenuPanel className="oo-menu-panel--toolbar" role="menu" aria-label="插入内容">
             <MenuSectionTitle>内容</MenuSectionTitle>
             <MenuItem icon={<Icon name="image" />} onClick={chooseImage}>图片</MenuItem>
+            <MenuItem icon={<Icon name="attachment" />} onClick={() => attachmentInputRef.current?.click()}>附件</MenuItem>
             <TableInsertPicker variant="menu" onSelect={(rows, columns) => run(() => onInsertTable(rows, columns))} />
             <MenuItem icon={<Icon name="quote" />} onClick={() => run(onInsertQuote)}>引用块</MenuItem>
             <MenuItem icon={<Icon name="highlight" />} onClick={() => run(onInsertCallout)}>高亮内容块</MenuItem>
@@ -78,6 +82,20 @@ export function InsertMenu({
           <Icon name="arrow-down" className="toolbar__insert-chevron" />
         </ToolbarMenuButton>
       </Popover>
+      <input
+        ref={attachmentInputRef}
+        type="file"
+        className="sr-only"
+        tabIndex={-1}
+        aria-label="上传附件"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (!file) return;
+          setOpen(false);
+          void onInsertAttachment(file);
+        }}
+      />
       <input
         ref={imageInputRef}
         className="sr-only"

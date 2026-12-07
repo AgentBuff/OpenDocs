@@ -1,3 +1,5 @@
+import { useSpreadsheetInputDraft } from "./useSpreadsheetInputDraft.js";
+import { OfflineSyncPanel } from "../chrome/OfflineSyncPanel.js";
 import { SpreadsheetRowMenu, type RowMenuAction } from "./SpreadsheetRowMenu.js";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -100,6 +102,7 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
     submit,
     submitHistory,
     projectRange,
+    projectWindow,
     canUndo,
     canRedo,
     availableCapabilities,
@@ -109,6 +112,19 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
   const [activeCell, setActiveCell] = useState<CellCoordinate>({ row: 0, column: 0 });
   const [editing, setEditing] = useState<CellCoordinate | null>(null);
   const [editingValue, setEditingValue] = useState("");
+  const [formulaDraft, setFormulaDraft] = useState<{ sheetId: string; cell: CellCoordinate; value: string } | null>(null);
+  const formulaDraftRef = useRef<typeof formulaDraft>(null);
+  const cellCommitInFlight = useRef(false);
+  const inputDraft = useSpreadsheetInputDraft(id, session.offlineState.ownerId, session.fullModel, !loading && Boolean(session.fullModel));
+  useEffect(() => {
+    const draft = inputDraft.restored;
+    if (!draft) return;
+    setActiveSheetId(draft.sheetId); setActiveCell(draft.cell);
+    setSelection({ kind: "cells", anchor: draft.cell, focus: draft.cell });
+    setSearchDestination(draft.cell);
+    if (draft.kind === "formula") { formulaDraftRef.current = draft; setFormulaDraft(draft); }
+    else { setEditing(draft.cell); setEditingValue(draft.value); setEditingInitial(draft.value); }
+  }, [inputDraft.restored, setActiveSheetId]);
   const [renameSheetId, setRenameSheetId] = useState<string | null>(null);
   const [tableStyleContext, setTableStyleContext] = useState<{ sheetId: string; range: GridRange; preset: TableStylePreset; options: TableStyleOptions } | null>(null);
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>("home");
@@ -175,7 +191,7 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
   const activeFormula = focusedCellModel?.formula ?? "";
   const activeValue = focusedCellModel?.value;
 
-  const formulaBarValue = editing ? editingValue : (activeFormula || cellDisplayValue(activeValue));
+  const formulaBarValue = formulaDraft?.value ?? (editing ? editingValue : (activeFormula || cellDisplayValue(activeValue)));
 
   const range = useMemo(() => selectionRange(selection, bounds, sheet?.metadata.mergedRanges), [bounds, selection, sheet]);
 
@@ -269,52 +285,66 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
     setEditing({ row, column });
     setEditingValue(character);
     setEditingInitial(character);
-  }, [saving]);
+    if (activeSheetId) inputDraft.update("grid", activeSheetId, { row, column }, character);
+  }, [saving, activeSheetId, inputDraft.update]);
 
-  const commitEdit = useCallback((text: string) => {
-    if (!editing || !activeSheetId) return;
-    const { row, column } = editing;
-    setEditing(null);
+  const submitCellText = useCallback(async (sheetId: string, cell: CellCoordinate, text: string) => {
+    const { row, column } = cell;
     const trimmed = text.trim();
-    const existing = findCell(row, column);
+    const existing = session.fullModel?.sheets.find(sheet => sheet.id === sheetId)?.cells.find(cell => cell.row === row && cell.column === column);
+    if (inputDraft.conflicted) { setMenuNotice("单元格已有远端修改，请先处理输入草稿冲突。"); return false; }
     if (!trimmed) {
-      if (existing) void submit([clearRangeCommand(activeSheetId, { startRow: row, endRow: row, startColumn: column, endColumn: column }, "contents")]);
-      return;
+      return !existing || submit([clearRangeCommand(sheetId, { startRow: row, endRow: row, startColumn: column, endColumn: column }, "contents")]);
     }
     if (trimmed.startsWith("=")) {
-      if (existing?.formula !== trimmed) void submit([setCellFormulaCommand(activeSheetId, row, column, trimmed)]);
-    } else {
-      void submit([setCellCommand(activeSheetId, row, column, parseCellValue(trimmed))]);
+      return existing?.formula === trimmed || submit([setCellFormulaCommand(sheetId, row, column, trimmed)]);
     }
-  }, [activeSheetId, editing, findCell, submit]);
+    return submit([setCellCommand(sheetId, row, column, parseCellValue(trimmed))]);
+  }, [session.fullModel, inputDraft.conflicted, submit]);
 
-  const commitFormulaBar = useCallback(() => {
-    if (!activeSheetId) return;
-    const { row, column } = focusedCell;
-    const trimmed = formulaBarValue.trim();
-    const existing = findCell(row, column);
-    if (!trimmed) {
-      if (existing) void submit([clearRangeCommand(activeSheetId, { startRow: row, endRow: row, startColumn: column, endColumn: column }, "contents")]);
-      return;
+  const commitEdit = useCallback(async (text: string) => {
+    if (!editing || !activeSheetId || cellCommitInFlight.current) return;
+    const target = editing;
+    cellCommitInFlight.current = true;
+    try {
+      if (await submitCellText(activeSheetId, target, text)) {
+        inputDraft.clearIf(activeSheetId, target, text);
+        setEditing(current => current === target ? null : current);
+      }
+    } finally {
+      cellCommitInFlight.current = false;
     }
-    if (trimmed.startsWith("=")) {
-      if (existing?.formula !== trimmed) void submit([setCellFormulaCommand(activeSheetId, row, column, trimmed)]);
-    } else {
-      void submit([setCellCommand(activeSheetId, row, column, parseCellValue(trimmed))]);
+  }, [activeSheetId, editing, submitCellText, inputDraft.clearIf]);
+
+  const commitFormulaBar = useCallback(async () => {
+    const draft = formulaDraftRef.current;
+    if (!draft || cellCommitInFlight.current) return;
+    cellCommitInFlight.current = true;
+    try {
+      if (await submitCellText(draft.sheetId, draft.cell, draft.value) && formulaDraftRef.current === draft) {
+        inputDraft.clearIf(draft.sheetId, draft.cell, draft.value);
+        formulaDraftRef.current = null;
+        setFormulaDraft(null);
+      }
+    } finally {
+      cellCommitInFlight.current = false;
     }
-  }, [activeSheetId, findCell, focusedCell, formulaBarValue, submit]);
+  }, [submitCellText, inputDraft.clearIf]);
 
   const handleFormulaBarKey = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       commitFormulaBar();
     } else if (event.key === "Escape") {
       event.preventDefault();
-      setEditing(null);
+      inputDraft.clear();
+      formulaDraftRef.current = null;
+      setFormulaDraft(null);
     }
-  }, [commitFormulaBar]);
+  }, [commitFormulaBar, inputDraft.clear]);
 
-  const copySelection = useCallback(async (): Promise<boolean> => {
+  const copySelection = useCallback(async (requireSystemClipboard = false): Promise<boolean> => {
     if (!range || !activeSheetId) return false;
     const cellCount = (range.endRow - range.startRow + 1) * (range.endColumn - range.startColumn + 1);
     if (cellCount > 100_000) {
@@ -341,9 +371,13 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
     copiedCellsRef.current = projection;
     copiedTextRef.current = text;
     setClipboardHasContent(true);
-    void navigator.clipboard?.writeText(text).catch(() => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+    } catch {
       setMenuNotice("无法写入系统剪贴板，仍可在当前表格内粘贴");
-    });
+      if (requireSystemClipboard) return false;
+    }
     return true;
   }, [activeSheetId, projectRange, range]);
 
@@ -375,11 +409,25 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
     void submit([clearRangeCommand(activeSheetId, range, "contents")]);
   }, [activeSheetId, range, submit]);
 
+  const cutSelection = useCallback(() => {
+    // Keep the source until both projection and clipboard write succeed.
+    // The captured range/revision prevents an asynchronous copy from deleting
+    // whatever the user selects next.
+    void copySelection(true).then((copied) => { if (copied) clearSelection(); });
+  }, [clearSelection, copySelection]);
+
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (editing || rowMenu || rowDialog) return;
     const target = event.target as HTMLElement;
     if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
-    const mod = event.metaKey || event.ctrlKey || event.altKey;
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y")) {
+      event.preventDefault();
+      const redo = event.key.toLowerCase() === "y" || event.shiftKey;
+      if (!saving && (redo ? canRedo : canUndo)) void submitHistory(redo ? "redo" : "undo");
+      return;
+    }
     if (mod && event.key.toLowerCase() === "c") {
       event.preventDefault();
       void copySelection();
@@ -387,8 +435,7 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
     }
     if (mod && event.key.toLowerCase() === "x") {
       event.preventDefault();
-      void copySelection();
-      clearSelection();
+      cutSelection();
       return;
     }
     if (mod && event.key.toLowerCase() === "v") {
@@ -410,11 +457,11 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
     }
     // Excel 语义：可打印字符（无修饰键）直接进入覆盖式编辑。
     // IME composition（key === "Process"）与功能键不触发；event.isComposing 双保险。
-    if (!mod && !event.nativeEvent.isComposing && event.key.length === 1 && event.key !== " ") {
+    if (!mod && !event.altKey && event.key.length === 1 && event.key !== " ") {
       typeToEdit(focusedCell.row, focusedCell.column, event.key);
       return;
     }
-    if (!mod && event.key === " ") {
+    if (!mod && !event.altKey && event.key === " ") {
       // 空格也是合法起始字符，但避免吞掉滚动语义——Excel 里空格进入编辑。
       event.preventDefault();
       typeToEdit(focusedCell.row, focusedCell.column, " ");
@@ -433,7 +480,7 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
       setActiveCell(next);
       setSelection({ kind: "cells", anchor: next, focus: next });
     }
-  }, [bounds, clearSelection, copySelection, editing, focusedCell, pasteClipboard, range, sheet, typeToEdit, rowMenu, rowDialog]);
+  }, [bounds, canRedo, canUndo, clearSelection, copySelection, cutSelection, editing, focusedCell, pasteClipboard, range, saving, sheet, submitHistory, typeToEdit, rowMenu, rowDialog]);
 
   const freezeActive = sheet?.metadata.freeze;
   const isFrozen = (freezeActive?.rows ?? 0) > 0 || (freezeActive?.columns ?? 0) > 0;
@@ -714,10 +761,6 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
   }, [activeSheetId, filterActive, range, sheet, submit]);
 
   // ---- Ribbon 新能力：装饰 / 边框 / 清除格式 / 字体族 / 查找替换 ----
-  const cutSelection = useCallback(() => {
-    void copySelection().then((copied) => { if (copied) clearSelection(); });
-  }, [clearSelection, copySelection]);
-
   const applyFontFamily = useCallback((family: string) => {
     submitRangeFormat((cell) => ({ ...cell, font: mergeFontStyle(cell.font, { family }) }), ["fontFamily"]);
   }, [submitRangeFormat]);
@@ -856,7 +899,15 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
         <button type="button" className="ss__refresh" onClick={() => void session.refresh()}>刷新</button>
       </header>
 
-      {error && <div className="ss__error" role="alert">{error}</div>}
+      <OfflineSyncPanel session={session.offlineSession} />
+      {inputDraft.warning && <p role="alert">{inputDraft.warning}</p>}
+      {inputDraft.conflicted && inputDraft.draft && <section className="offline-sync" role="alert" aria-label="单元格输入冲突">
+        <p>{inputDraft.missingSheet ? "输入所属的工作表已被删除，草稿仍保存在本机。" : "输入期间，这个单元格已被其他编辑者修改。"}</p>
+        <p>我的输入：{inputDraft.draft.value}</p><p>当前内容：{inputDraft.currentText || "（空白）"}</p>
+        <button type="button" disabled={inputDraft.missingSheet} onClick={() => { inputDraft.acceptRemoteBaseline(); setMenuNotice("已保留输入，请按 Enter 保存。"); }}>保留输入并继续</button>
+        <button type="button" onClick={() => { inputDraft.clear(); formulaDraftRef.current = null; setFormulaDraft(null); setEditing(null); }}>采用当前单元格</button>
+      </section>}
+      {error && error !== session.offlineState.error && <div className="ss__error" role="alert">{error}</div>}
 
       <SpreadsheetToolbar
         disabled={saving}
@@ -924,22 +975,27 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
       />
 
       <div className="ss__formula-bar">
-        <span className="ss__formula-cell">{activeLabel}</span>
+        <span className="ss__formula-cell">{formulaDraft ? cellRef(formulaDraft.cell.row, formulaDraft.cell.column) : activeLabel}</span>
         <span className="ss__formula-fn">ƒx</span>
         <input
           className="ss__formula-input"
+          readOnly={saving}
           value={formulaBarValue}
           placeholder="输入值或 =公式"
           onChange={(event) => {
-            setEditingValue(event.target.value);
-            if (!editing) setEditing(null);
+            if (!activeSheetId) return;
+            const draft = { sheetId: formulaDraftRef.current?.sheetId ?? activeSheetId, cell: formulaDraftRef.current?.cell ?? { ...focusedCell }, value: event.target.value };
+            inputDraft.update("formula", draft.sheetId, draft.cell, draft.value);
+            formulaDraftRef.current = draft;
+            setFormulaDraft(draft);
           }}
           onKeyDown={handleFormulaBarKey}
+          onBlur={commitFormulaBar}
           aria-label="公式栏"
         />
       </div>
 
-      {findReplaceOpen && <SpreadsheetFindPanel cells={sheet?.cells ?? []} selection={range} saving={saving}
+      {findReplaceOpen && <SpreadsheetFindPanel cells={session.fullModel?.sheets.find(item => item.id === activeSheetId)?.cells ?? []} selection={range} saving={saving}
         onSelect={cell => { setSearchDestination({ row: cell.row, column: cell.column }); setActiveCell(cell); setSelection({ kind: "cells", anchor: cell, focus: cell }); }}
         onReplace={replaceMatches} onClose={() => setFindReplaceOpen(false)} />}
 
@@ -1024,8 +1080,10 @@ export function SpreadsheetStudio({ id, title, onBack }: Props) {
           onSelectAll={selectAll}
           onActivate={activateCell}
           onEditCommit={commitEdit}
-          onEditCancel={() => setEditing(null)}
+          onEditCancel={() => { inputDraft.clear(); setEditing(null); }}
+          onEditChange={value => { setEditingValue(value); if (activeSheetId && editing) inputDraft.update("grid", activeSheetId, editing, value); }}
           onProjectionCells={receiveProjectionCells}
+          projectWindow={projectWindow}
         />)}
         {!sheet && <p className="ss-status">请选择一个工作表。</p>}
       </div>

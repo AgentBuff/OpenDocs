@@ -1,6 +1,6 @@
 //! Atomic mutations produced by executing document commands.
 
-use oo_schema::{BlockId, DocumentBlock, DocumentPageSemantics, PageSetup};
+use oo_schema::{BlockId, DocumentBlock, DocumentPageSemantics, DocumentReferences, PageSetup};
 use serde::{Deserialize, Serialize};
 
 /// A block together with its original position in the serialized block array.
@@ -63,6 +63,10 @@ pub enum Mutation {
     SetPageSetup {
         before: Option<PageSetup>,
         after: Option<PageSetup>,
+    },
+    SetReferences {
+        before: Box<DocumentReferences>,
+        after: Box<DocumentReferences>,
     },
     SetPageSemantics {
         before: Box<DocumentPageSemantics>,
@@ -136,6 +140,10 @@ impl Mutation {
                 to_index: *from_index,
             },
             Self::SetPageSetup { before, after } => Self::SetPageSetup {
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Self::SetReferences { before, after } => Self::SetReferences {
                 before: after.clone(),
                 after: before.clone(),
             },

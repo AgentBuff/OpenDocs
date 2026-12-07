@@ -351,18 +351,17 @@ describe("editor UI contracts", () => {
     expect(blocksCss).toContain(".block-row__context-menu");
   });
 
-  it("treats quote, callout, todo and lists as Enter containers like Tencent Docs", () => {
+  it("keeps quote containers intact and routes todo/list Enter through atomic commands", () => {
     const contentBehavior = readSource("../src/blocks/behaviors/contentBehavior.ts");
     expect(contentRenderer).toContain("onKeyDown={onKeyDown}");
-    // List continues with another list item on Enter.
-    expect(contentBehavior).toContain("nextAttrs = { list: { kind: listKind, level: list?.level ?? 0 } }");
-    expect(contentBehavior).toContain('session.setBlockPresentation(blockId, { listType: null, listLevel: null, indentLevel: null })');
-    // Quote / callout / todo continue with another block of the same kind;
-    // empty blocks step back out to a paragraph.
-    expect(contentBehavior).toContain('block.kind.type === "quote" || block.kind.type === "callout" || block.kind.type === "todo"');
-    expect(contentBehavior).toContain("nextKind = { type: containerKind }");
-    expect(contentBehavior).toContain("session.convertBlock(blockId, { type: \"paragraph\" })");
-    expect(blockSession).toContain('type: "setBlockPresentation"');
+    // Verified Tencent behavior: quotes retain their earlier content; todo
+    // Enter creates a new item, and Enter on an empty item leaves that item.
+    expect(contentBehavior).toContain('if (containerKind === "quote" || containerKind === "callout") return');
+    expect(contentBehavior).toContain('session.formatParagraphs([blockId], { type: "todo" })');
+    expect(contentBehavior).toContain('session.insertParagraphBreak(blockId, content,');
+    expect(contentBehavior).toContain('continuationKind: "todo"');
+    expect(contentBehavior).toContain('containerKind === "list" && empty');
+    expect(contentBehavior).not.toContain('session.convertBlock(blockId, { type: "paragraph" })');
   });
 
   it("routes inline formatting through the typed range command", () => {

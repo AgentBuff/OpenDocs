@@ -3,7 +3,7 @@ import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEv
 import type { RichText, TableCellStyle } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
-import { richTextFromHtml, richTextToDom } from "../richText.js";
+import { richTextEquals, richTextFromHtml, richTextToDom } from "../richText.js";
 import { replaceChildrenPreservingSelection } from "../../utils/blockSelection.js";
 
 export interface TableCellViewProps {
@@ -51,11 +51,19 @@ export function TableCellView({
 }: TableCellViewProps) {
   const ref = useRef<HTMLTableCellElement>(null);
   const composingRef = useRef(false);
+  const compositionTextRef = useRef<string | null>(null);
   useEffect(() => {
     const element = ref.current;
-    if (!element || document.activeElement === element) return;
+    if (!element || composingRef.current || richTextEquals(richTextFromHtml(element), content)) return;
     replaceChildrenPreservingSelection(element, () => element.replaceChildren(richTextToDom(content)));
   }, [content]);
+  const readInput = (): RichText => {
+    const input = richTextFromHtml(ref.current!);
+    // Plain browser text has explicit default runs. Preserve rich input, but let the canonical
+    // engine inherit a persisted empty-cell preset before the session applies caret overrides.
+    return !content.text && richTextEquals(input, { text: input.text, runs: [] }) ? { ...input, runs: [] } : input;
+  };
+  const defaults = !content.text ? style?.defaultTextStyle : null;
   const borderStyle = (edge: "top" | "right" | "bottom" | "left"): string | undefined => {
     const border = style?.borders?.[edge];
     return border ? `${border.width}px ${border.style} ${border.color}` : undefined;
@@ -71,7 +79,8 @@ export function TableCellView({
     <td
       ref={ref}
       className={`block-table__cell${selected ? " block-table__cell--selected" : ""}`}
-      contentEditable
+      contentEditable={!session.state.editingLocked}
+      aria-readonly={session.state.editingLocked || undefined}
       suppressContentEditableWarning
       data-table-cell-id={cellId}
       data-table-column-id={columnId}
@@ -80,6 +89,12 @@ export function TableCellView({
       data-table-row-id={rowId}
       aria-label={`第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`}
       style={{
+        fontWeight: defaults?.bold ? 700 : undefined,
+        fontStyle: defaults?.italic ? "italic" : undefined,
+        textDecoration: defaults ? [defaults.underline && "underline", defaults.strikethrough && "line-through"].filter(Boolean).join(" ") || undefined : undefined,
+        fontFamily: defaults?.fontFamily ?? undefined,
+        fontSize: defaults?.fontSize ? `${defaults.fontSize}px` : undefined,
+        color: defaults?.color ?? undefined,
         backgroundColor: style?.fillColor,
         textAlign: style?.horizontalAlign,
         verticalAlign: style?.verticalAlign,
@@ -97,12 +112,21 @@ export function TableCellView({
       onCompositionStart={() => { composingRef.current = true; }}
       onCompositionEnd={() => {
         composingRef.current = false;
-        if (ref.current) session.updateTableCell(blockId, rowId, cellId, richTextFromHtml(ref.current));
+        if (ref.current) {
+          const input = readInput(); compositionTextRef.current = input.text;
+          session.updateTableCell(blockId, rowId, cellId, input);
+        }
       }}
       onInput={() => {
-        if (!composingRef.current && ref.current) session.updateTableCell(blockId, rowId, cellId, richTextFromHtml(ref.current));
+        if (!composingRef.current && ref.current) {
+          const input = readInput();
+          const duplicateComposition = compositionTextRef.current !== null && compositionTextRef.current === input.text;
+          compositionTextRef.current = null;
+          if (!duplicateComposition) session.updateTableCell(blockId, rowId, cellId, input);
+        }
       }}
       onKeyDown={(event) => {
+        if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
         onKeyDown?.(event);
         if (event.defaultPrevented || event.key !== "Enter") return;
         event.preventDefault();
@@ -116,7 +140,7 @@ export function TableCellView({
         range.collapse(true);
         selection?.removeAllRanges();
         selection?.addRange(range);
-        session.updateTableCell(blockId, rowId, cellId, richTextFromHtml(ref.current));
+        session.updateTableCell(blockId, rowId, cellId, readInput(), false);
       }}
       onBlur={() => void session.save()}
     />

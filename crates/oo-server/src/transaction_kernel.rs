@@ -136,7 +136,24 @@ pub async fn commit_candidate(
     commit: db::ArtifactTransactionCommit<'_>,
     references: &[AssetReference],
 ) -> Result<ArtifactMeta, AppError> {
-    match db::commit_artifact_transaction_with_assets(&state.pool, commit, references).await {
+    commit_review_candidate(state, snapshot_key, commit, references, None).await
+}
+
+pub(crate) async fn commit_review_candidate(
+    state: &AppState,
+    snapshot_key: &str,
+    commit: db::ArtifactTransactionCommit<'_>,
+    references: &[AssetReference],
+    accepted_review: Option<&str>,
+) -> Result<ArtifactMeta, AppError> {
+    match db::commit_artifact_transaction_internal(
+        &state.pool,
+        commit,
+        Some(references),
+        accepted_review,
+    )
+    .await
+    {
         Ok(Some(meta)) => Ok(meta),
         Ok(None) => {
             discard_candidate_snapshot(state, snapshot_key).await;

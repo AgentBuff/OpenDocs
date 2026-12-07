@@ -16,7 +16,40 @@
     "threads": {
       "type": "array",
       "items": {
-        "type": "object"
+        "type": "object",
+        "required": [
+          "threadId",
+          "artifactId",
+          "stateVersion",
+          "state",
+          "kind"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string"
+          },
+          "artifactId": {
+            "type": "string"
+          },
+          "stateVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "enum": [
+              "open",
+              "resolved",
+              "accepted",
+              "rejected"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "comment",
+              "suggestion"
+            ]
+          }
+        }
       }
     }
   },

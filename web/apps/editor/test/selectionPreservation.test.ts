@@ -4,10 +4,18 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { InlineStyle } from "@open-office/schema/artifact";
 
 import { richTextToDom } from "../src/blocks/richText.js";
+import { richTextFromHtml } from "../src/blocks/richText.js";
+import { isDocumentWideSelection, selectDocumentText } from "../src/utils/selection.js";
+import { readToolbarSelectionState } from "../src/toolbar/selectionState.js";
 import {
   captureDomTextRange,
   replaceChildrenPreservingSelection,
   restoreDomTextRange,
+  readBlockTextRange,
+  readBlockTextSelection,
+  restoreBlockTextSelection,
+  scalarBoundaryAtOffset,
+  scalarOffsetWithin,
 } from "../src/utils/blockSelection.js";
 
 /**
@@ -96,6 +104,55 @@ describe("selection preservation across a renderer rebuild", () => {
     const selection = window.getSelection();
     expect(selection?.rangeCount ?? 0).toBe(0);
     expect(restoreDomTextRange(root, null)).toBeUndefined();
+  });
+
+  it.each([
+    "<span>a<br>🙂b</span>",
+    "<span>a<br>🙂b<br><br></span>",
+    "a<div>b</div><div><br></div>",
+    "<div><br></div>",
+    "a<br>",
+  ])("round-trips every scalar boundary with structural breaks: %s", (html) => {
+    const root = mount(html);
+    const length = Array.from(richTextFromHtml(root).text).length;
+    for (let offset = 0; offset <= length; offset += 1) {
+      const point = scalarBoundaryAtOffset(root, offset)!;
+      expect(scalarOffsetWithin(root, point.node, point.offset), `offset ${offset}`).toBe(offset);
+    }
+  });
+
+  it("counts a real break even when the DOM boundary is immediately after the BR", () => {
+    const root = mount("a<br>b");
+    expect(scalarOffsetWithin(root, root, 2)).toBe(2);
+  });
+
+  it("keeps the selected second line across consecutive format rerenders", () => {
+    const root = mount("a<br>b");
+    restoreDomTextRange(root, { start: 2, end: 3 });
+    for (const attrs of [{ bold: true }, { bold: true, italic: true }]) {
+      replaceChildrenPreservingSelection(root, () => root.replaceChildren(richTextToDom({ text: "a\nb", runs: [
+        { start: 0, end: 2, style: style({}) }, { start: 2, end: 3, style: style(attrs) },
+      ] })));
+      expect(captureDomTextRange(root)).toEqual({ start: 2, end: 3 });
+      expect(window.getSelection()?.toString()).toBe("b");
+    }
+  });
+
+  it("reads and restores full multiline ranges across document sections", () => {
+    document.body.innerHTML = '<div class="block-editor__stage"><article class="block-editor__page"><section data-block-id="first"><div class="block-row__content" contenteditable="true">first</div></section><section data-block-id="middle"><div class="block-row__content" contenteditable="true">a<br>b</div></section></article><article class="block-editor__page"><section data-block-id="last"><div class="block-row__content" contenteditable="true"><strong>last</strong></div></section></article></div>';
+    selectDocumentText();
+    expect(readBlockTextSelection()).toEqual([
+      { blockId: "first", start: 0, end: 5 },
+      { blockId: "middle", start: 0, end: 3 },
+      { blockId: "last", start: 0, end: 4 },
+    ]);
+    expect(isDocumentWideSelection()).toBe(true);
+    restoreBlockTextSelection([{ blockId: "last", start: 0, end: 4 }]);
+    expect(readBlockTextSelection()).toEqual([{ blockId: "last", start: 0, end: 4 }]);
+    expect(readToolbarSelectionState()).toMatchObject({ hasTextSelection: true, marks: { bold: true } });
+    expect(isDocumentWideSelection()).toBe(false);
+    restoreBlockTextSelection([{ blockId: "last", start: 2, end: 2 }]);
+    expect(readBlockTextRange()).toEqual({ start: { blockId: "last", offset: 2 }, end: { blockId: "last", offset: 2 } });
   });
 });
 

@@ -1,5 +1,11 @@
 /* Block Tree 工作区 */
 
+.block-editor__stage[data-document-selected="true"] .block-row__content-frame {
+  background: color-mix(in srgb, var(--oo-color-accent) 18%, transparent);
+}
+
+.block-editor__stage[data-document-selected="true"] [contenteditable] { caret-color: transparent; }
+
 .editor__surface {
   position: relative;
   flex: 1;
@@ -1438,3 +1444,24 @@
 }
 
 /* 底部状态栏 */
+
+.block-attachment {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--oo-color-border);
+  border-radius: var(--oo-radius-sm);
+  background: var(--oo-color-surface);
+  break-inside: avoid;
+}
+
+.block-attachment:focus-visible,
+.block-attachment.is-selected {
+  outline: 2px solid var(--oo-color-accent);
+}
+
+.block-attachment__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.block-attachment__size { color: var(--oo-color-text-secondary); font-size: 0.85em; white-space: nowrap; }
+.block-attachment a { display: inline-flex; align-items: center; gap: 4px; color: var(--oo-color-accent); }

@@ -1,0 +1,7 @@
+::highlight(oo-review-reference) { background-color: rgba(250, 199, 65, 0.38); }
+[data-review-active="true"] { outline: 1px solid rgba(194, 143, 22, 0.65); outline-offset: 3px; }
+.document-review__quote { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9rem; overflow: auto; margin: .5rem 0; padding: .5rem; border-inline-start: 3px solid var(--border-color, #d9d9dd); font-size: .85rem; }
+.document-review__draft-status { font-size: .8rem; padding: .4rem 0; }
+@media print { .document-review { display:none !important; } }
+
+fieldset.document-review__actions { border: 0; padding: 0; margin: 0; min-inline-size: 0; }

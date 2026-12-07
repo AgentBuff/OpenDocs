@@ -14,6 +14,7 @@ const WORD_COMMANDS: &[&str] = &[
     "document.insertTodo",
     "document.insertLink",
     "document.insertDivider",
+    "document.insertAttachment",
     "document.setBlockPresentation",
     "document.patchInlineRange",
     "document.convertBlock",

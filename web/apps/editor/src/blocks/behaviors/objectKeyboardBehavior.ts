@@ -66,7 +66,14 @@ export function createObjectKeyboardBehavior(blockId: string, session: BlockSess
 
   return (event: KeyboardEvent<HTMLElement>) => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key === "ArrowLeft") {
+    if (session.state.editingLocked || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (event.key === "Delete" || event.key === "Backspace") {
+      // The root router has already required the explicit object selection.
+      event.preventDefault();
+      session.deleteBlock(blockId);
+    } else if (event.key === "ArrowLeft") {
       event.preventDefault();
       moveCursor("before");
     } else if (event.key === "ArrowRight" || event.key === "Enter") {

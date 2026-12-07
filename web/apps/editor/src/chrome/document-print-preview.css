@@ -1,0 +1,49 @@
+.document-preview {
+  box-sizing: border-box;
+  width: min(1060px, 96vw);
+  height: 92dvh;
+  max-width: 100vw;
+  max-height: 100dvh;
+  padding: 0;
+  margin: auto;
+  overflow: hidden;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 8px;
+  color: var(--oo-color-text);
+  background: var(--oo-color-canvas);
+}
+
+.document-preview[open] { display: flex; flex-direction: column; }
+.document-preview::backdrop { background: rgb(20 24 31 / 50%); }
+.document-preview__toolbar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 8px; padding: 8px 12px; background: var(--oo-color-surface);
+  border-bottom: 1px solid var(--oo-color-border);
+}
+.document-preview__actions, .document-preview__toolbar nav { display: flex; align-items: center; gap: 8px; }
+.document-preview__toolbar [role="status"] { font-size: 13px; font-variant-numeric: tabular-nums; }
+.document-preview__viewport { flex: 1; min-height: 0; overflow: auto; }
+.document-preview__frame { position: relative; margin: 12px auto; }
+.document-preview__paper {
+  position: absolute; box-sizing: border-box; transform-origin: top left;
+  overflow: hidden; background: white; color: #202124; box-shadow: 0 2px 10px #0002;
+}
+.document-preview__band {
+  position: absolute; display: block; align-content: center; overflow: hidden; white-space: pre-wrap;
+  font-size: 12px;
+}
+.document-preview__slice { overflow: hidden; }
+.document-preview__measure {
+  position: absolute; inset: 0 auto auto 0; width: 0; height: 0;
+  overflow: hidden; visibility: hidden; pointer-events: none;
+}
+.document-preview__flow {
+  display: flow-root; box-sizing: border-box; margin: 0; padding: 0; border: 0;
+  font-size: 16px; color: #202124; line-height: 1.5; overflow-wrap: anywhere;
+}
+.document-preview__flow p { min-height: 1lh; }
+.document-preview__flow pre { white-space: pre-wrap; tab-size: 4; }
+.document-preview__flow table { border-collapse: collapse; max-width: 100%; }
+.document-preview__flow td, .document-preview__flow th { border: 1px solid #b8bdc3; padding: 4px 6px; }
+.document-preview__flow img { max-width: 100%; max-height: var(--preview-body-height); object-fit: contain; }
+@media print { .document-preview[open] { display: none; } }

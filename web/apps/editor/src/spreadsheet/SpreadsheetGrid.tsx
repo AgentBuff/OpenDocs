@@ -12,6 +12,8 @@ import type { SheetModel } from "@open-office/schema/artifact";
 import type {
   SpreadsheetCalculatedValue,
   SpreadsheetGridCell,
+  SpreadsheetGridProjection,
+  SpreadsheetProjectionRequest,
 } from "@open-office/schema/api";
 import { OpenOfficeSdk } from "@open-office/sdk";
 
@@ -54,7 +56,9 @@ export interface SpreadsheetGridProps {
   onActivate: (row: number, column: number) => void;
   onEditCommit: (text: string) => void;
   onEditCancel: () => void;
+  onEditChange?: (text: string) => void;
   onProjectionCells?: (cells: readonly SpreadsheetGridCell[]) => void;
+  projectWindow?: (request: SpreadsheetProjectionRequest) => Promise<{ revision: number; data: SpreadsheetGridProjection }>;
   /** 编辑框起始文本覆盖（直接打字进入编辑时 = 首个字符）。 */
   editingInitial?: string | null;
   /** 单元格右键菜单。 */
@@ -91,7 +95,9 @@ export function SpreadsheetGrid({
   onActivate,
   onEditCommit,
   onEditCancel,
+  onEditChange,
   onProjectionCells,
+  projectWindow,
   editingInitial,
   onCellContextMenu,
   onRowContextMenu,
@@ -180,8 +186,7 @@ export function SpreadsheetGrid({
     if (pendingWindow.current?.sheetId === sheetId && pendingWindow.current.revision === revision && pendingWindow.current.windowKey === windowKey) return;
     const request = { sheetId, revision, windowKey };
     pendingWindow.current = request;
-    void sdk
-      .spreadsheet(id, { sheetId, startRow, endRow, startColumn, endColumn })
+    void (projectWindow ? projectWindow({ sheetId, startRow, endRow, startColumn, endColumn }) : sdk.spreadsheet(id, { sheetId, startRow, endRow, startColumn, endColumn }))
       .then((envelope) => {
         const current = projectionScope.current;
         if (current.id !== id || current.sheetId !== sheetId || current.revision !== revision || envelope.revision !== revision) return;
@@ -215,7 +220,7 @@ export function SpreadsheetGrid({
       .finally(() => {
         if (pendingWindow.current === request) pendingWindow.current = null;
       });
-  }, [id, onProjectionCells, revision, sheetId]);
+  }, [id, onProjectionCells, projectWindow, revision, sheetId]);
 
   // Request the window that matches the current scroll offset, debounced by scroll settle.
   const currentWindowStartRow = Math.max(0, visibleStartRow - BUFFER);
@@ -260,8 +265,10 @@ export function SpreadsheetGrid({
     let cancelled = false;
     void Promise.all(offscreenAnchors.split(",").map(async (key) => {
       const [row, column] = key.split(":").map(Number);
-      const envelope = await sdk.spreadsheet(id, { sheetId, startRow: row, endRow: row + 1, startColumn: column, endColumn: column + 1 });
-      if (cancelled || envelope.revision !== revision) return;
+      const request = { sheetId, startRow: row, endRow: row + 1, startColumn: column, endColumn: column + 1 };
+      const envelope = await (projectWindow ? projectWindow(request) : sdk.spreadsheet(id, request));
+      const current = projectionScope.current;
+      if (cancelled || current.id !== id || current.sheetId !== sheetId || current.revision !== revision || envelope.revision !== revision) return;
       const next = envelope.data;
       onProjectionCells?.(next.cells);
       setCells((current) => { const result = new Map(current); for (const cell of next.cells) result.set(`${cell.address.row}:${cell.address.column}`, cell); return result; });
@@ -269,7 +276,7 @@ export function SpreadsheetGrid({
       setConditionalHits((current) => new Map([...current, ...Object.entries(next.conditionalStyles)]));
     })).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [id, onProjectionCells, sheetId, revision, offscreenAnchors]);
+  }, [id, onProjectionCells, projectWindow, sheetId, revision, offscreenAnchors]);
 
   // Column header and row header strips mirror the body scroll offset.
   const columnHeaderOffset = scroll.left;
@@ -461,7 +468,9 @@ export function SpreadsheetGrid({
                         cellRef={cellRef(row, column)}
                         onCommit={onEditCommit}
                         onCancel={onEditCancel}
+                        onChange={onEditChange}
                         initial={editingInitial ?? content}
+                        saving={!canEdit}
                       />
                     : <span className={`ss-grid__value${computed?.type === "error" ? " ss-grid__error" : ""}`}>{content}</span>}
                 </div>
@@ -501,14 +510,19 @@ function EditOverlay({
   cellRef,
   onCommit,
   onCancel,
+  onChange,
   initial,
+  saving,
 }: {
   cellRef: string;
   onCommit: (text: string) => void;
   onCancel: () => void;
+  onChange?: (text: string) => void;
   initial: string;
+  saving: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
@@ -518,9 +532,14 @@ function EditOverlay({
       ref={inputRef}
       className="ss-grid__editor"
       defaultValue={initial}
+      onChange={event => onChange?.(event.currentTarget.value)}
+      readOnly={saving}
       data-cell-ref={cellRef}
       onBlur={() => onCommit(inputRef.current?.value ?? "")}
+      onCompositionStart={() => { composingRef.current = true; }}
+      onCompositionEnd={() => { composingRef.current = false; }}
       onKeyDown={(event) => {
+        if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         if (event.key === "Enter") {
           event.preventDefault();
           onCommit(inputRef.current?.value ?? "");

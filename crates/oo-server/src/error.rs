@@ -43,10 +43,23 @@ pub enum AppError {
     Store(#[from] crate::store::StoreError),
 
     #[error("数据库错误：{0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[source] sqlx::Error),
 
     #[error("内部错误：{0}")]
     Internal(String),
+}
+
+impl From<sqlx::Error> for AppError {
+    fn from(error: sqlx::Error) -> Self {
+        match error {
+            sqlx::Error::InvalidArgument(message)
+                if message == crate::db::INVALID_ATTACHMENT_REFERENCE =>
+            {
+                Self::BadRequest(message)
+            }
+            other => Self::Database(other),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

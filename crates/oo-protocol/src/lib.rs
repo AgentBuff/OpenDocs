@@ -35,6 +35,8 @@ pub const PRESENTATION_HISTORY_TYPE_ID: &str = "presentation.history";
 /// Server-authoritative Mindmap undo/redo intent. The server reconstructs the
 /// typed graph journal from the durable semantic command record.
 pub const MINDMAP_HISTORY_TYPE_ID: &str = "mindmap.history";
+/// Server-authoritative Whiteboard undo/redo intent.
+pub const WHITEBOARD_HISTORY_TYPE_ID: &str = "whiteboard.history";
 /// Server-authoritative Spreadsheet history command type.
 ///
 /// Same intent-only contract as [`PRESENTATION_HISTORY_TYPE_ID`]: the server
@@ -483,6 +485,26 @@ impl MindmapHistoryOperation {
             command_id: command_id.into(),
             type_id: MINDMAP_HISTORY_TYPE_ID.to_string(),
             payload: serde_json::to_value(self).expect("mindmap history is serializable"),
+        }
+    }
+
+    pub fn from_record(record: &CommandRecord) -> Result<Self, serde_json::Error> {
+        serde_json::from_value(record.payload.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhiteboardHistoryOperation {
+    pub action: HistoryAction,
+}
+
+impl WhiteboardHistoryOperation {
+    pub fn command_record(&self, command_id: impl Into<String>) -> CommandRecord {
+        CommandRecord {
+            command_id: command_id.into(),
+            type_id: WHITEBOARD_HISTORY_TYPE_ID.to_string(),
+            payload: serde_json::to_value(self).expect("whiteboard history is serializable"),
         }
     }
 

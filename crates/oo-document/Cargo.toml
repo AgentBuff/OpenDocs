@@ -14,3 +14,7 @@ thiserror = { workspace = true }
 [[bench]]
 name = "engine"
 harness = false
+
+[[bench]]
+name = "print_projection"
+harness = false

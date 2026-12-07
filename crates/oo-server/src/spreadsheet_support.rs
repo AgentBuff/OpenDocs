@@ -122,7 +122,12 @@ pub async fn submit_transaction(
         .enumerate()
         .map(|(index, mutation)| {
             Ok(DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &index.to_string(),
+                ),
                 type_id: event_type_id(mutation).into(),
                 payload: event_payload(mutation),
             })
@@ -307,14 +312,24 @@ async fn submit_history_transaction(
         .enumerate()
         .map(|(index, mutation)| {
             Ok(DomainEventRecord {
-                event_id: format!("{transaction_id}:{revision}:{index}"),
+                event_id: crate::events::transaction_event_id(
+                    &id,
+                    &transaction_id,
+                    revision as u64,
+                    &index.to_string(),
+                ),
                 type_id: event_type_id(mutation).into(),
                 payload: event_payload(mutation),
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     events.push(DomainEventRecord {
-        event_id: format!("{transaction_id}:{revision}:history"),
+        event_id: crate::events::transaction_event_id(
+            &id,
+            &transaction_id,
+            revision as u64,
+            "history",
+        ),
         type_id: "spreadsheet.historyApplied".into(),
         payload: serde_json::json!({
             "action": match history.action {
@@ -411,39 +426,7 @@ fn spreadsheet_command_from_record(record: CommandRecord) -> Result<SpreadsheetC
     }
     let command: SpreadsheetCommand = serde_json::from_value(record.payload)
         .map_err(|error| AppError::BadRequest(format!("Spreadsheet command 无效：{error}")))?;
-    let expected_type_id = match &command {
-        SpreadsheetCommand::CreateSheet { .. } => "spreadsheet.createSheet",
-        SpreadsheetCommand::RenameSheet { .. } => "spreadsheet.renameSheet",
-        SpreadsheetCommand::DeleteSheet { .. } => "spreadsheet.deleteSheet",
-        SpreadsheetCommand::SetCell { .. } => "spreadsheet.setCell",
-        SpreadsheetCommand::SetCellStyle { .. } => "spreadsheet.setCellStyle",
-        SpreadsheetCommand::SetRowLayout { .. } => "spreadsheet.setRowLayout",
-        SpreadsheetCommand::SetSheetMetadata { .. } => "spreadsheet.setSheetMetadata",
-        SpreadsheetCommand::ClearCell { .. } => "spreadsheet.clearCell",
-        SpreadsheetCommand::InsertRows { .. } => "spreadsheet.insertRows",
-        SpreadsheetCommand::DeleteRows { .. } => "spreadsheet.deleteRows",
-        SpreadsheetCommand::InsertColumns { .. } => "spreadsheet.insertColumns",
-        SpreadsheetCommand::DeleteColumns { .. } => "spreadsheet.deleteColumns",
-        SpreadsheetCommand::MergeCells { .. } => "spreadsheet.mergeCells",
-        SpreadsheetCommand::UnmergeCells { .. } => "spreadsheet.unmergeCells",
-        SpreadsheetCommand::SortRange { .. } => "spreadsheet.sortRange",
-        SpreadsheetCommand::FormatRange { .. } => "spreadsheet.formatRange",
-        SpreadsheetCommand::ClearRange { .. } => "spreadsheet.clearRange",
-        SpreadsheetCommand::ReplaceRange { .. } => "spreadsheet.replaceRange",
-        SpreadsheetCommand::PasteRange { .. } => "spreadsheet.pasteRange",
-        SpreadsheetCommand::FillRange { .. } => "spreadsheet.fillRange",
-        SpreadsheetCommand::SetFreezePane { .. } => "spreadsheet.setFreezePane",
-        SpreadsheetCommand::SetAutoFilter { .. } => "spreadsheet.setAutoFilter",
-        SpreadsheetCommand::UpsertFilterColumn { .. } => "spreadsheet.upsertFilterColumn",
-        SpreadsheetCommand::ClearFilterColumn { .. } => "spreadsheet.clearFilter",
-        SpreadsheetCommand::SetCalculationMode { .. } => "spreadsheet.setCalculationMode",
-        SpreadsheetCommand::SetRowDimensions { .. } => "spreadsheet.setRowDimensions",
-        SpreadsheetCommand::SetColumnDimensions { .. } => "spreadsheet.setColumnDimensions",
-        SpreadsheetCommand::UpsertConditionalFormat { .. } => "spreadsheet.upsertConditionalFormat",
-        SpreadsheetCommand::DeleteConditionalFormat { .. } => "spreadsheet.deleteConditionalFormat",
-        SpreadsheetCommand::UpsertDataValidation { .. } => "spreadsheet.upsertDataValidation",
-        SpreadsheetCommand::DeleteDataValidation { .. } => "spreadsheet.deleteDataValidation",
-    };
+    let expected_type_id = command.type_id();
     if record.type_id != expected_type_id {
         return Err(AppError::BadRequest(format!(
             "命令 typeId {} 与 payload 不符，应为 {expected_type_id}",

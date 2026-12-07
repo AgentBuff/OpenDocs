@@ -23,6 +23,7 @@ export function BlockMenu({
   onLink,
   onInsertTable,
   onInsertImage,
+  onInsertAttachment,
   onInsertQuote,
   onInsertCallout,
   onInsertTodo,
@@ -41,12 +42,14 @@ export function BlockMenu({
   onLink: () => void;
   onInsertTable: (rows: number, columns: number) => void;
   onInsertImage: (file: File) => Promise<void> | void;
+  onInsertAttachment: (file: File) => Promise<void> | void;
   onInsertQuote: () => void;
   onInsertCallout: () => void;
   onInsertTodo: () => void;
   onInsertCode: () => void;
   onDivider: () => void;
 }) {
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const kind = block.kind.type === "heading" ? `heading-${block.kind.level}` : block.kind.type;
   const styleButton = (value: string, label: string, content: ReactNode) => (
@@ -102,6 +105,7 @@ export function BlockMenu({
       <section className="block-row__menu-section" aria-label="插入">
         <div className="block-row__menu-title">插入</div>
         <div className="block-row__menu-list">
+          <button className="block-row__menu-item" type="button" role="menuitem" onClick={() => attachmentInputRef.current?.click()}><Icon name="attachment" /><span>附件</span></button>
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={() => imageInputRef.current?.click()}><Icon name="image" /><span>图片</span></button>
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onLink}><Icon name="link" /><span>链接块</span></button>
           <TableInsertPicker variant="menu" onSelect={onInsertTable} />
@@ -111,6 +115,20 @@ export function BlockMenu({
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertCode}><Icon name="code" /><span>代码块</span></button>
         </div>
       </section>
+      <input
+        ref={attachmentInputRef}
+        type="file"
+        className="sr-only"
+        tabIndex={-1}
+        aria-label="在此处上传附件"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (!file) return;
+          onClose();
+          void onInsertAttachment(file);
+        }}
+      />
       <input
         ref={imageInputRef}
         className="sr-only"

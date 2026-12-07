@@ -2,7 +2,7 @@
 
 import { parseCommitResult, parseSnapshot } from "@open-office/schema/artifact";
 import { DOCUMENT_HISTORY_TYPE_ID, MINDMAP_HISTORY_TYPE_ID } from "@open-office/schema/artifact";
-import { ArtifactApiClient, parseArtifactMeta } from "@open-office/schema/api";
+import { ArtifactApiClient, parseArtifactMeta, parseCapabilityCatalog } from "@open-office/schema/api";
 import type { EventRequest, ProjectionRequest } from "@open-office/schema/api";
 import type { ArtifactMeta as SharedArtifactMeta } from "@open-office/schema/api";
 import type {
@@ -17,7 +17,13 @@ export type DocumentMeta = SharedArtifactMeta;
 
 export type ArtifactMeta = DocumentMeta;
 
+import { cacheRead, cachedRead, forgetCachedRead } from "./runtime/offlineReadCache.js";
 const typedArtifactApi = new ArtifactApiClient();
+function rememberMeta(value: unknown): ArtifactMeta {
+  const meta = parseArtifactMeta(value, "artifact meta");
+  cacheRead(`meta:${meta.id}`, meta);
+  return meta;
+}
 
 /** 一批可重放的编辑变更，按服务端 revision 严格排序。 */
 export interface DocumentCommitResult extends CommitResult {
@@ -98,7 +104,7 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   /** Read-only projections use the framework-free schema client boundary. */
-  capabilities: () => typedArtifactApi.capabilities(),
+  capabilities: () => cachedRead("capabilities", () => typedArtifactApi.capabilities(), parseCapabilityCatalog),
   outline: (id: string, options?: ProjectionRequest) => typedArtifactApi.outline(id, options),
   listBlocks: (id: string, options?: ProjectionRequest) => typedArtifactApi.blocks(id, options),
   block: (id: string, blockId: string, options?: ProjectionRequest) => typedArtifactApi.block(id, blockId, options),
@@ -110,6 +116,19 @@ export const api = {
   documentPresence: (id: string) => typedArtifactApi.documentPresence(id),
   updateDocumentPresence: (id: string, sessionId: string, update: Parameters<typeof typedArtifactApi.updateDocumentPresence>[2]) =>
     typedArtifactApi.updateDocumentPresence(id, sessionId, update),
+  documentAccess: async (id: string) => {
+    const data = await request<{ artifactId: string; title: string; kind: string; role: "owner" | "editor" | "viewer" }>(`/api/artifacts/${encodeURIComponent(id)}/access`);
+    if (data.artifactId !== id || data.kind !== "document" || typeof data.title !== "string" || !["owner","editor","viewer"].includes(data.role)) throw new Error("文档访问信息无效");
+    return data;
+  },
+  documentCollaborators: async (id: string) => {
+    const data = await request<{ collaborators: { userId: string; role: "editor" | "viewer" }[] }>(`/api/artifacts/${encodeURIComponent(id)}/collaborators`);
+    if (!Array.isArray(data.collaborators) || !data.collaborators.every(item => typeof item?.userId === "string" && ["viewer","editor"].includes(item.role))) throw new Error("协作者信息无效");
+    return data.collaborators;
+  },
+  setDocumentCollaborator: (id: string, user: string, role: "editor" | "viewer" | null) =>
+    request<void>(`/api/artifacts/${encodeURIComponent(id)}/collaborators/${encodeURIComponent(user)}`, role
+      ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }) } : { method: "DELETE" }),
   documentReviews: (id: string) => typedArtifactApi.documentReviews(id),
   createDocumentReview: (id: string, review: Parameters<typeof typedArtifactApi.createDocumentReview>[1]) =>
     typedArtifactApi.createDocumentReview(id, review),
@@ -117,8 +136,8 @@ export const api = {
     typedArtifactApi.createDocumentSuggestion(id, suggestion),
   replyDocumentReview: (id: string, threadId: string, message: Parameters<typeof typedArtifactApi.replyDocumentReview>[2]) =>
     typedArtifactApi.replyDocumentReview(id, threadId, message),
-  updateDocumentReview: (id: string, threadId: string, state: Parameters<typeof typedArtifactApi.updateDocumentReview>[2]) =>
-    typedArtifactApi.updateDocumentReview(id, threadId, state),
+  updateDocumentReview: (...args: Parameters<typeof typedArtifactApi.updateDocumentReview>) =>
+    typedArtifactApi.updateDocumentReview(...args),
   presentationOutline: (id: string, options?: Parameters<typeof typedArtifactApi.presentationOutline>[1]) => typedArtifactApi.presentationOutline(id, options),
   presentationSlide: (id: string, slideId: string, options?: Parameters<typeof typedArtifactApi.presentationSlide>[2]) => typedArtifactApi.presentationSlide(id, slideId, options),
   events: (id: string, options?: EventRequest) => typedArtifactApi.events(id, options),
@@ -126,12 +145,19 @@ export const api = {
   deleteAsset: (id: string, assetId: string) => typedArtifactApi.deleteAsset(id, assetId),
   assetUrl: (id: string, assetId: string) => typedArtifactApi.assetUrl(id, assetId),
 
-  listArtifacts: () => typedArtifactApi.listArtifacts(),
+  listArtifacts: () => cachedRead("artifact-list", async () => (await typedArtifactApi.listArtifacts()).map(rememberMeta), value => {
+    if (!Array.isArray(value)) throw new Error("文件列表缓存无效");
+    return value.map(item => parseArtifactMeta(item, "cached artifact"));
+  }),
 
   listDocuments: () =>
     api.listArtifacts().then((artifacts) => artifacts.filter((artifact) => artifact.kind === "document")),
 
-  getMeta: (id: string) => request<unknown>(`/api/artifacts/${id}`).then((value) => parseArtifactMeta(value, "artifact meta")),
+  getMeta: (id: string) => cachedRead(`meta:${id}`, () => request<unknown>(`/api/artifacts/${id}`).then(rememberMeta), value => {
+    const meta = parseArtifactMeta(value, "cached artifact meta");
+    if (meta.id !== id) throw new Error("文件信息缓存与当前文档不符");
+    return meta;
+  }),
 
   /** 创建指定类型的空白 Artifact；kind 是资源协议的一部分，不通过标题推断。 */
   create: (kind: ArtifactKind = "document", title?: string) =>
@@ -139,15 +165,15 @@ export const api = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind, title }),
-    }).then((value) => parseArtifactMeta(value, "created artifact")),
+    }).then(rememberMeta),
 
   /** 重命名或收藏。 */
-  patch: (id: string, changes: { title?: string; starred?: boolean }) =>
+  patch: (id: string, changes: { title?: string; expectedTitle?: string; starred?: boolean }) =>
     request<unknown>(`/api/artifacts/${id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(changes),
-    }).then((value) => parseArtifactMeta(value, "patched artifact")),
+    }).then(rememberMeta),
 
   /** 新的版本化 Artifact 快照入口；网络 JSON 先经过结构校验再交给业务层。 */
   getArtifact: async (id: string) =>
@@ -239,7 +265,11 @@ export const api = {
     return request<unknown>("/api/artifacts/import", { method: "POST", body: form }).then(parseImportResult);
   },
 
-  remove: (id: string) => request<void>(`/api/artifacts/${id}`, { method: "DELETE" }),
+  remove: async (id: string) => {
+    await request<void>(`/api/artifacts/${id}`, { method: "DELETE" });
+    forgetCachedRead(`meta:${id}`);
+    forgetCachedRead("artifact-list");
+  },
 };
 
 export interface ImportResult {

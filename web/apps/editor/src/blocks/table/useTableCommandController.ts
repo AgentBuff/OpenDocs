@@ -1,16 +1,17 @@
-import { useCallback, useMemo, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 
 import type { TableBlock } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { restoreTableCellTextSelection, type TableCellTextSelection } from "../../utils/blockSelection.js";
 import { tableCommandSelection, tableTextAttrsToInlinePatch } from "./commands.js";
+import { concatRichText, sliceRichText } from "../richText.js";
+import { readTextClipboard, writeTextClipboard } from "../clipboard.js";
 import {
   canMergeTableSelection,
-  columnIndexForSelection,
+  tableAxisSpan,
   mergedRangeForSelection,
   mergeableTableRange,
-  rowIndexForSelection,
   tableCellTextSelectionFormatState,
   tableSelectionFormatState,
   tableSelectionText,
@@ -41,6 +42,7 @@ export function useTableCommandController({
   table,
   selection,
   cellTextSelection,
+  pasteTextSelection,
   session,
   rootRef,
   commitSelection,
@@ -50,56 +52,86 @@ export function useTableCommandController({
   table: TableBlock | null;
   selection: TableSelection | null;
   cellTextSelection: TableCellTextSelection | null;
+  pasteTextSelection?: TableCellTextSelection | null;
   session: BlockSessionApi;
   rootRef: RefObject<HTMLDivElement | null>;
   commitSelection: (selection: TableSelection | null) => TableSelection | null;
   onDismiss: () => void;
 }) {
+  const [clipboardError, setClipboardError] = useState<string | null>(null);
+  const clipboardPending = useRef(false);
   const splitRange = useMemo(() => table ? mergedRangeForSelection(table, selection) : null, [selection, table]);
   const canMerge = useMemo(() => table ? canMergeTableSelection(table, selection) : false, [selection, table]);
   const formatState = useMemo(() => table
     ? tableCellTextSelectionFormatState(table, cellTextSelection) ?? tableSelectionFormatState(table, selection)
     : EMPTY_TABLE_FORMAT_STATE, [cellTextSelection, selection, table]);
 
-  const insertAtSelection = useCallback((direction: "before" | "after") => {
-    if (!table || !selection || (selection.kind !== "row" && selection.kind !== "column")) return;
-    const index = selection.kind === "row"
-      ? rowIndexForSelection(table, selection)
-      : columnIndexForSelection(table, selection);
-    if (index === null) return;
-    const boundaryIndex = index + (direction === "after" ? 1 : 0);
-    if (selection.kind === "row") session.insertTableRow(blockId, boundaryIndex);
-    else session.insertTableColumn(blockId, boundaryIndex);
+  const insertAtSelection = useCallback((direction: "before" | "after", axis: "row" | "column" = selection?.kind === "column" ? "column" : "row") => {
+    if (!table || !selection) return;
+    const span = tableAxisSpan(table, selection, axis);
+    if (!span) return;
+    const index = direction === "before" ? span[0] : span[1] + 1;
+    if (axis === "row") session.insertTableRow(blockId, index);
+    else session.insertTableColumn(blockId, index);
     onDismiss();
   }, [blockId, onDismiss, selection, session, table]);
 
-  const deleteSelection = useCallback(() => {
-    if (!table || !selection || (selection.kind !== "row" && selection.kind !== "column")) return;
-    const index = selection.kind === "row"
-      ? rowIndexForSelection(table, selection)
-      : columnIndexForSelection(table, selection);
-    if (index === null) return;
-    if (selection.kind === "row") session.deleteTableRow(blockId, index);
-    else session.deleteTableColumn(blockId, index);
-    commitSelection(null);
-    onDismiss();
+  const deleteSelection = useCallback((axis: "row" | "column") => {
+    if (!table || !selection) return;
+    const span = tableAxisSpan(table, selection, axis);
+    const items = axis === "row" ? table.rows : table.columns;
+    if (!span || span[1] - span[0] + 1 >= items.length) return;
+    const commands = items.slice(span[0], span[1] + 1).reverse().map(({ id }) => axis === "row"
+      ? { type: "deleteTableRow" as const, blockId, rowId: id }
+      : { type: "deleteTableColumn" as const, blockId, columnId: id });
+    if (session.applyTableProperties(blockId, JSON.stringify(table), commands)) {
+      commitSelection(null);
+      onDismiss();
+    }
   }, [blockId, commitSelection, onDismiss, selection, session, table]);
 
   const copySelection = useCallback(async () => {
-    if (!table || !selection) return;
+    if (!table || !selection || clipboardPending.current) return;
+    clipboardPending.current = true;
+    setClipboardError(null);
     try {
-      await navigator.clipboard?.writeText(tableSelectionText(table, selection));
+      const cell = cellTextSelection && table.rows.find((row) => row.id === cellTextSelection.rowId)?.cells.find((item) => item.id === cellTextSelection.cellId);
+      const content = cell && cellTextSelection ? sliceRichText(cell.content, cellTextSelection.start, cellTextSelection.end) : undefined;
+      await writeTextClipboard(content?.text ?? tableSelectionText(table, selection), content);
+      onDismiss();
     } catch {
-      // Clipboard permission is optional. A denied write must not invalidate
-      // the table selection or block the follow-up command.
-    }
-    onDismiss();
-  }, [onDismiss, selection, table]);
+      setClipboardError("复制失败，请检查剪贴板权限或使用键盘复制。");
+    } finally { clipboardPending.current = false; }
+  }, [cellTextSelection, onDismiss, selection, table]);
 
-  const cutSelection = useCallback(() => {
-    void copySelection();
-    deleteSelection();
-  }, [copySelection, deleteSelection]);
+  const cutSelection = useCallback(async () => {
+    if (!table || !selection || clipboardPending.current) return;
+    clipboardPending.current = true;
+    setClipboardError(null);
+    try {
+      const original = JSON.stringify(table);
+      const cell = cellTextSelection && table.rows.find((row) => row.id === cellTextSelection.rowId)?.cells.find((item) => item.id === cellTextSelection.cellId);
+      const content = cell && cellTextSelection ? sliceRichText(cell.content, cellTextSelection.start, cellTextSelection.end) : undefined;
+      await writeTextClipboard(content?.text ?? tableSelectionText(table, selection), content);
+      const current = session.projection.getBlock(blockId)?.data;
+      if (current?.type !== "table" || JSON.stringify(current.data) !== original) {
+        setClipboardError("表格已变化，已复制原选区，请重新选择后剪切。");
+        return;
+      }
+      if (cell && cellTextSelection) {
+        session.updateTableCell(blockId, cellTextSelection.rowId, cell.id, concatRichText(
+          sliceRichText(cell.content, 0, cellTextSelection.start),
+          sliceRichText(cell.content, cellTextSelection.end, Array.from(cell.content.text).length),
+        ), false);
+      } else {
+        // Cutting contents must preserve the table structure and stable IDs.
+        session.clearTableCells(blockId, selection);
+      }
+      onDismiss();
+    } catch {
+      setClipboardError("剪切失败，原内容已保留。请检查剪贴板权限。");
+    } finally { clipboardPending.current = false; }
+  }, [blockId, cellTextSelection, onDismiss, selection, session, table]);
 
   const mergeSelection = useCallback(() => {
     if (!table) return;
@@ -111,6 +143,29 @@ export function useTableCommandController({
     commitSelection({ kind: "range", ...range });
     onDismiss();
   }, [blockId, canMerge, commitSelection, onDismiss, selection, session, table]);
+
+  const pasteSelection = useCallback(async () => {
+    if (!table || !selection || clipboardPending.current) return;
+    clipboardPending.current = true;
+    setClipboardError(null);
+    const original = JSON.stringify(table);
+    try {
+      const { text } = await readTextClipboard(true);
+      if (!text) throw new Error("剪贴板中没有可粘贴的文字");
+      const current = session.projection.getBlock(blockId)?.data;
+      if (current?.type !== "table" || JSON.stringify(current.data) !== original) throw new Error("表格已变化，请重新选择后粘贴，原内容已保留");
+      const cell = pasteTextSelection && table.rows.find((row) => row.id === pasteTextSelection.rowId)?.cells.find((item) => item.id === pasteTextSelection.cellId);
+      if (cell && pasteTextSelection && !text.includes("\t")) {
+        session.updateTableCell(blockId, pasteTextSelection.rowId, cell.id, concatRichText(
+          sliceRichText(cell.content, 0, pasteTextSelection.start), { text, runs: [] },
+          sliceRichText(cell.content, pasteTextSelection.end, Array.from(cell.content.text).length),
+        ), false);
+      } else if (!session.pasteTableCells(blockId, selection, text)) return;
+      onDismiss();
+    } catch (error) {
+      setClipboardError(error instanceof Error ? error.message : "读取剪贴板失败，原内容已保留。请使用键盘粘贴。");
+    } finally { clipboardPending.current = false; }
+  }, [blockId, onDismiss, pasteTextSelection, selection, session, table]);
 
   const splitSelection = useCallback(() => {
     if (!splitRange) return;
@@ -155,12 +210,14 @@ export function useTableCommandController({
   }, [blockId, cellTextSelection, onDismiss, rootRef, selection, session]);
 
   return {
+    clipboardError,
     canMerge,
     canSplit: splitRange !== null,
     formatState,
     insertAtSelection,
     deleteSelection,
     copySelection,
+    pasteSelection,
     cutSelection,
     mergeSelection,
     splitSelection,

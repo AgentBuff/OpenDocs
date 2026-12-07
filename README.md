@@ -34,4 +34,14 @@ request carrying it is rejected, so the switch has to be explicit.
 See [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture and
 contribution conventions.
 
+## Online documents
+
+Owners can grant viewer or editor access by user ID from the Share panel, then copy the document link. The server checks the recipient's current identity when the link opens. The local identity configuration above also applies to shared links.
+
+The review panel supports comments across paragraphs and visible table cells. For a suggestion across multiple targets, enter one replacement line per target. Accepting it preserves the paragraph and cell structure and commits one revision. Comments, replies and review decisions survive a disconnect and retry on reconnection.
+
+Choose **Insert → Attachment** to put a file in the document as a separate block. Editors and viewers can download the original file after reopening the document. DOCX exports include the filename. The binary is available from the online document.
+
+Open **Pagination preview** to see how the current text wraps on each section’s paper size. Use the arrow keys to inspect page breaks, headers and page numbers. Print from the preview to use those page breaks in the browser’s print or PDF dialog. DOCX downloads display format differences reported by the exporter.
+
 中文版本：[README.zh-CN.md](README.zh-CN.md)

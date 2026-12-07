@@ -1,38 +1,25 @@
 {
   "type": "object",
   "required": [
-    "blockId",
-    "start",
-    "end",
-    "revision"
+    "version",
+    "revision",
+    "ranges"
   ],
   "properties": {
-    "blockId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
-    },
-    "rowId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
-    },
-    "cellId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
-    },
-    "start": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "end": {
-      "type": "integer",
-      "minimum": 0
+    "version": {
+      "const": 2
     },
     "revision": {
       "type": "integer",
       "minimum": 0
+    },
+    "ranges": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/components/schemas/DocumentReviewRange"
+      }
     }
   },
   "additionalProperties": false

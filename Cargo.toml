@@ -5,6 +5,7 @@ members = [
     "crates/oo-protocol",
     "crates/oo-document",
     "crates/oo-document-wasm",
+    "crates/oo-artifact-wasm",
     "crates/oo-docx",
     "crates/oo-spreadsheet",
     "crates/oo-xlsx",

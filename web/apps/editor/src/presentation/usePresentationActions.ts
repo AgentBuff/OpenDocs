@@ -103,8 +103,8 @@ export function usePresentationActions({
     node: PresentationV5Node,
     action: BuiltinPresentationNodeAction,
     value?: unknown,
-  ) => {
-    if (!slide || !data) return;
+  ): Promise<boolean> => {
+    if (!slide || !data) return Promise.resolve(false);
     const context = createNodeContext({
       artifactId,
       revision: data.revision,
@@ -116,9 +116,11 @@ export function usePresentationActions({
     });
     try {
       const commands = presentationNodeUiRegistry.mapAction(action, { context, value });
-      if (commands.length > 0) void submit(presentationSemanticInputs(commands));
+      if (commands.length > 0) return submit(presentationSemanticInputs(commands));
+      return Promise.resolve(true);
     } catch (reason) {
       setError(presentationErrorMessage(reason));
+      return Promise.resolve(false);
     }
   }, [artifactId, availableCapabilities, data, editingNodeId, selectedNodeIds, setError, slide, submit]);
 
@@ -376,12 +378,14 @@ export function usePresentationActions({
     setDeckInspectorOpen(true);
   }, [data, setDeckInspectorOpen, setEditingNodeId, setInspectorOpen, setSelectedNodeId, setSelectedNodeIds, setSlideInspectorOpen]);
 
-  const saveText = useCallback((node: PresentationV5Node, body: PresentationV5RichText) => {
-    if (!slide || node.kind.type !== "text") return;
-    setEditingNodeId(null);
-    if (JSON.stringify(node.kind.data.frame.body) !== JSON.stringify(body)) {
-      submitNodeAction(node, "text.content", body);
+  const saveText = useCallback(async (node: PresentationV5Node, body: PresentationV5RichText) => {
+    if (!slide || node.kind.type !== "text") return false;
+    if (JSON.stringify(node.kind.data.frame.body) === JSON.stringify(body)
+      || await submitNodeAction(node, "text.content", body)) {
+      setEditingNodeId((current) => current === node.id ? null : current);
+      return true;
     }
+    return false;
   }, [setEditingNodeId, slide, submitNodeAction]);
 
   return {

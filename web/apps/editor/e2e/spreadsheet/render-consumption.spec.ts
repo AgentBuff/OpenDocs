@@ -69,31 +69,58 @@ test.describe("Spreadsheet render consumption", () => {
     await expect(a1).toHaveCSS("color", "rgb(245, 63, 63)");
   });
 
-  test("boots and commits through structure plus bounded viewport projections only", async ({ page }) => {
+  test("boots from a canonical offline snapshot and renders bounded local viewport projections", async ({ page, request }) => {
+    const transactionId = crypto.randomUUID();
+    const seeded = await request.post(`http://127.0.0.1:8788/api/artifacts/${artifactId}/transactions`, {
+      headers: { "If-Match": '"1"', "x-transaction-id": transactionId },
+      data: { protocolVersion: 1, artifactId, baseRevision: 1, transactionId, intentId: crypto.randomUUID(), actorId: "e2e", origin: "local", commands: [{
+        commandId: crypto.randomUUID(), typeId: "spreadsheet.setCell",
+        payload: { type: "setCell", sheetId: "sheet-1", row: 999, column: 0, value: "far canonical cell", formula: null, attrs: {} },
+      }] },
+    });
+    expect(seeded.ok(), await seeded.text()).toBeTruthy();
     const snapshotRequests: string[] = [];
-    const projectionResponses: Array<{ url: string; size: number }> = [];
+    const projectionRequests: string[] = [];
+    const transactionRequests: Array<{ commands: Array<{ typeId: string }> }> = [];
     page.on("request", (request) => {
       if (request.url().includes(`/api/artifacts/${artifactId}/snapshot`)) snapshotRequests.push(request.url());
-    });
-    page.on("response", async (response) => {
-      if (!response.url().includes(`/api/artifacts/${artifactId}/projection/spreadsheet`)) return;
-      projectionResponses.push({ url: response.url(), size: (await response.body()).byteLength });
+      if (request.url().includes(`/api/artifacts/${artifactId}/projection/spreadsheet`)) projectionRequests.push(request.url());
+      if (request.url().endsWith(`/api/artifacts/${artifactId}/transactions`) && request.method() === "POST") transactionRequests.push(request.postDataJSON());
     });
 
     await page.goto(`/?doc=${artifactId}`);
     const a1 = page.locator("[data-cell='0:0']");
     await expect(a1).toBeVisible();
-    await expect.poll(() => projectionResponses.some((entry) => entry.url.includes("sheetId="))).toBe(true);
-    expect(snapshotRequests).toEqual([]);
-    expect(projectionResponses.every((entry) => entry.size < 256 * 1024)).toBe(true);
+    expect(snapshotRequests.length).toBeGreaterThan(0);
+    expect(await page.locator("[data-cell]").count()).toBeLessThan(2_000);
+    const viewport = page.locator(".ss-grid__viewport");
+    await viewport.evaluate(element => { element.scrollTop = 999 * 28; });
+    await expect(page.locator("[data-cell='999:0']")).toHaveText("far canonical cell");
+    await expect(a1).toHaveCount(0);
+    expect(await page.locator("[data-cell]").count()).toBeLessThan(2_000);
+    expect(projectionRequests).toEqual([]);
+    await viewport.evaluate(element => { element.scrollTop = 0; });
+    await expect(a1).toBeVisible();
 
     await a1.dblclick();
     const editor = page.locator("input.ss-grid__editor");
-    await editor.fill("projection-only");
+    await editor.fill("canonical local projection");
     await editor.press("Enter");
-    await expect(a1).toHaveText("projection-only");
-    await expect(page.locator(".ss__status")).toContainText("revision 2");
-    expect(snapshotRequests).toEqual([]);
-    expect(projectionResponses.filter((entry) => !entry.url.includes("?")).length).toBeGreaterThanOrEqual(2);
+    await expect(a1).toHaveText("canonical local projection");
+    await expect(page.locator(".ss__status")).toContainText("revision 3");
+    await expect.poll(() => snapshotRequests.length).toBeGreaterThanOrEqual(2);
+    expect(transactionRequests).toHaveLength(1);
+    expect(transactionRequests[0].commands).toEqual([{ typeId: "spreadsheet.setCell", commandId: expect.any(String), payload: expect.any(Object) }]);
+    await expect.poll(async () => {
+      const response = await request.get(`http://127.0.0.1:8788/api/artifacts/${artifactId}/snapshot`);
+      expect(response.ok()).toBeTruthy();
+      const { artifact } = await response.json();
+      const cells = artifact.payload.data.sheets[0].cells as Array<{ row: number; column: number; value: unknown }>;
+      return { revision: artifact.revision, edited: cells.find(cell => cell.row === 0 && cell.column === 0)?.value, far: cells.find(cell => cell.row === 999 && cell.column === 0)?.value };
+    }).toEqual({ revision: 3, edited: "canonical local projection", far: "far canonical cell" });
+    await viewport.evaluate(element => { element.scrollTop = 999 * 28; });
+    await expect(page.locator("[data-cell='999:0']")).toHaveText("far canonical cell");
+    expect(await page.locator("[data-cell]").count()).toBeLessThan(2_000);
+    expect(projectionRequests).toEqual([]);
   });
 });

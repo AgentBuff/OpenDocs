@@ -160,12 +160,25 @@ impl WhiteboardMutation {
 pub struct WhiteboardEngine {
     model: WhiteboardModel,
     revision: u64,
+    undo: Vec<WhiteboardJournalEntry>,
+    redo: Vec<WhiteboardJournalEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct WhiteboardJournalEntry {
+    commands: Vec<WhiteboardCommand>,
+    inverse_commands: Vec<WhiteboardCommand>,
 }
 
 impl WhiteboardEngine {
     pub fn new(model: WhiteboardModel, revision: u64) -> Result<Self, WhiteboardEngineError> {
         validate(&model)?;
-        Ok(Self { model, revision })
+        Ok(Self {
+            model,
+            revision,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
     }
 
     pub fn model(&self) -> &WhiteboardModel {
@@ -177,6 +190,76 @@ impl WhiteboardEngine {
     }
 
     pub fn execute(
+        &mut self,
+        batch: WhiteboardCommandBatch,
+    ) -> Result<WhiteboardChangeSet, WhiteboardEngineError> {
+        let commands = batch.commands.clone();
+        let change = self.apply_commands(batch)?;
+        self.undo.push(WhiteboardJournalEntry {
+            commands,
+            inverse_commands: inverse_commands(&change.mutations),
+        });
+        self.redo.clear();
+        Ok(change)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// History is reconstructed from trusted semantic commands by the persistence layer.
+    pub fn undo(
+        &mut self,
+        base_revision: u64,
+    ) -> Result<WhiteboardChangeSet, WhiteboardEngineError> {
+        self.require_revision(base_revision)?;
+        let entry = self
+            .undo
+            .last()
+            .ok_or(WhiteboardEngineError::NothingToUndo)?
+            .clone();
+        let change = self.apply_commands(WhiteboardCommandBatch {
+            base_revision,
+            commands: entry.inverse_commands.clone(),
+        })?;
+        self.undo.pop();
+        self.redo.push(entry);
+        Ok(change)
+    }
+
+    pub fn redo(
+        &mut self,
+        base_revision: u64,
+    ) -> Result<WhiteboardChangeSet, WhiteboardEngineError> {
+        self.require_revision(base_revision)?;
+        let entry = self
+            .redo
+            .last()
+            .ok_or(WhiteboardEngineError::NothingToRedo)?
+            .clone();
+        let change = self.apply_commands(WhiteboardCommandBatch {
+            base_revision,
+            commands: entry.commands.clone(),
+        })?;
+        self.redo.pop();
+        self.undo.push(entry);
+        Ok(change)
+    }
+
+    fn require_revision(&self, revision: u64) -> Result<(), WhiteboardEngineError> {
+        if revision != self.revision {
+            return Err(WhiteboardEngineError::RevisionConflict {
+                expected: self.revision,
+                actual: revision,
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_commands(
         &mut self,
         batch: WhiteboardCommandBatch,
     ) -> Result<WhiteboardChangeSet, WhiteboardEngineError> {
@@ -443,6 +526,67 @@ impl WhiteboardEngine {
             }
         }
     }
+}
+
+fn inverse_commands(mutations: &[WhiteboardMutation]) -> Vec<WhiteboardCommand> {
+    let mut commands = Vec::new();
+    for mutation in mutations.iter().rev() {
+        match mutation {
+            WhiteboardMutation::AddElement { element, .. } => {
+                // A new group can adopt pre-existing roots; undo must not delete those roots.
+                if !element.children.is_empty() {
+                    commands.push(WhiteboardCommand::UpdateElement {
+                        element_id: element.id.clone(),
+                        type_id: None,
+                        transform: None,
+                        attrs: None,
+                        children: Some(Vec::new()),
+                    });
+                }
+                commands.push(WhiteboardCommand::DeleteElement {
+                    element_id: element.id.clone(),
+                });
+            }
+            WhiteboardMutation::UpdateElement {
+                element_id, before, ..
+            } => commands.push(WhiteboardCommand::UpdateElement {
+                element_id: element_id.clone(),
+                type_id: Some(before.type_id.clone()),
+                transform: Some(before.transform.clone()),
+                attrs: Some(before.attrs.clone()),
+                children: Some(before.children.clone()),
+            }),
+            WhiteboardMutation::DeleteElements {
+                removed,
+                parent_id,
+                parent_children_before,
+            } => {
+                let mut ordered = removed.iter().collect::<Vec<_>>();
+                ordered.sort_by_key(|item| item.position);
+                for item in ordered {
+                    commands.push(WhiteboardCommand::AddElement {
+                        element: item.element.clone(),
+                        index: item.position,
+                    });
+                }
+                if let (Some(parent_id), Some(children)) = (parent_id, parent_children_before) {
+                    commands.push(WhiteboardCommand::UpdateElement {
+                        element_id: parent_id.clone(),
+                        type_id: None,
+                        transform: None,
+                        attrs: None,
+                        children: Some(children.clone()),
+                    });
+                }
+            }
+            WhiteboardMutation::SetCamera { before, .. } => {
+                commands.push(WhiteboardCommand::SetCamera {
+                    camera: before.clone(),
+                })
+            }
+        }
+    }
+    commands
 }
 
 fn validate(model: &WhiteboardModel) -> Result<(), WhiteboardEngineError> {
@@ -1141,6 +1285,10 @@ pub enum WhiteboardProjectionError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WhiteboardEngineError {
+    #[error("没有可撤销的白板事务")]
+    NothingToUndo,
+    #[error("没有可重做的白板事务")]
+    NothingToRedo,
     #[error("command batch 不能没有 command")]
     EmptyBatch,
     #[error("revision 冲突：服务端是 {expected}，事务基于 {actual}")]
@@ -1194,6 +1342,86 @@ mod tests {
             type_id: "shape".into(),
             ..SceneElement::default()
         }
+    }
+
+    #[test]
+    fn history_restores_deleted_subtrees_order_and_camera() {
+        let mut child = element("child");
+        child
+            .attrs
+            .insert("opaque".into(), serde_json::json!({"keep": [1,2]}));
+        let mut parent = element("parent");
+        parent.children = vec!["child".into()];
+        let initial = WhiteboardModel {
+            elements: vec![element("first"), parent, child, element("last")],
+            ..WhiteboardModel::default()
+        };
+        let mut engine = WhiteboardEngine::new(initial.clone(), 5).unwrap();
+        engine
+            .execute(WhiteboardCommandBatch {
+                base_revision: 5,
+                commands: vec![
+                    WhiteboardCommand::DeleteElement {
+                        element_id: "child".into(),
+                    },
+                    WhiteboardCommand::PanCamera { dx: 17.0, dy: -3.0 },
+                ],
+            })
+            .unwrap();
+        let after = engine.model().clone();
+        assert!(engine.can_undo());
+        assert!(engine.undo(5).is_err());
+        assert_eq!(engine.model(), &after);
+        engine.undo(6).unwrap();
+        assert_eq!(engine.model(), &initial);
+        assert!(engine.can_redo());
+        engine.redo(7).unwrap();
+        assert_eq!(engine.model(), &after);
+        engine.undo(8).unwrap();
+        engine
+            .execute(WhiteboardCommandBatch {
+                base_revision: 9,
+                commands: vec![WhiteboardCommand::PanCamera { dx: 1.0, dy: 0.0 }],
+            })
+            .unwrap();
+        assert!(!engine.can_redo());
+    }
+
+    #[test]
+    fn undo_new_group_preserves_adopted_existing_roots_and_failed_batch_keeps_redo() {
+        let initial = WhiteboardModel {
+            elements: vec![element("existing")],
+            ..WhiteboardModel::default()
+        };
+        let mut engine = WhiteboardEngine::new(initial.clone(), 0).unwrap();
+        let mut group = element("group");
+        group.children.push("existing".into());
+        engine
+            .execute(WhiteboardCommandBatch {
+                base_revision: 0,
+                commands: vec![WhiteboardCommand::AddElement {
+                    element: group,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let grouped = engine.model().clone();
+        engine.undo(1).unwrap();
+        assert_eq!(engine.model(), &initial);
+        let failed = engine.execute(WhiteboardCommandBatch {
+            base_revision: 2,
+            commands: vec![
+                WhiteboardCommand::PanCamera { dx: 8.0, dy: 0.0 },
+                WhiteboardCommand::DeleteElement {
+                    element_id: "missing".into(),
+                },
+            ],
+        });
+        assert!(failed.is_err());
+        assert_eq!(engine.model(), &initial);
+        assert_eq!(engine.revision(), 2);
+        engine.redo(2).unwrap();
+        assert_eq!(engine.model(), &grouped);
     }
 
     fn positioned_element(id: &str, x: f32, y: f32) -> SceneElement {

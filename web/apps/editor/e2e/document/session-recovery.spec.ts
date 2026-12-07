@@ -1,0 +1,269 @@
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+import {
+  createDocumentFixture, deleteFixture, openDocument, readArtifactRevision,
+  readDocumentText, waitForPersistedText, type DocumentFixture,
+} from "../support/fixtures.js";
+import { blockMenuTrigger } from "../support/selectors.js";
+
+const artifacts = "http://127.0.0.1:8788/api/artifacts";
+const paragraph = ".block-row__content";
+const richText = (text: string) => ({ text, runs: [] });
+
+async function snapshot(request: APIRequestContext, id: string) {
+  const response = await request.get(`${artifacts}/${id}/snapshot`);
+  expect(response.ok()).toBeTruthy();
+  return (await response.json()).artifact;
+}
+
+async function submit(request: APIRequestContext, id: string, revision: number, commands: unknown[]) {
+  const transactionId = crypto.randomUUID();
+  const response = await request.post(`${artifacts}/${id}/transactions`, {
+    headers: { "if-match": `"${revision}"`, "x-transaction-id": transactionId },
+    data: {
+      protocolVersion: 1, artifactId: id, baseRevision: revision,
+      transactionId, intentId: crypto.randomUUID(), actorId: "concurrent-editor", origin: "local",
+      commands: commands.map((payload: any) => ({ commandId: crypto.randomUUID(), typeId: `document.${payload.type}`, payload })),
+    },
+  });
+  expect(response.ok(), await response.text()).toBeTruthy();
+}
+
+async function acceptDeparture(page: Page) {
+  page.on("dialog", (dialog) => void dialog.accept());
+}
+
+test.describe("Document exclusive history, conflicts, and durable autosave", () => {
+  let fixture: DocumentFixture;
+
+  test.beforeEach(async ({ request }) => { fixture = await createDocumentFixture(request, "E2E session recovery"); });
+  test.afterEach(async ({ request }) => { await deleteFixture(request, fixture); });
+
+  test("locks native text and table input for the entire undo request and resumes editing afterwards", async ({ page, request }) => {
+    await openDocument(page, fixture.artifactId);
+    await page.locator(paragraph).first().fill("SAVED_BEFORE_UNDO");
+    await waitForPersistedText(request, fixture.artifactId, "SAVED_BEFORE_UNDO");
+    await blockMenuTrigger(page, "打开块菜单").click();
+    await page.getByLabel("插入表格").click();
+    await page.getByRole("gridcell", { name: "2行2列表格" }).click();
+    const cells = page.locator(".block-table__cell");
+    await cells.first().fill("saved table");
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    let pending = false;
+    await page.route("**/transactions", async (route) => {
+      if (route.request().postDataJSON()?.origin === "undo") { pending = true; await barrier; }
+      await route.continue();
+    });
+    try {
+      await page.locator(paragraph).first().press("ControlOrMeta+z");
+      await expect.poll(() => pending).toBe(true);
+      await expect(page.locator(paragraph).first()).toHaveAttribute("contenteditable", "false");
+      await expect(cells.first()).toHaveAttribute("contenteditable", "false");
+      const accepted = await page.locator(paragraph).first().evaluate((element) => element.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: "LOST_INPUT", inputType: "insertText" })));
+      expect(accepted).toBe(false);
+      await page.locator(paragraph).first().press("x");
+      await expect(page.locator(paragraph).first()).toContainText("SAVED_BEFORE_UNDO");
+      release();
+      await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+      await expect(page.locator(paragraph).first()).toHaveAttribute("contenteditable", "true");
+      await page.locator(paragraph).first().fill("AFTER_UNDO");
+      await waitForPersistedText(request, fixture.artifactId, "AFTER_UNDO");
+      expect(await readDocumentText(request, fixture.artifactId)).not.toContain("LOST_INPUT");
+    } finally { release(); }
+  });
+
+  test("recovers text refreshed before autosave using the original transaction id", async ({ page, request }) => {
+    await openDocument(page, fixture.artifactId);
+    await page.locator(paragraph).first().fill("UNSAVED_REFRESH_SURVIVOR");
+    const transactionId = await page.evaluate((id) => {
+      const owner = sessionStorage.getItem("open-office:document-draft-owner:v1")!;
+      const manifest = localStorage.getItem(`open-office:document-draft:v1:${encodeURIComponent(id)}:${encodeURIComponent(owner)}`);
+      return JSON.parse(manifest!).transactions[0].envelope.transactionId as string;
+    }, fixture.artifactId);
+    const submittedIds: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/transactions")) submittedIds.push(request.postDataJSON().transactionId);
+    });
+    await acceptDeparture(page);
+    await page.reload();
+    await expect(page.locator(paragraph).first()).toContainText("UNSAVED_REFRESH_SURVIVOR");
+    await waitForPersistedText(request, fixture.artifactId, "UNSAVED_REFRESH_SURVIVOR");
+    expect(submittedIds).toContain(transactionId);
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    expect(await page.evaluate((id) => localStorage.getItem(`open-office:document-draft:v1:${encodeURIComponent(id)}:${encodeURIComponent(sessionStorage.getItem("open-office:document-draft-owner:v1")!)}`), fixture.artifactId)).toBeNull();
+  });
+
+  test("warns before leaving a dirty document, even while its HTTP request is in flight", async ({ page }) => {
+    await openDocument(page, fixture.artifactId);
+    await page.locator(paragraph).first().fill("dirty departure");
+    const prevented = await page.evaluate(() => {
+      const event = new Event("beforeunload", { cancelable: true });
+      return !window.dispatchEvent(event);
+    });
+    expect(prevented).toBe(true);
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    let sending = false;
+    await page.route("**/transactions", async (route) => { sending = true; await barrier; await route.continue(); });
+    try {
+      await expect.poll(() => sending).toBe(true);
+      expect(await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+    } finally { release(); }
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    expect(await page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+  });
+
+  test("captures an unfinished IME draft before refreshing", async ({ page, request }) => {
+    await openDocument(page, fixture.artifactId);
+    const editor = page.locator(paragraph).first();
+    await editor.focus();
+    await editor.evaluate((element) => {
+      element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      element.textContent = "输入法恢复草稿";
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true, inputType: "insertCompositionText" }));
+    });
+    await acceptDeparture(page);
+    await page.reload();
+    await expect(page.locator(paragraph).first()).toContainText("输入法恢复草稿");
+    await waitForPersistedText(request, fixture.artifactId, "输入法恢复草稿");
+  });
+
+  test("retries an already committed transaction after its response is lost without applying it twice", async ({ page, request }) => {
+    let initial = await snapshot(request, fixture.artifactId);
+    await submit(request, fixture.artifactId, initial.revision, [{ type: "insertQuote", blockId: "later-remote", index: 1, content: richText("OTHER_ORIGINAL") }]);
+    await openDocument(page, fixture.artifactId);
+    const before = await readArtifactRevision(request, fixture.artifactId);
+    let committed = false;
+    const transactionIds: string[] = [];
+    await page.route("**/transactions", async (route) => {
+      transactionIds.push(route.request().postDataJSON().transactionId);
+      if (!committed) {
+        const response = await route.fetch();
+        expect(response.ok()).toBeTruthy();
+        committed = true;
+        await route.abort("failed");
+      } else await route.continue();
+    });
+    await page.locator(paragraph).first().fill("ACK_LOST_SURVIVOR");
+    await expect.poll(() => committed).toBe(true);
+    await submit(request, fixture.artifactId, before + 1, [{ type: "replaceBlockText", blockId: "later-remote", content: richText("REMOTE_AFTER_LOST_ACK") }]);
+    await acceptDeparture(page);
+    await page.reload();
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    await expect(page.locator(paragraph).first()).toContainText("ACK_LOST_SURVIVOR");
+    await expect(page.locator(paragraph).nth(1)).toContainText("REMOTE_AFTER_LOST_ACK");
+    expect(transactionIds.length).toBeGreaterThan(1);
+    expect(new Set(transactionIds).size).toBe(1);
+    expect(await readArtifactRevision(request, fixture.artifactId)).toBe(before + 2);
+  });
+
+  for (const choice of ["local", "remote"] as const) {
+    test(`retains overlapping block edits across refresh and resolves the explicit ${choice} choice`, async ({ page, request }) => {
+      const original = await snapshot(request, fixture.artifactId);
+      const blockId = original.payload.data.root[0];
+      await openDocument(page, fixture.artifactId);
+      await page.locator(paragraph).first().fill("LOCAL_TEXT");
+      await submit(request, fixture.artifactId, original.revision, [{ type: "replaceBlockText", blockId, content: richText("REMOTE_TEXT") }]);
+      const conflict = page.getByRole("region", { name: "保存冲突" });
+      await expect(conflict).toContainText("LOCAL_TEXT");
+      await expect(conflict).toContainText("REMOTE_TEXT");
+      expect(await readDocumentText(request, fixture.artifactId)).toContain("REMOTE_TEXT");
+      await expect(page.locator(paragraph).first()).toHaveAttribute("contenteditable", "false");
+      await acceptDeparture(page);
+      await page.reload();
+      await expect(conflict).toContainText("LOCAL_TEXT");
+      await expect(conflict).toContainText("REMOTE_TEXT");
+      await page.getByRole("button", { name: choice === "local" ? "保存本地版本" : "采用远端版本", exact: true }).click();
+      await expect(conflict).toHaveCount(0);
+      await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+      await expect(page.locator(paragraph).first()).toContainText(choice === "local" ? "LOCAL_TEXT" : "REMOTE_TEXT");
+      expect(await readDocumentText(request, fixture.artifactId)).toContain(choice === "local" ? "LOCAL_TEXT" : "REMOTE_TEXT");
+    });
+  }
+
+  test("rebases a different-block edit without losing either editor's content", async ({ page, request }) => {
+    let original = await snapshot(request, fixture.artifactId);
+    await submit(request, fixture.artifactId, original.revision, [{ type: "insertQuote", blockId: "other", index: 1, content: richText("OTHER_ORIGINAL") }]);
+    original = await snapshot(request, fixture.artifactId);
+    await openDocument(page, fixture.artifactId);
+    await page.locator(paragraph).first().fill("LOCAL_DIFFERENT_BLOCK");
+    await submit(request, fixture.artifactId, original.revision, [{ type: "replaceBlockText", blockId: "other", content: richText("REMOTE_DIFFERENT_BLOCK") }]);
+    await waitForPersistedText(request, fixture.artifactId, "LOCAL_DIFFERENT_BLOCK");
+    expect(await readDocumentText(request, fixture.artifactId)).toContain("REMOTE_DIFFERENT_BLOCK");
+    await expect(page.getByRole("region", { name: "保存冲突" })).toHaveCount(0);
+    await expect(page.locator(paragraph).nth(1)).toContainText("REMOTE_DIFFERENT_BLOCK");
+  });
+
+  test("a remote conflict choice keeps safe local changes in a different block", async ({ page, request }) => {
+    let original = await snapshot(request, fixture.artifactId);
+    await submit(request, fixture.artifactId, original.revision, [{ type: "insertQuote", blockId: "safe-local", index: 1, content: richText("SAFE_ORIGINAL") }]);
+    original = await snapshot(request, fixture.artifactId);
+    await openDocument(page, fixture.artifactId);
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    let sending = false;
+    await page.route("**/transactions", async (route) => {
+      if (!sending) { sending = true; await barrier; }
+      await route.continue();
+    });
+    try {
+      await page.locator(paragraph).first().fill("LOCAL_CONFLICT");
+      await expect.poll(() => sending).toBe(true);
+      await page.locator(paragraph).nth(1).fill("SAFE_LOCAL_DRAFT");
+      await submit(request, fixture.artifactId, original.revision, [{ type: "replaceBlockText", blockId: original.payload.data.root[0], content: richText("REMOTE_CONFLICT") }]);
+      release();
+      await expect(page.getByRole("region", { name: "保存冲突" })).toContainText("LOCAL_CONFLICT");
+      await page.getByRole("button", { name: "采用远端版本", exact: true }).click();
+      await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+      expect(await readDocumentText(request, fixture.artifactId)).toContain("REMOTE_CONFLICT");
+      expect(await readDocumentText(request, fixture.artifactId)).toContain("SAFE_LOCAL_DRAFT");
+      await expect(page.locator(paragraph).nth(1)).toContainText("SAFE_LOCAL_DRAFT");
+    } finally { release(); }
+  });
+
+  test("protects overlapping table-cell text instead of silently replacing the remote cell", async ({ page, request }) => {
+    await openDocument(page, fixture.artifactId);
+    await blockMenuTrigger(page, "插入块").click();
+    await page.getByLabel("插入表格").click();
+    await page.getByRole("gridcell", { name: "2行2列表格" }).click();
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    const original = await snapshot(request, fixture.artifactId);
+    const table = original.payload.data.blocks.find((block: any) => block.data.type === "table");
+    const row = table.data.data.rows[0];
+    const cell = row.cells[0];
+    await page.locator(".block-table__cell").first().fill("LOCAL_CELL");
+    await submit(request, fixture.artifactId, original.revision, [{ type: "replaceTableCellText", blockId: table.id, rowId: row.id, cellId: cell.id, content: richText("REMOTE_CELL") }]);
+    await expect(page.getByRole("region", { name: "保存冲突" })).toContainText("LOCAL_CELL");
+    await expect(page.getByRole("region", { name: "保存冲突" })).toContainText("REMOTE_CELL");
+    const current = await snapshot(request, fixture.artifactId);
+    expect(current.payload.data.blocks.find((block: any) => block.id === table.id).data.data.rows[0].cells[0].content.text).toBe("REMOTE_CELL");
+    await page.getByRole("button", { name: "保存本地版本", exact: true }).click();
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    await expect(page.locator(".block-table__cell").first()).toContainText("LOCAL_CELL");
+  });
+
+  for (const failure of ["quota", "denied"] as const) {
+    test(`continues loading and online saving when local draft storage is ${failure}`, async ({ page, request }) => {
+      await page.addInitScript((kind) => {
+        const method = kind === "quota" ? "setItem" : "getItem";
+        const original = Storage.prototype[method];
+        Object.defineProperty(Storage.prototype, method, { value: function (key: string, value?: string) {
+          if (key.startsWith("open-office:document-draft:")) {
+            throw new DOMException("Storage unavailable", kind === "quota" ? "QuotaExceededError" : "SecurityError");
+          }
+          return method === "setItem"
+            ? (original as Storage["setItem"]).call(this, key, value!)
+            : (original as Storage["getItem"]).call(this, key);
+        } });
+      }, failure);
+      await openDocument(page, fixture.artifactId);
+      await page.locator(paragraph).first().fill(`ONLINE_WITH_${failure}`);
+      await expect(page.locator(".alert")).toContainText("草稿");
+      await waitForPersistedText(request, fixture.artifactId, `ONLINE_WITH_${failure}`);
+      await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+      await expect(page.locator(paragraph).first()).toContainText(`ONLINE_WITH_${failure}`);
+    });
+  }
+});

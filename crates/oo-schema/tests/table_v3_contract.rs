@@ -57,6 +57,7 @@ fn table_document(merged_ranges: Vec<TableRange>) -> DocumentModel {
         blocks: vec![table],
         page_setup: None,
         page_semantics: Default::default(),
+        references: Default::default(),
     }
 }
 

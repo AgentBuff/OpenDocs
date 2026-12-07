@@ -32,7 +32,7 @@ export type {
 } from "./protocol.generated.js";
 
 /** Runtime accepts this version only; older snapshots must go through the offline migrator. */
-export const CURRENT_SCHEMA_VERSION = 10;
+export const CURRENT_SCHEMA_VERSION = 12;
 
 export interface ArtifactPageSetup {
   width: number;
@@ -53,6 +53,7 @@ export type Color = string;
 export type VerticalAlign = "baseline" | "superscript" | "subscript";
 
 /** Strict renderer-independent inline presentation. Unknown fields are rejected at the API boundary. */
+export type InlineLink = { type: "external"; url: string } | { type: "reference"; targetId: string };
 export interface InlineStyle {
   bold: boolean;
   italic: boolean;
@@ -63,6 +64,7 @@ export interface InlineStyle {
   color: Color | null;
   highlight: Color | null;
   verticalAlign: VerticalAlign | null;
+  link?: InlineLink | null;
 }
 
 export interface RichText {
@@ -87,6 +89,7 @@ export interface InlineStylePatch {
   color?: string | null;
   highlight?: string | null;
   verticalAlign?: VerticalAlign | null;
+  link?: InlineLink | null;
 }
 
 export type KnownDocumentBlockKind =
@@ -94,6 +97,7 @@ export type KnownDocumentBlockKind =
   | { type: "heading"; level: number }
   | { type: "quote" }
   | { type: "code" }
+  | { type: "attachment" }
   | { type: "image" }
   | { type: "table" }
   | { type: "callout" }
@@ -112,6 +116,12 @@ export interface UnknownDocumentBlockKind {
 }
 
 export type DocumentBlockKind = KnownDocumentBlockKind | UnknownDocumentBlockKind;
+
+export interface AttachmentBlock {
+  assetId: string;
+  fileName: string;
+  size: number;
+}
 
 export interface ImageBlock {
   assetId: string;
@@ -176,6 +186,7 @@ export interface TableCell {
 }
 
 export interface TableCellStyle {
+  defaultTextStyle?: InlineStyle | null;
   fillColor?: string;
   horizontalAlign?: "left" | "center" | "right";
   verticalAlign?: "top" | "middle" | "bottom";
@@ -339,6 +350,7 @@ export interface BlockExtension {
 
 export type BlockData =
   | { type: "none" }
+  | { type: "attachment"; data: AttachmentBlock }
   | { type: "image"; data: ImageBlock }
   | { type: "table"; data: TableBlock }
   | { type: "code"; data: CodeBlockConfig }
@@ -360,7 +372,14 @@ export interface DocumentModel {
   blocks: DocumentBlock[];
   pageSetup: ArtifactPageSetup | null;
   pageSemantics: DocumentPageSemantics;
+  references: DocumentReferences;
 }
+
+export interface DocumentBookmark { id: string; name: string; blockId: string }
+export interface DocumentCaption { id: string; targetBlockId: string; blockId: string; label: string }
+export type ReferenceDisplay = "text" | "number" | "labelAndNumber";
+export interface DocumentCrossReference { id: string; blockId: string; targetId: string; display: ReferenceDisplay }
+export interface DocumentReferences { bookmarks: DocumentBookmark[]; captions: DocumentCaption[]; crossReferences: DocumentCrossReference[] }
 
 export interface DocumentPageSemantics {
   sections: DocumentSection[];
@@ -791,6 +810,13 @@ export type DocumentCommand =
       index: number;
     }
   | {
+      type: "insertAttachment";
+      blockId: string;
+      parentId?: string | null;
+      index: number;
+      attachment: AttachmentBlock;
+    }
+  | {
       type: "insertDivider";
       blockId: string;
       parentId?: string | null;
@@ -916,6 +942,12 @@ export type DocumentCommand =
   | { type: "resetBlock"; blockId: string }
   | { type: "moveBlock"; blockId: string; parentId?: string | null; index: number }
   | { type: "setPageSetup"; pageSetup: ArtifactPageSetup | null }
+  | { type: "upsertBookmark"; bookmark: DocumentBookmark }
+  | { type: "deleteBookmark"; id: string }
+  | { type: "upsertCaption"; caption: DocumentCaption }
+  | { type: "deleteCaption"; id: string }
+  | { type: "upsertCrossReference"; reference: DocumentCrossReference }
+  | { type: "deleteCrossReference"; id: string }
   | { type: "upsertSection"; section: DocumentSection; index: number }
   | { type: "deleteSection"; sectionId: string }
   | { type: "upsertNote"; noteKind: "footnote" | "endnote"; note: DocumentNote }
@@ -942,6 +974,7 @@ export type DocumentMutation =
       toIndex: number;
     }
   | { type: "setPageSetup"; before: ArtifactPageSetup | null; after: ArtifactPageSetup | null }
+  | { type: "setReferences"; before: DocumentReferences; after: DocumentReferences }
   | { type: "setPageSemantics"; before: DocumentPageSemantics; after: DocumentPageSemantics };
 
 /** 解析并校验服务端返回的 Artifact 快照。 */
@@ -1074,7 +1107,7 @@ function parseDocumentModel(value: unknown): DocumentModel {
   validateTree(root, byId);
   const pageSetup = record.pageSetup === null ? null : parsePageSetup(record.pageSetup);
   const pageSemantics = parseDocumentPageSemantics(record.pageSemantics, root, byId);
-  return { root, blocks, pageSetup, pageSemantics };
+  return { root, blocks, pageSetup, pageSemantics, references: parseDocumentReferences(record.references) };
 }
 
 function parseDocumentPageSemantics(
@@ -1229,12 +1262,16 @@ function parseBlock(value: unknown, index: number): DocumentBlock {
   const presentation = parseBlockPresentation(record.presentation, `block[${index}].presentation`);
   const data = parseBlockData(record.data, index);
   validateBlockData(kind, data, index);
+  const children = asStringArray(record.children, `block[${index}].children`);
+  if (kind.type === "attachment" && (content !== null || children.length !== 0)) {
+    throw new Error(`block[${index}] 附件不能包含正文或子块`);
+  }
   return {
     id: asNonEmptyString(record.id, `block[${index}].id`),
     kind,
     presentation,
     content,
-    children: asStringArray(record.children, `block[${index}].children`),
+    children,
     data,
   };
 }
@@ -1291,6 +1328,17 @@ function parseBlockData(value: unknown, index: number): BlockData {
   const data = asRecord(record.data, `${name}.data`);
   if (type === "code") {
     return { type, data: parseCodeBlockConfig(data, `${name}.data`) };
+  }
+  if (type === "attachment") {
+    assertKnownKeys(record, ["type", "data"], name);
+    assertKnownKeys(data, ["assetId", "fileName", "size"], `${name}.data`);
+    const assetId = asNonEmptyString(data.assetId, `${name}.data.assetId`);
+    const fileName = asNonEmptyString(data.fileName, `${name}.data.fileName`);
+    if (Array.from(fileName).length > 255 || /[\/\\\p{Cc}]/u.test(fileName) || fileName === "." || fileName === "..") {
+      throw new Error(`${name}.data.fileName 无效`);
+    }
+    const size = asPositiveInteger(data.size, `${name}.data.size`);
+    return { type, data: { assetId, fileName, size } };
   }
   if (type === "image") {
     const transform = parseImageTransform(data.transform, `${name}.data.transform`);
@@ -1455,7 +1503,7 @@ function parseTableCellStyle(value: unknown): TableCellStyle {
   const horizontalAlign = style.horizontalAlign === undefined ? undefined : asTableCellHorizontalAlign(style.horizontalAlign);
   const verticalAlign = style.verticalAlign === undefined ? undefined : asTableCellVerticalAlign(style.verticalAlign);
   const borders = style.borders === undefined ? undefined : parseTableBorderEdges(style.borders);
-  return { fillColor, horizontalAlign, verticalAlign, borders };
+  return { fillColor, horizontalAlign, verticalAlign, borders, defaultTextStyle: style.defaultTextStyle == null ? null : parseInlineStyle(style.defaultTextStyle) };
 }
 
 function parseTableBorderEdges(value: unknown): TableBorderEdges {
@@ -1555,7 +1603,10 @@ function validateBlockData(
   index: number,
 ): void {
   const kindType = kind.type;
-  const knownStructural = new Set(["paragraph", "heading", "quote", "code", "image", "table", "callout", "todo", "divider", "page", "columns", "column", "link", "extension"]);
+  const knownStructural = new Set(["paragraph", "heading", "quote", "code", "image", "attachment", "table", "callout", "todo", "divider", "page", "columns", "column", "link", "extension"]);
+  if (kindType === "attachment" && data.type !== "attachment") {
+    throw new Error(`block[${index}] attachment 必须包含 attachment data`);
+  }
   if (kindType === "image" && data.type !== "image") {
     throw new Error(`block[${index}] image 必须包含 image data`);
   }
@@ -1582,7 +1633,7 @@ function validateBlockData(
   if (kindType === "image" && data.type === "image" && !data.data.assetId.trim()) {
     throw new Error(`block[${index}] image assetId 不能为空`);
   }
-  if (knownStructural.has(kindType) && kindType !== "image" && kindType !== "table" && kindType !== "code" && kindType !== "todo" && kindType !== "link" && kindType !== "extension" && data.type !== "none") {
+  if (knownStructural.has(kindType) && kindType !== "image" && kindType !== "attachment" && kindType !== "table" && kindType !== "code" && kindType !== "todo" && kindType !== "link" && kindType !== "extension" && data.type !== "none") {
     throw new Error(`block[${index}] 文本 block 不允许携带结构化 data`);
   }
 }
@@ -1595,6 +1646,7 @@ function parseDocumentBlockKind(value: unknown, index: number): DocumentBlockKin
     case "quote":
     case "code":
     case "image":
+    case "attachment":
     case "table":
     case "callout":
     case "todo":
@@ -1648,9 +1700,9 @@ function parseRichText(value: unknown): RichText {
   };
 }
 
-function parseInlineStyle(value: unknown, name: string): InlineStyle {
+export function parseInlineStyle(value: unknown, name = "inlineStyle"): InlineStyle {
   const style = asRecord(value ?? {}, name);
-  const known = new Set(["bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "color", "highlight", "verticalAlign"]);
+  const known = new Set(["bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "color", "highlight", "verticalAlign", "link"]);
   for (const key of Object.keys(style)) {
     if (!known.has(key)) throw new Error(`${name}.${key} 不是受支持的行内样式字段`);
   }
@@ -1684,6 +1736,7 @@ function parseInlineStyle(value: unknown, name: string): InlineStyle {
     color: style.color === undefined || style.color === null ? null : style.color as string,
     highlight: style.highlight === undefined || style.highlight === null ? null : style.highlight as string,
     verticalAlign: style.verticalAlign === undefined || style.verticalAlign === null ? null : style.verticalAlign as VerticalAlign,
+    link: style.link == null ? null : parseInlineLink(style.link),
   };
 }
 
@@ -2378,4 +2431,26 @@ function asPositiveInteger(value: unknown, name: string): number {
   const number = asNonNegativeInteger(value, name);
   if (number === 0) throw new Error(`${name} 必须大于 0`);
   return number;
+}
+
+export function parseInlineLink(value: unknown): InlineLink {
+  const row = asRecord(value, "inlineLink");
+  if (row.type === "external") {
+    assertKnownKeys(row, ["type", "url"], "inlineLink");
+    const url = asNonEmptyString(row.url, "inlineLink.url");
+    if (url.trim() !== url || Array.from(url).length > 8192 || /[\x00-\x1f\x7f]/.test(url) || !/^(https?:\/\/|mailto:|tel:).+/i.test(url)) throw new Error("链接地址必须使用 http/https/mailto/tel");
+    return { type: "external", url };
+  }
+  if (row.type === "reference") { assertKnownKeys(row, ["type", "targetId"], "inlineLink"); return { type: "reference", targetId: referenceId(row.targetId) }; }
+  throw new Error("inlineLink.type 无效");
+}
+function referenceId(value: unknown): string { const id = asNonEmptyString(value, "reference.id"); if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) throw new Error("reference.id 无效"); return id; }
+export function parseDocumentReferences(value: unknown): DocumentReferences {
+  const row = asRecord(value, "document.references"); assertKnownKeys(row, ["bookmarks", "captions", "crossReferences"], "document.references");
+  const ids = new Set<string>(); const names = new Set<string>(); const generated = new Set<string>();
+  const base = (raw: unknown, keys: string[], isGenerated = false) => { const row = asRecord(raw, "reference"); assertKnownKeys(row, keys, "reference"); const id = referenceId(row.id), blockId = referenceId(row.blockId); if (ids.has(id) || (isGenerated && generated.has(blockId))) throw new Error("引用 id 或生成段落重复"); ids.add(id); if (isGenerated) generated.add(blockId); return { row, id, blockId }; };
+  const bookmarks = asArray(row.bookmarks, "bookmarks").map(raw => { const { row, id, blockId } = base(raw, ["id", "name", "blockId"]); const name = asNonEmptyString(row.name, "bookmark.name"); if (!name.trim() || Array.from(name).length > 256 || names.has(name.trim())) throw new Error("书签名称无效或重复"); names.add(name.trim()); return { id, name, blockId }; });
+  const captions = asArray(row.captions, "captions").map(raw => { const { row, id, blockId } = base(raw, ["id", "targetBlockId", "blockId", "label"], true); const targetBlockId = referenceId(row.targetBlockId); const label = asNonEmptyString(row.label, "caption.label"); if (!label.trim() || Array.from(label).length > 64 || targetBlockId === blockId) throw new Error("题注无效"); return { id, targetBlockId, blockId, label }; });
+  const crossReferences = asArray(row.crossReferences, "crossReferences").map((raw): DocumentCrossReference => { const { row, id, blockId } = base(raw, ["id", "blockId", "targetId", "display"], true); if (!["text", "number", "labelAndNumber"].includes(String(row.display))) throw new Error("交叉引用显示方式无效"); return { id, blockId, targetId: referenceId(row.targetId), display: row.display as ReferenceDisplay }; });
+  if (ids.size > 10000) throw new Error("文档引用过多"); return { bookmarks, captions, crossReferences };
 }

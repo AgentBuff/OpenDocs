@@ -27,7 +27,8 @@ test.describe("Presentation text and object interactions", () => {
     await page.goto(`/?doc=${artifactId}`);
     await page.getByRole("button", { name: "创建首张幻灯片" }).click();
     await page.getByRole("button", { name: "文本框", exact: true }).first().click();
-    const textNode = page.locator(".presentation-studio__node").filter({ hasText: "双击输入文本" });
+    const nodeId = await page.locator(".presentation-studio__node").filter({ hasText: "双击输入文本" }).getAttribute("data-node-id");
+    const textNode = page.locator(`.presentation-studio__stage [data-node-id="${nodeId}"]`);
     await textNode.dblclick();
     const editor = page.getByLabel("编辑文本对象");
     await editor.dispatchEvent("compositionstart");
@@ -37,6 +38,7 @@ test.describe("Presentation text and object interactions", () => {
     expect(beforeCompositionEnd).toBe(0);
     await editor.dispatchEvent("compositionend");
     await expect.poll(() => transactions.filter((entry) => entry.commands.some((command) => command.typeId === "presentation.setTextContent")).length).toBe(1);
+    await expect(editor).toHaveCount(0);
 
     await textNode.dblclick();
     await editor.evaluate((element: HTMLTextAreaElement) => {
@@ -57,6 +59,7 @@ test.describe("Presentation text and object interactions", () => {
         { start: 0, end: 4, list: { type: "bullet" } },
         { start: 4, end: 7, list: null },
     ]);
+    await expect(editor).toHaveCount(0);
     await page.reload();
     await expect(page.locator(".presentation-studio__paragraph").first()).toContainText("中文😀");
     await expect(page.locator(".presentation-studio__paragraph").first().locator("span").filter({ hasText: "中文" })).toHaveCSS("font-weight", "700");

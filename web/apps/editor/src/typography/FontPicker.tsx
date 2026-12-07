@@ -31,8 +31,9 @@ function FontPreview({ font, selected, onPick }: { font: FontAsset; selected: bo
   </button>;
 }
 
-export function FontPicker({ value, disabled, onChange, className = "" }: { value: string; disabled?: boolean; onChange: (value: string) => void; className?: string }) {
+export function FontPicker({ value, disabled, onChange, captureChange, className = "", popupClassName = "" }: { value: string; disabled?: boolean; onChange: (value: string) => void; captureChange?: () => (value: string) => void; className?: string; popupClassName?: string }) {
   const listId = useId();
+  const capturedChange = useRef<((value: string) => void) | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
@@ -56,15 +57,22 @@ export function FontPicker({ value, disabled, onChange, className = "" }: { valu
     items[next]?.focus();
   };
   const pick = async (font: FontAsset) => {
+    // Choosing an option commits the intent; closing the list during loading
+    // must not retarget it to a later caret or clear its captured text range.
+    const applyChange = capturedChange.current ?? onChange;
     setLoading(true); setError("");
     try {
       const sample = font.subsets.some(s => s.includes('chinese')) ? '字体中文' : font.subsets.includes('japanese') ? '日本語' : font.subsets.includes('korean') ? '한국어' : font.subsets.includes('arabic') ? 'العربية' : font.subsets.includes('devanagari') ? 'नमस्ते' : font.subsets.includes('thai') ? 'ภาษาไทย' : font.subsets.includes('hebrew') ? 'שלום' : 'BESbswy';
       await loadFont(font.family, sample);
-      onChange(fontValue(font)); setOpen(false);
+      applyChange(fontValue(font)); setOpen(false);
     } catch { setError(`无法加载 ${labels[font.id] ?? font.family}，请重试。`); }
     finally { setLoading(false); }
   };
-  return <Popover open={open} onOpenChange={next => { setOpen(next); if (next) { setQuery(''); setError(''); } }} popupClassName="oo-font-popup" content={<div className="oo-font-picker" onKeyDown={moveFocus}>
+  return <Popover open={open} onOpenChange={next => {
+    if (next) { capturedChange.current = captureChange?.() ?? null; setQuery(''); setError(''); }
+    else capturedChange.current = null;
+    setOpen(next);
+  }} popupClassName={`oo-font-popup ${popupClassName}`} content={<div className="oo-font-picker" onKeyDown={moveFocus}>
     <input aria-label="搜索字体" placeholder="搜索字体" value={query} onChange={event => setQuery(event.target.value)} />
     <div id={listId} role="listbox" aria-label="字体" aria-busy={loading}>{groups.filter(group => group.fonts.length).map(group => <div key={group.label} role="group" aria-label={group.label}><div className="oo-font-group" aria-hidden="true">{group.label}</div>{group.fonts.map(font => <FontPreview key={font.id} font={font} selected={font.family === primary} onPick={() => { if (!loading) void pick(font); }} />)}</div>)}{!options.length && <p>没有匹配的字体</p>}</div>
     {(loading || error) && <p role="status">{error || '正在加载字体…'}</p>}

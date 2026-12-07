@@ -5,7 +5,6 @@ import type {
   BlockPresentation,
   DocumentBlock,
   DocumentBlockKind,
-  DocumentCommand,
   InlineRun,
   InlineStyle,
   RichText,
@@ -43,6 +42,7 @@ function plainInlineStyle(): InlineStyle {
     color: null,
     highlight: null,
     verticalAlign: null,
+    link: null,
   };
 }
 
@@ -61,13 +61,16 @@ function makeBlock(overrides: Partial<DocumentBlock> & { kind: DocumentBlockKind
   };
 }
 
-function makeSession(spies: Partial<Pick<BlockSessionApi, "insertAfter" | "convertBlock" | "setBlockPresentation" | "deleteBlock" | "updateContent">> = {}): BlockSessionApi {
+function makeSession(spies: Partial<Pick<BlockSessionApi, "insertAfter" | "insertParagraphBreak" | "mergeParagraphBoundary" | "convertBlock" | "setBlockPresentation" | "formatParagraphs" | "deleteBlock" | "updateContent">> = {}): BlockSessionApi {
   return {
     insertAfter: spies.insertAfter ?? (() => "next-id"),
     convertBlock: spies.convertBlock ?? (() => undefined),
     setBlockPresentation: spies.setBlockPresentation ?? (() => undefined),
+    formatParagraphs: spies.formatParagraphs ?? (() => true),
     deleteBlock: spies.deleteBlock ?? (() => undefined),
     updateContent: spies.updateContent ?? (() => undefined),
+    insertParagraphBreak: spies.insertParagraphBreak ?? (() => "next-id"),
+    mergeParagraphBoundary: spies.mergeParagraphBoundary ?? (() => null),
   } as unknown as BlockSessionApi;
 }
 
@@ -93,6 +96,7 @@ function fireEnter(html: string, caret?: { selector: string; offset?: number }):
       else range.selectNodeContents(element);
     } else {
       range.selectNodeContents(element);
+      range.collapse(false);
     }
     selection.removeAllRanges();
     selection.addRange(range);
@@ -113,10 +117,8 @@ afterEach(() => {
 });
 
 /**
- * Quote / callout / todo grow as a single multi-line block: the line break
- * stays inside the rich text (`\n` rendered as `<br>`), the block just
- * becomes taller. Pressing Enter on an empty block steps back out to a
- * paragraph. List items stay one-per-block like before.
+ * Quote/callout keep soft breaks, while each todo is an independent item.
+ * Empty todo Enter changes that item to a paragraph without adding a block.
  */
 describe("contentBehavior Enter handling", () => {
   it("grows a non-empty quote with an in-place line break (no new block)", () => {
@@ -136,7 +138,7 @@ describe("contentBehavior Enter handling", () => {
     expect(convertBlock).not.toHaveBeenCalled();
   });
 
-  it("exits an empty quote back to a paragraph", () => {
+  it("keeps an empty quote in the quote instead of converting existing content", () => {
     const convertBlock = vi.fn();
     const insertAfter = vi.fn(() => "para-1");
     const updateContent = vi.fn();
@@ -149,17 +151,13 @@ describe("contentBehavior Enter handling", () => {
     });
     const event = fireEnter("");
     behavior.onKeyDown(event);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(convertBlock).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
-    expect(insertAfter).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(convertBlock).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
     expect(updateContent).not.toHaveBeenCalled();
   });
 
-  it("exits the quote when Enter is pressed again on the blank trailing line", () => {
-    // Chrome leaves `ab<div><br></div>` after the first Enter. The block as a
-    // whole is not empty (`textContent === "ab"`), but the line the caret is
-    // on is — that is the signal to leave the quote, and the blank line is
-    // dropped so no dangling break is left behind the text.
+  it("retains preceding quoted text when Enter is pressed on a trailing blank line", () => {
     const convertBlock = vi.fn();
     const insertAfter = vi.fn(() => "para-1");
     const updateContent = vi.fn();
@@ -172,10 +170,10 @@ describe("contentBehavior Enter handling", () => {
     });
     const event = fireEnter("ab<div><br></div>", { selector: "div" });
     behavior.onKeyDown(event);
-    expect(event.preventDefault).toHaveBeenCalled();
-    expect(updateContent).toHaveBeenCalledWith("quote-1", { text: "ab", runs: [{ start: 0, end: 2, style: plainInlineStyle() }] });
-    expect(convertBlock).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
-    expect(insertAfter).toHaveBeenCalledWith("quote-1", { type: "paragraph" });
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(updateContent).not.toHaveBeenCalled();
+    expect(convertBlock).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
   });
 
   it("grows a non-empty callout with an in-place line break", () => {
@@ -197,7 +195,8 @@ describe("contentBehavior Enter handling", () => {
   it("exits an empty todo back to a paragraph", () => {
     const convertBlock = vi.fn();
     const insertAfter = vi.fn(() => "para-1");
-    const session = makeSession({ convertBlock, insertAfter });
+    const formatParagraphs = vi.fn(() => true);
+    const session = makeSession({ convertBlock, insertAfter, formatParagraphs });
     const behavior = createContentBehavior({
       block: makeBlock({ kind: { type: "todo" }, data: { type: "todo", data: { checked: false } } }),
       blockId: "todo-1",
@@ -207,13 +206,15 @@ describe("contentBehavior Enter handling", () => {
     const event = fireEnter("");
     behavior.onKeyDown(event);
     expect(event.preventDefault).toHaveBeenCalled();
-    expect(convertBlock).toHaveBeenCalledWith("todo-1", { type: "paragraph" });
-    expect(insertAfter).toHaveBeenCalledWith("todo-1", { type: "paragraph" });
+    expect(formatParagraphs).toHaveBeenCalledWith(["todo-1"], { type: "todo" });
+    expect(convertBlock).not.toHaveBeenCalled();
+    expect(insertAfter).not.toHaveBeenCalled();
   });
 
-  it("grows a non-empty todo with an in-place line break", () => {
+  it("splits a non-empty todo into a new independent unchecked item", () => {
     const insertAfter = vi.fn(() => "todo-2");
-    const session = makeSession({ insertAfter });
+    const insertParagraphBreak = vi.fn(() => "todo-2");
+    const session = makeSession({ insertAfter, insertParagraphBreak });
     const behavior = createContentBehavior({
       block: makeBlock({ kind: { type: "todo" }, text: "买牛奶", data: { type: "todo", data: { checked: false } } }),
       blockId: "todo-1",
@@ -222,14 +223,14 @@ describe("contentBehavior Enter handling", () => {
     });
     const event = fireEnter("买牛奶");
     behavior.onKeyDown(event);
-    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(event.preventDefault).toHaveBeenCalled();
     expect(insertAfter).not.toHaveBeenCalled();
+    expect(insertParagraphBreak).toHaveBeenCalledWith("todo-1", { text: "买牛奶", runs: [{ start: 0, end: 3, style: plainInlineStyle() }] }, { exitList: false, continuationList: undefined, continuationKind: "todo" });
   });
 
   it("preserves the existing list behaviour: empty list → paragraph, non-empty list → another list item", () => {
-    const setBlockPresentation = vi.fn();
-    const insertAfter = vi.fn(() => "next-id");
-    const session = makeSession({ setBlockPresentation, insertAfter });
+    const insertParagraphBreak = vi.fn(() => "next-id");
+    const session = makeSession({ insertParagraphBreak });
 
     const emptyBehavior = createContentBehavior({
       block: makeBlock({ kind: { type: "paragraph" }, list: { kind: "bullet", level: 0 } }),
@@ -240,8 +241,7 @@ describe("contentBehavior Enter handling", () => {
     const emptyEvent = fireEnter("");
     emptyBehavior.onKeyDown(emptyEvent);
     expect(emptyEvent.preventDefault).toHaveBeenCalled();
-    expect(setBlockPresentation).toHaveBeenCalledWith("list-empty", { listType: null, listLevel: null, indentLevel: null });
-    expect(insertAfter).toHaveBeenLastCalledWith("list-empty", { type: "paragraph" });
+    expect(insertParagraphBreak).toHaveBeenCalledWith("list-empty", { text: "", runs: [] }, { exitList: true, continuationList: { kind: "bullet", level: 0 } });
 
     const filledBehavior = createContentBehavior({
       block: makeBlock({ kind: { type: "paragraph" }, text: "第一项", list: { kind: "ordered", level: 0 } }),
@@ -249,20 +249,20 @@ describe("contentBehavior Enter handling", () => {
       depth: 0,
       session,
     });
-    insertAfter.mockClear();
+    insertParagraphBreak.mockClear();
     const filledEvent = fireEnter("第一项");
     filledBehavior.onKeyDown(filledEvent);
     expect(filledEvent.preventDefault).toHaveBeenCalled();
-    expect(insertAfter).toHaveBeenCalledWith(
+    expect(insertParagraphBreak).toHaveBeenCalledWith(
       "list-1",
-      { type: "paragraph" },
-      { list: { kind: "ordered", level: 0 } } satisfies Extract<DocumentCommand, { type: "setBlockPresentation" }>["patch"],
+      { text: "第一项", runs: [{ start: 0, end: 3, style: plainInlineStyle() }] },
+      { exitList: false, continuationList: { kind: "ordered", level: 0 } },
     );
   });
 
   it("creates a plain paragraph after a heading (heading stays one-shot)", () => {
-    const insertAfter = vi.fn(() => "para-1");
-    const session = makeSession({ insertAfter });
+    const insertParagraphBreak = vi.fn(() => "para-1");
+    const session = makeSession({ insertParagraphBreak });
     const behavior = createContentBehavior({
       block: makeBlock({ kind: { type: "heading", level: 1 }, text: "章节" }),
       blockId: "h-1",
@@ -272,7 +272,17 @@ describe("contentBehavior Enter handling", () => {
     const event = fireEnter("章节");
     behavior.onKeyDown(event);
     expect(event.preventDefault).toHaveBeenCalled();
-    expect(insertAfter).toHaveBeenCalledWith("h-1", { type: "paragraph" });
+    expect(insertParagraphBreak).toHaveBeenCalledWith("h-1", { text: "章节", runs: [{ start: 0, end: 2, style: plainInlineStyle() }] }, { exitList: false, continuationList: undefined });
+  });
+
+  it.each([{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }])("leaves IME confirmation to the input method (%j)", (nativeEvent) => {
+    const insertParagraphBreak = vi.fn();
+    const behavior = createContentBehavior({ block: makeBlock({ kind: { type: "paragraph" }, text: "候选" }), blockId: "ime", depth: 0, session: makeSession({ insertParagraphBreak }) });
+    const event = fireEnter("候选");
+    Object.assign(event, { nativeEvent });
+    behavior.onKeyDown(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(insertParagraphBreak).not.toHaveBeenCalled();
   });
 
   it("treats a quote with a stale list presentation as a quote, not a list", () => {

@@ -1,7 +1,34 @@
-import { richTextScalarLength } from "../blocks/richText.js";
+import { isBlockLevelElement, richTextScalarLength } from "../blocks/richText.js";
+import type { BlockTextRange } from "../blocks/behaviors/textInputCommands.js";
+
+/** Sections are views of one document; a native range may cross their pages. */
+export function documentSelectionRoot(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(".block-editor__stage")
+    ?? document.querySelector<HTMLElement>(".block-editor__page");
+}
+
+/** Capture normalized endpoints, including a collapsed caret and empty blocks. */
+export function readBlockTextRange(root: HTMLElement | null = documentSelectionRoot()): BlockTextRange | null {
+  const selection = window.getSelection();
+  if (!root || !selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  const boundary = (node: Node, offset: number) => {
+    const element = node instanceof Element ? node : node.parentElement;
+    const content = element?.closest<HTMLElement>(".block-row__content[contenteditable]");
+    const blockId = content?.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+    return content && root.contains(content) && blockId
+      ? { blockId, offset: scalarOffsetWithin(content, node, offset) }
+      : null;
+  };
+  const start = boundary(range.startContainer, range.startOffset);
+  const end = boundary(range.endContainer, range.endOffset);
+  return start && end ? { start, end } : null;
+}
 
 export interface BlockTextSelection {
   blockId: string;
+  rowId?: string;
+  cellId?: string;
   start: number;
   end: number;
 }
@@ -56,7 +83,7 @@ export function restoreTableCellTextSelection(root: HTMLElement, selectionRange:
  * intersects. Native Selection can span sibling contentEditable roots, but
  * the document engine needs block-local offsets for a typed transaction.
  */
-export function readBlockTextSelection(page: HTMLElement | null = document.querySelector<HTMLElement>(".block-editor__page")): BlockTextSelection[] {
+export function readBlockTextSelection(page: HTMLElement | null = documentSelectionRoot()): BlockTextSelection[] {
   const selection = window.getSelection();
   if (!page || !selection || selection.rangeCount === 0 || selection.isCollapsed) return [];
   const range = selection.getRangeAt(0);
@@ -64,7 +91,7 @@ export function readBlockTextSelection(page: HTMLElement | null = document.query
 
   const ranges: BlockTextSelection[] = [];
   for (const element of page.querySelectorAll<HTMLElement>(".block-row__content[contenteditable]")) {
-    const textLength = Array.from(element.textContent ?? "").length;
+    const textLength = richTextScalarLength(element);
     if (textLength === 0 || !intersects(range, element)) continue;
     const blockId = element.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
     if (!blockId) continue;
@@ -131,7 +158,7 @@ export function replaceChildrenPreservingSelection<T>(root: HTMLElement, build: 
 }
 
 /** Restore a previously captured multi-block range after React refreshes the DOM. */
-export function restoreBlockTextSelection(ranges: readonly BlockTextSelection[], page: HTMLElement | null = document.querySelector<HTMLElement>(".block-editor__page")): void {
+export function restoreBlockTextSelection(ranges: readonly BlockTextSelection[], page: HTMLElement | null = documentSelectionRoot()): void {
   if (!page || ranges.length === 0) return;
   const first = ranges[0];
   const last = ranges[ranges.length - 1];
@@ -167,34 +194,82 @@ function containsBoundary(root: Node, node: Node): boolean {
  *
  * `Range.toString()` concatenates text nodes only, so a `<br>` — and with it
  * every soft line break — would be invisible here. Offsets are model offsets,
- * where a break is one character, so the range is cloned and parsed with the
- * exact same rules the model uses. Without that, applying a format command to
+ * where a break is one character, so the full subtree is indexed with the
+ * same structural break rules the model uses. Without that, applying a format command to
  * a multi-line block shifts the range by one character per line break.
  */
 export function scalarOffsetWithin(root: HTMLElement, node: Node, offset: number): number {
-  try {
-    const range = document.createRange();
-    range.selectNodeContents(root);
-    range.setEnd(node, offset);
-    const probe = document.createElement("div");
-    probe.append(range.cloneContents());
-    return richTextScalarLength(probe);
-  } catch {
-    return 0;
+  const index = indexDomText(root);
+  if (node.nodeType === Node.TEXT_NODE) {
+    const segment = index.segments.find((item) => item.kind === "text" && item.node === node);
+    return segment ? segment.start + Array.from((node.textContent ?? "").slice(0, offset)).length : 0;
   }
+  return index.boundaries.get(node)?.[offset] ?? 0;
 }
 
 /** Convert an editor Unicode scalar offset back into a concrete DOM boundary. */
 export function scalarBoundaryAtOffset(root: HTMLElement, offset: number): { node: Node; offset: number } | null {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let remaining = Math.max(0, offset);
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
-    const length = Array.from(node.textContent ?? "").length;
-    if (remaining <= length) return { node, offset: codeUnitOffset(node.textContent ?? "", remaining) };
-    remaining -= length;
+  const index = indexDomText(root);
+  const target = Math.max(0, offset);
+  for (const segment of index.segments) {
+    if (target < segment.start || target > segment.end) continue;
+    if (segment.kind === "text") return {
+      node: segment.node,
+      offset: codeUnitOffset(segment.node.textContent ?? "", target - segment.start),
+    };
+    return target === segment.start ? segment.before : segment.after;
   }
   return { node: root, offset: root.childNodes.length };
+}
+
+type DomPoint = { node: Node; offset: number };
+type DomTextSegment = { kind: "text"; node: Node; start: number; end: number }
+  | { kind: "break"; before: DomPoint; after: DomPoint; start: number; end: number };
+
+/** Mirror the RichText parser's structural breaks without losing boundary context.
+ * Cloning a prefix misidentifies its final real BR as browser padding; indexing
+ * the original subtree keeps both directions in the same scalar coordinate space.
+ */
+function indexDomText(root: HTMLElement): { segments: DomTextSegment[]; boundaries: Map<Node, number[]> } {
+  const segments: DomTextSegment[] = [];
+  const boundaries = new Map<Node, number[]>();
+  let scalar = 0;
+  let trailing: Node = root;
+  while (trailing.lastChild) trailing = trailing.lastChild;
+  const paddingBreak = trailing.nodeName === "BR" ? trailing : null;
+  const beforeNode = (node: Node): DomPoint => ({
+    node: node.parentNode ?? root,
+    offset: node.parentNode ? Array.prototype.indexOf.call(node.parentNode.childNodes, node) : 0,
+  });
+  const breakAt = (before: DomPoint, after: DomPoint) => {
+    segments.push({ kind: "break", start: scalar, end: scalar + 1, before, after });
+    scalar += 1;
+  };
+  const visit = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const length = Array.from(node.textContent ?? "").length;
+      segments.push({ kind: "text", node, start: scalar, end: scalar + length });
+      scalar += length;
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    if (node.tagName === "BR") {
+      boundaries.set(node, [scalar]);
+      const parent = node.parentElement;
+      const emptyBlock = parent && isBlockLevelElement(parent) && parent.childNodes.length === 1;
+      if (node !== paddingBreak && !emptyBlock) {
+        const before = beforeNode(node);
+        breakAt(before, { node: before.node, offset: before.offset + 1 });
+      }
+      return;
+    }
+    if (node !== root && isBlockLevelElement(node) && scalar > 0) breakAt(beforeNode(node), { node, offset: 0 });
+    const offsets = [scalar];
+    for (const child of node.childNodes) { visit(child); offsets.push(scalar); }
+    boundaries.set(node, offsets);
+  };
+  visit(root);
+  return { segments, boundaries };
 }
 
 function codeUnitOffset(value: string, codePointOffset: number): number {

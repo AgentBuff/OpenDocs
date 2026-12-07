@@ -26,7 +26,7 @@ function paragraphSnapshot(): SnapshotEnvelope {
             },
           ],
           pageSetup: null,
-          pageSemantics: { sections: [], footnotes: [], endnotes: [] },
+          references: { bookmarks: [], captions: [], crossReferences: [] }, pageSemantics: { sections: [], footnotes: [], endnotes: [] },
         },
       },
     },
@@ -34,6 +34,32 @@ function paragraphSnapshot(): SnapshotEnvelope {
 }
 
 describe("Artifact snapshot boundary", () => {
+  it("validates the attachment metadata and leaf shape before loading a snapshot", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const block = snapshot.artifact.payload.data.blocks[0]!;
+    block.kind = { type: "attachment" };
+    block.content = null;
+    const metadata = { assetId: "asset-1", fileName: "报告📎.pdf", size: 37 };
+    block.data = { type: "attachment", data: metadata };
+    expect(parseSnapshot(snapshot)).toEqual(snapshot);
+    for (const patch of [{ assetId: " " }, { fileName: " " }, { fileName: "a/b" }, { fileName: "a\\b" },
+      { fileName: "bad\nname" }, { fileName: "a".repeat(256) }, { fileName: ".." }, { size: -1 }, { size: 0 }, { size: 2.5 },
+      { size: Number.MAX_SAFE_INTEGER + 1 }, { unexpected: true }]) {
+      block.data = { type: "attachment", data: { ...metadata, ...patch } };
+      expect(() => parseSnapshot(snapshot)).toThrow();
+    }
+    block.data = { type: "attachment", data: metadata };
+    block.content = { text: "text", runs: [] };
+    expect(() => parseSnapshot(snapshot)).toThrow(/附件/);
+    block.content = null;
+    block.children = ["child"];
+    expect(() => parseSnapshot(snapshot)).toThrow(/附件/);
+    block.children = [];
+    block.data = { type: "none" };
+    expect(() => parseSnapshot(snapshot)).toThrow(/attachment/);
+  });
+
   it("accepts a valid document tree", () => {
     expect(parseSnapshot(paragraphSnapshot())).toEqual(paragraphSnapshot());
   });
@@ -383,7 +409,7 @@ describe("Artifact snapshot boundary", () => {
               data: { type: "code", data: { language: "rust" } },
             }],
             pageSetup: null,
-            pageSemantics: { sections: [], footnotes: [], endnotes: [] },
+            references: { bookmarks: [], captions: [], crossReferences: [] }, pageSemantics: { sections: [], footnotes: [], endnotes: [] },
           },
         },
       },

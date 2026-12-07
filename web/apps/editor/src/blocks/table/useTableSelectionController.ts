@@ -4,17 +4,22 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ClipboardEvent,
   type PointerEvent,
   type RefObject,
 } from "react";
 
 import type { TableBlock } from "@open-office/schema/artifact";
+import { flushSync } from "react-dom";
+import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 
 import { readTableCellTextSelection, type TableCellTextSelection } from "../../utils/blockSelection.js";
 import {
   normalizeTableSelection,
   selectionStillExists,
   shouldPromotePointerToTableRange,
+  tableSelectionText,
+  selectionIncludesCell,
   type TableSelection,
 } from "./model.js";
 
@@ -44,10 +49,14 @@ export function useTableSelectionController({
   table,
   rootRef,
   onSelectionChange,
+  blockId,
+  session,
 }: {
   table: TableBlock | null;
   rootRef: RefObject<HTMLDivElement | null>;
   onSelectionChange?: (selection: TableSelection | null) => void;
+  blockId: string;
+  session: BlockSessionApi;
 }) {
   const [selection, setSelection] = useState<TableSelection | null>(null);
   const [cellTextSelection, setCellTextSelection] = useState<TableCellTextSelection | null>(null);
@@ -219,16 +228,29 @@ export function useTableSelectionController({
       const cells = Array.from(rootRef.current?.querySelectorAll<HTMLTableCellElement>("[data-table-cell-id]") ?? []);
       const index = cells.indexOf(event.currentTarget);
       const next = cells[index + (event.shiftKey ? -1 : 1)];
-      if (!next) return;
+      if (!next) {
+        if (event.shiftKey || index !== cells.length - 1) return;
+        event.preventDefault();
+        flushSync(() => session.insertTableRow(blockId));
+        const added = rootRef.current?.querySelectorAll<HTMLTableCellElement>("[data-table-cell-id]")[cells.length];
+        if (added?.dataset.tableRowId && added.dataset.tableCellId) {
+          commitSelection({ kind: "cell", rowId: added.dataset.tableRowId, cellId: added.dataset.tableCellId });
+          focusCellText(added);
+        }
+        return;
+      }
       const rowId = next.dataset.tableRowId;
       const cellId = next.dataset.tableCellId;
       if (!rowId || !cellId) return;
       event.preventDefault();
       commitSelection({ kind: "cell", rowId, cellId });
-      next.focus({ preventScroll: true });
+      focusCellText(next);
       return;
     }
     if (!event.shiftKey || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    // A text-editing caret owns Shift+Arrow. Grid extension starts on an empty
+    // cell or continues an explicit rectangular selection.
+    if (selectionRef.current?.kind === "cell" && event.currentTarget.textContent) return;
     const rowIndex = table.rows.findIndex((row) => row.id === address.rowId);
     const row = table.rows[rowIndex];
     const cellIndex = row?.cells.findIndex((cell) => cell.id === address.cellId) ?? -1;
@@ -256,7 +278,64 @@ export function useTableSelectionController({
     const nextElement = Array.from(rootRef.current?.querySelectorAll<HTMLTableCellElement>("[data-table-cell-id]") ?? [])
       .find((element) => element.dataset.tableCellId === nextCell.id);
     nextElement?.focus({ preventScroll: true });
-  }, [commitSelection, rootRef, selectSelection, table]);
+  }, [blockId, commitSelection, rootRef, selectSelection, session, table]);
+
+  const firstSelectedCell = useCallback((current: TableSelection) => {
+    if (!table) return null;
+    return Array.from(rootRef.current?.querySelectorAll<HTMLTableCellElement>("[data-table-cell-id]") ?? [])
+      .find((cell) => selectionIncludesCell(table, current, cell.dataset.tableRowId ?? "", cell.dataset.tableColumnId ?? "", cell.dataset.tableCellId ?? "")) ?? null;
+  }, [rootRef, table]);
+
+  const replaceGrid = useCallback((text: string) => {
+    const current = selectionRef.current;
+    if (!current) return false;
+    const target = firstSelectedCell(current);
+    let applied = false;
+    flushSync(() => { applied = session.pasteTableCells(blockId, current, text); });
+    if (applied && target?.dataset.tableRowId && target.dataset.tableCellId) {
+      commitSelection({ kind: "cell", rowId: target.dataset.tableRowId, cellId: target.dataset.tableCellId });
+      focusCellText(target);
+    }
+    return applied;
+  }, [blockId, commitSelection, firstSelectedCell, session]);
+
+  const onGridKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    const current = selectionRef.current;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !current || current.kind === "cell" || session.state.editingLocked) return;
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault(); event.stopPropagation();
+      window.getSelection()?.removeAllRanges();
+      session.clearTableCells(blockId, current);
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault(); event.stopPropagation();
+      replaceGrid(event.key);
+    }
+  }, [blockId, replaceGrid, session]);
+
+  const onGridCopy = useCallback((event: ClipboardEvent<HTMLDivElement>, cut = false) => {
+    const current = selectionRef.current;
+    if (!table || !current || current.kind === "cell") return;
+    event.preventDefault(); event.stopPropagation();
+    event.clipboardData.setData("text/plain", tableSelectionText(table, current));
+    if (cut && !session.state.editingLocked) session.clearTableCells(blockId, current);
+  }, [blockId, session, table]);
+
+  const onGridPaste = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
+    const current = selectionRef.current;
+    if (!current || session.state.editingLocked) return;
+    // An unsupported clipboard payload is not an empty text replacement.
+    if (!event.clipboardData.types.includes("text/plain")) {
+      if (current.kind !== "cell") {
+        event.preventDefault(); event.stopPropagation();
+        session.reportError("此选区暂只支持粘贴文本或表格数据，原内容已保留");
+      }
+      return;
+    }
+    const text = event.clipboardData.getData("text/plain");
+    if (current.kind === "cell" && !text.includes("\t")) return;
+    event.preventDefault(); event.stopPropagation();
+    replaceGrid(text);
+  }, [replaceGrid, session]);
 
   useEffect(() => {
     if (table && selection && !selectionStillExists(table, selection)) commitSelection(null);
@@ -295,5 +374,18 @@ export function useTableSelectionController({
     onCellPointerDown,
     onCellPointerEnter,
     onCellKeyDown,
+    onGridKeyDown,
+    onGridCopy,
+    onGridPaste,
   };
+}
+
+function focusCellText(element: HTMLTableCellElement) {
+  element.focus({ preventScroll: true });
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(false);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
 }

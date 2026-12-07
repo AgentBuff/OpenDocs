@@ -46,7 +46,7 @@ const snapshot: SnapshotEnvelope = {
         root: [block.id],
         blocks: [block],
         pageSetup: null,
-        pageSemantics: { sections: [], footnotes: [], endnotes: [] },
+        references: { bookmarks: [], captions: [], crossReferences: [] }, pageSemantics: { sections: [], footnotes: [], endnotes: [] },
       },
     },
   },
@@ -77,6 +77,7 @@ function fakeBinding(): DocumentEngineBinding {
           sections: [{ sectionId: null, rootBlockIds: ["block-1"], pageSetup: null, header: null, footer: null, pageNumbering: null }],
           footnotes: [],
           endnotes: [],
+          generatedReferences: [{ referenceId: "ref", blockId: "block-1", targetBlockId: null, text: "引用失效", placement: "after", valid: false }],
         }),
         readChangeSet: () => JSON.stringify(change),
         readSnapshot: () => JSON.stringify(snapshot),
@@ -98,13 +99,26 @@ describe("DocumentEngineAdapter", () => {
     expect(session.readBlocks(["block-1"])[0].id).toBe("block-1");
     expect(session.findText("标题")[0]?.target).toEqual({ type: "block", blockId: "block-1" });
     expect(session.tableOfContents()).toEqual([{ blockId: "block-1", level: 2, text: "标题" }]);
-    expect(session.printProjection().sections[0]?.rootBlockIds).toEqual(["block-1"]);
+    const projection = session.printProjection();
+    expect(projection.sections[0]?.rootBlockIds).toEqual(["block-1"]);
+    expect(projection.generatedReferences).toEqual([
+      { referenceId: "ref", blockId: "block-1", targetBlockId: null, text: "引用失效", placement: "after", valid: false },
+    ]);
     expect(session.readSnapshot().artifact.revision).toBe(4);
     expect(session.revision()).toBe(5);
     expect(session.canUndo()).toBe(true);
     expect(session.canRedo()).toBe(false);
     expect(session.undo().revision).toBe(5);
     expect(session.redo().changedBlocks).toEqual(["block-1"]);
+  });
+
+  it("rejects malformed generated references from the WASM boundary", () => {
+    const binding = fakeBinding().loadSnapshot(JSON.stringify(snapshot));
+    const projection = JSON.parse(binding.printProjection());
+    projection.generatedReferences[0].placement = "replace";
+    binding.printProjection = () => JSON.stringify(projection);
+    const session = new DocumentEngineAdapter({ loadSnapshot: () => binding }).loadSnapshot(snapshot);
+    expect(() => session.printProjection()).toThrow("generatedReferences[0].placement");
   });
 
   it("keeps wasm loading injectable so the editor can lazy-load the binary", async () => {

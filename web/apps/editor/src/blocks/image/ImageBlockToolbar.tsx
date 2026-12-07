@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState } from "react";
+import { canRecognizeImageLocally, recognizeImageText } from "../../ocr/localImageOcr.js";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon, Toolbar, ToolbarButton, ToolbarGroup, ToolbarSeparator } from "@open-office/ui";
 import { defaultImageTransform, type ImageBlock, type ImageTransform, type RichText } from "@open-office/schema/artifact";
@@ -7,9 +8,6 @@ import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { useManagedOverlay } from "../../interaction/OverlayCoordinator.js";
 
 type ImagePanel = "crop" | "flip" | "caption" | "alt" | null;
-type TextDetectorResult = { rawValue: string };
-type TextDetectorLike = { detect(source: ImageBitmapSource): Promise<TextDetectorResult[]> };
-type TextDetectorConstructor = new () => TextDetectorLike;
 
 function cropIsDefault(transform: ImageTransform): boolean {
   const { crop } = transform;
@@ -66,11 +64,16 @@ export function ImageBlockToolbar({
   onCropCommit: (transform: ImageTransform) => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const suppressTextBlurCommitRef = useRef(false);
   const [panel, setPanel] = useState<ImagePanel>(null);
   const [busy, setBusy] = useState(false);
   const [transformDraft, setTransformDraft] = useState<ImageTransform | null>(null);
   const [captionDraft, setCaptionDraft] = useState(image.caption);
   const [altDraft, setAltDraft] = useState(image.alt);
+  const canExtractText = canRecognizeImageLocally();
+  const ocrAbort = useRef<AbortController | null>(null);
+  const [ocrProgress, setOcrProgress] = useState<string | null>(null);
+  useEffect(() => () => { ocrAbort.current?.abort(); }, []);
 
   const transform = panel === "crop" ? cropDraft ?? image.transform : transformDraft ?? image.transform;
   const commitTransform = () => {
@@ -89,6 +92,12 @@ export function ImageBlockToolbar({
     const next = altDraft.trim();
     if (next !== image.alt) session.setImageConfig(blockId, { alt: next });
   };
+  const restoreImageFocus = useCallback(() => {
+    // Moving focus out of the input fires blur before React removes it. A
+    // keyboard cancel must not commit the draft through that blur handler.
+    suppressTextBlurCommitRef.current = true;
+    rootRef.current?.closest<HTMLElement>(".block-image")?.focus({ preventScroll: true });
+  }, []);
   const reset = () => {
     session.setImageConfig(blockId, {
       assetId: image.originalAssetId ?? image.assetId,
@@ -108,29 +117,35 @@ export function ImageBlockToolbar({
   };
 
   const extractText = async () => {
-    const TextDetector = (window as typeof window & { TextDetector?: TextDetectorConstructor }).TextDetector;
-    if (!TextDetector || typeof createImageBitmap !== "function") {
-      session.reportError("当前浏览器不支持本地图片文字识别");
+    if (ocrAbort.current) return;
+    if (!canExtractText) { session.reportError("当前浏览器无法启动本地文字识别"); return; }
+    const source = session.projection.getBlock(blockId);
+    const location = session.projection.findLocation(blockId);
+    if (source?.data.type !== "image" || !location) {
+      session.reportError("图片已更改或删除，请重新选择后识别");
       return;
     }
-    setBusy(true);
+    const capturedSource = JSON.stringify(source);
+    const capturedLocation = JSON.stringify(location);
+    const controller = new AbortController(); ocrAbort.current = controller;
+    setBusy(true); setOcrProgress("正在读取图片…");
     try {
-      const response = await fetch(assetUrl);
+      const response = await fetch(assetUrl, { signal: controller.signal });
       if (!response.ok) throw new Error("无法读取图片资源");
-      const bitmap = await createImageBitmap(await response.blob());
-      const results = await new TextDetector().detect(bitmap);
-      bitmap.close();
-      const text = results.map((result) => result.rawValue.trim()).filter(Boolean).join("\n");
-      if (!text) throw new Error("图片中未识别到文字");
-      const next = session.insertAfter(blockId);
-      if (!next) throw new Error("无法插入识别结果");
+      const text = await recognizeImageText(await response.blob(), controller.signal, setOcrProgress);
+      if (controller.signal.aborted) return;
+      if (JSON.stringify(session.projection.getBlock(blockId)) !== capturedSource
+        || JSON.stringify(session.projection.findLocation(blockId)) !== capturedLocation) {
+        throw new Error("识别期间图片已更改或删除，未插入过期结果，请重新识别");
+      }
       const content: RichText = { text, runs: [] };
-      session.updateContent(next, content);
+      const next = session.insertAfter(blockId, { type: "paragraph" }, {}, content);
+      if (!next) throw new Error("无法插入识别结果");
       session.setActiveBlock(next);
     } catch (error) {
-      session.reportError(error);
+      if (!controller.signal.aborted) session.reportError(error);
     } finally {
-      setBusy(false);
+      if (ocrAbort.current === controller) { ocrAbort.current = null; setOcrProgress(null); setBusy(false); }
     }
   };
 
@@ -166,22 +181,27 @@ export function ImageBlockToolbar({
       onCropEditingChange(true);
     }
     if (next === "flip") setTransformDraft(image.transform);
+    if (next === "caption" || next === "alt") suppressTextBlurCommitRef.current = false;
     if (next === "caption") setCaptionDraft(image.caption);
     if (next === "alt") setAltDraft(image.alt);
     setPanel(next);
   };
-  const dismissPanel = useCallback(() => {
+  const dismissPanel = useCallback((reason: "escape" | "outside-pointer") => {
     // An outside click/Escape cancels an unfinished object edit. Committed
     // toolbar actions still produce their semantic image command immediately.
     if (panel === "crop") {
       onCropDraftChange(null);
       onCropEditingChange(false);
     }
+    if (panel === "caption" || panel === "alt") {
+      suppressTextBlurCommitRef.current = true;
+      if (reason === "escape") restoreImageFocus();
+    }
     if (panel === "caption") setCaptionDraft(image.caption);
     if (panel === "alt") setAltDraft(image.alt);
     setTransformDraft(null);
     setPanel(null);
-  }, [image.alt, image.caption, onCropDraftChange, onCropEditingChange, panel]);
+  }, [image.alt, image.caption, onCropDraftChange, onCropEditingChange, panel, restoreImageFocus]);
   useManagedOverlay({
     id: `image-tool-panel:${blockId}`,
     kind: "dialog",
@@ -192,6 +212,7 @@ export function ImageBlockToolbar({
   });
   return (
     <div ref={rootRef}>
+    {ocrProgress && <div role="status">{ocrProgress}<button type="button" onClick={() => { ocrAbort.current?.abort(); setOcrProgress(null); }}>取消识别</button></div>}
     <Toolbar className="block-image__toolbar" density="compact" aria-label="图片工具栏">
       <ToolbarGroup aria-label="图片文件操作">
         <ToolbarButton aria-label="下载图片" title="下载图片" onClick={downloadAsset}>
@@ -212,7 +233,7 @@ export function ImageBlockToolbar({
       </ToolbarGroup>
       <ToolbarSeparator />
       <ToolbarGroup aria-label="图片内容操作">
-        <ToolbarButton disabled={busy} aria-label="提取图片文字" title="提取图片文字" onClick={() => void extractText()}>
+        <ToolbarButton disabled={busy || !canExtractText} aria-label="提取图片文字" title={canExtractText ? "本地提取中英文文字，图片不会上传" : "此浏览器无法启动本地文字识别"} onClick={() => void extractText()}>
           <Icon name="text-extract" />
         </ToolbarButton>
         <ToolbarButton disabled={busy} aria-label="压缩图片" title="压缩图片" onClick={() => void compress()}>
@@ -266,15 +287,20 @@ export function ImageBlockToolbar({
               maxLength={512}
               placeholder="输入图片题注"
               onChange={(event) => setCaptionDraft(event.currentTarget.value)}
-              onBlur={commitCaption}
+              onBlur={() => { if (!suppressTextBlurCommitRef.current) commitCaption(); }}
               onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   commitCaption();
+                  restoreImageFocus();
                   setPanel(null);
                 }
                 if (event.key === "Escape") {
+                  event.preventDefault();
                   setCaptionDraft(image.caption);
+                  restoreImageFocus();
                   setPanel(null);
                 }
               }}
@@ -292,15 +318,20 @@ export function ImageBlockToolbar({
               maxLength={2048}
               placeholder="描述图片内容；装饰性图片可留空"
               onChange={(event) => setAltDraft(event.currentTarget.value)}
-              onBlur={commitAlt}
+              onBlur={() => { if (!suppressTextBlurCommitRef.current) commitAlt(); }}
               onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   commitAlt();
+                  restoreImageFocus();
                   setPanel(null);
                 }
                 if (event.key === "Escape") {
+                  event.preventDefault();
                   setAltDraft(image.alt);
+                  restoreImageFocus();
                   setPanel(null);
                 }
               }}

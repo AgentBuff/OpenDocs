@@ -14,5 +14,7 @@
 
 ### Breaking changes
 
+- Artifact schema v12 新增 `attachment` 文档块。已有安装需通过 `migrate-artifact-schema` 离线迁移，详见 [迁移说明](crates/oo-server/migrations/README.md)。
+
 - `/api/docs/**`、`/content`、`/operations` 和旧 generic block patch 不属于在线协议；迁移请使用
   canonical `/api/artifacts` 和版本化 snapshot/transactions。
