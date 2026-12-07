@@ -8,24 +8,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type ArtifactKind, type ArtifactMeta } from "./api.js";
-import {
-  ArtifactIcon,
-  ChevronDownIcon,
-  CloseIcon,
-  DocIcon,
-  DownloadIcon,
-  PanelRightIcon,
-  PencilIcon,
-  PlusIcon,
-  SearchIcon,
-  StarIcon,
-  ThemeIcon,
-  TrashIcon,
-  UploadIcon,
-} from "./icons/index.js";
+import { ArtifactIcon, DocIcon, StarIcon, ThemeIcon, UploadIcon } from "./icons/index.js";
 import { useDismissableLayer, useThemeRuntime } from "@open-office/ui";
 
-import { formatSize } from "./utils/formatSize.js";
+const formatSize = (bytes: number) => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+};
 
 /** 今天的显示成时分，更早的显示成月-日 时:分——和常见网盘一致。 */
 function formatTime(iso: string): string {
@@ -133,7 +123,7 @@ export function Home({ onOpen }: Props) {
       void run(async () => {
         const { artifact: meta, warnings } = await api.upload(file, importMode);
         if (meta.kind === "document" || meta.kind === "presentation" || meta.kind === "spreadsheet" || meta.kind === "mindmap") {
-          onOpen(meta.id, meta.title, meta.kind, meta.kind === "mindmap" || meta.kind === "document" ? warnings : undefined);
+          onOpen(meta.id, meta.title, meta.kind, meta.kind === "mindmap" ? warnings : undefined);
         } else {
           setError(`${KIND_LABEL[meta.kind]}已导入，专用编辑器正在接入中。`);
         }
@@ -198,47 +188,16 @@ export function Home({ onOpen }: Props) {
       current.key === key ? { key, desc: !current.desc } : { key, desc: true },
     );
 
-  const sortIndicator = (key: SortKey) =>
-    sort.key === key ? (
-      <span className={`table__sort${sort.desc ? "" : " is-asc"}`} aria-hidden="true">
-        <ChevronDownIcon />
-      </span>
-    ) : null;
-
-  const starredCount = useMemo(() => documents.filter((d) => d.starred).length, [documents]);
-
-  const openArtifact = (doc: ArtifactMeta) => {
-    if (doc.kind === "document" || doc.kind === "presentation" || doc.kind === "spreadsheet" || doc.kind === "mindmap") onOpen(doc.id, doc.title, doc.kind);
-    else setError(`${KIND_LABEL[doc.kind]}的专用编辑器正在接入中。`);
-  };
-
-  const renderCreateOption = (option: (typeof CREATE_OPTIONS)[number]) => (
-    <button
-      key={option.kind}
-      className="create-menu__item"
-      type="button"
-      role="menuitem"
-      onClick={() => handleCreate(option.kind)}
-      disabled={busy}
-    >
-      <span className={`kind-badge kind-badge--lg kind-badge--${option.kind}`}>
-        <ArtifactIcon kind={option.kind} />
-      </span>
-      <span className="create-menu__copy">
-        <strong>{option.label}</strong>
-        <small>{option.description}</small>
-      </span>
-    </button>
-  );
+  const sortMark = (key: SortKey) => (sort.key === key ? (sort.desc ? " ↓" : " ↑") : "");
 
   return (
     <div className="home">
       <aside className="sidebar">
         <div className="sidebar__brand">
-          <span className="sidebar__logo" aria-hidden="true">oo</span>
-          <span className="sidebar__name">open-office</span>
+          <span className="sidebar__logo">OO</span>
+          open-office
           <button
-            className="icon-btn sidebar__theme-toggle"
+            className="sidebar__theme-toggle"
             type="button"
             onClick={toggleTheme}
             aria-pressed={theme === "office-dark"}
@@ -249,57 +208,91 @@ export function Home({ onOpen }: Props) {
           </button>
         </div>
 
-        <div className="sidebar__actions">
-          <div className="create-menu" ref={createMenuRef}>
-            <button
-              className="btn btn--primary create-menu__trigger"
-              type="button"
-              onClick={() => setCreateMenuOpen((open) => !open)}
-              disabled={busy}
-              aria-haspopup="dialog"
-              aria-expanded={createMenuOpen}
-            >
-              <PlusIcon />
-              <span>新建</span>
-              <ChevronDownIcon className={`create-menu__chevron${createMenuOpen ? " is-open" : ""}`} />
-            </button>
-            {createMenuOpen && (
-              <div className="create-menu__popover" role="dialog" aria-label="新建文件类型">
-                <div className="create-menu__tabs" role="tablist" aria-label="创建类型">
-                  <button
-                    className={`create-menu__tab${createTab === "office" ? " is-active" : ""}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={createTab === "office"}
-                    aria-controls="create-menu-office-panel"
-                    onClick={() => setCreateTab("office")}
-                  >
-                    在线文档
-                  </button>
-                  <button
-                    className={`create-menu__tab${createTab === "ai" ? " is-active" : ""}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={createTab === "ai"}
-                    aria-controls="create-menu-ai-panel"
-                    onClick={() => setCreateTab("ai")}
-                  >
-                    AI 创作
-                  </button>
-                </div>
-                {createTab === "office" ? (
-                  <div id="create-menu-office-panel" className="create-menu__panel" role="tabpanel" aria-label="在线文档">
-                    <div className="create-menu__section-label">专业文档</div>
-                    <div className="create-menu__grid">
-                      {CREATE_OPTIONS.filter((option) => option.group === "professional").map(renderCreateOption)}
-                    </div>
-                    <div className="create-menu__section-label">创新文档</div>
-                    <div className="create-menu__grid">
-                      {CREATE_OPTIONS.filter((option) => option.group === "creative").map(renderCreateOption)}
-                    </div>
-                    <div className="create-menu__divider" />
+        <div className="create-menu" ref={createMenuRef}>
+          <button
+            className="btn btn--primary sidebar__action"
+            onClick={() => setCreateMenuOpen((open) => !open)}
+            disabled={busy}
+            aria-expanded={createMenuOpen}
+          >
+            ＋ 新建
+            <span className="create-menu__chevron" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 4.5L6 7.5L9 4.5" /></svg>
+            </span>
+          </button>
+          {createMenuOpen && (
+            <div className="create-menu__popover" role="dialog" aria-label="新建文件类型">
+              <div className="create-menu__tabs" role="tablist" aria-label="创建类型">
+                <button
+                  className={`create-menu__tab${createTab === "office" ? " is-active" : ""}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={createTab === "office"}
+                  aria-controls="create-menu-office-panel"
+                  onClick={() => setCreateTab("office")}
+                >
+                  腾讯文档
+                </button>
+                <button
+                  className={`create-menu__tab${createTab === "ai" ? " is-active" : ""}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={createTab === "ai"}
+                  aria-controls="create-menu-ai-panel"
+                  onClick={() => setCreateTab("ai")}
+                >
+                  AI 创作
+                </button>
+              </div>
+              {createTab === "office" ? (
+                <div id="create-menu-office-panel" role="tabpanel" aria-label="腾讯文档">
+                  <div className="create-menu__section-label">专业文档</div>
+                  <div className="create-menu__grid">
+                    {CREATE_OPTIONS.filter((option) => option.group === "professional").map((option) => (
+                      <button
+                        key={option.kind}
+                        className="create-menu__item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleCreate(option.kind)}
+                        disabled={busy}
+                      >
+                        <span className={`create-menu__icon create-menu__icon--${option.kind}`}>
+                          <ArtifactIcon kind={option.kind} />
+                        </span>
+                        <span className="create-menu__copy">
+                          <strong>{option.label}</strong>
+                          <small>{option.description}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="create-menu__section-label">创新文档</div>
+                  <div className="create-menu__grid">
+                    {CREATE_OPTIONS.filter((option) => option.group === "creative").map((option) => (
+                      <button
+                        key={option.kind}
+                        className="create-menu__item"
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleCreate(option.kind)}
+                        disabled={busy}
+                      >
+                        <span className={`create-menu__icon create-menu__icon--${option.kind}`}>
+                          <ArtifactIcon kind={option.kind} />
+                        </span>
+                        <span className="create-menu__copy">
+                          <strong>{option.label}</strong>
+                          <small>{option.description}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="create-menu__divider" />
+                  <div className="create-menu__section-label">更多</div>
+                  <div className="create-menu__grid create-menu__grid--more">
                     <button
-                      className="create-menu__upload"
+                      className="create-menu__item"
                       type="button"
                       role="menuitem"
                       onClick={() => {
@@ -308,147 +301,155 @@ export function Home({ onOpen }: Props) {
                       }}
                       disabled={busy}
                     >
-                      <span className="kind-badge kind-badge--upload"><UploadIcon /></span>
-                      <span className="create-menu__copy create-menu__copy--inline">
+                      <span className="create-menu__icon create-menu__icon--upload"><UploadIcon /></span>
+                      <span className="create-menu__copy">
                         <strong>上传文件</strong>
-                        <small>支持 Office、Mindmap、Markdown</small>
+                        <small>Office、Mindmap、Markdown</small>
                       </span>
                     </button>
                   </div>
-                ) : (
-                  <div id="create-menu-ai-panel" className="create-menu__empty" role="tabpanel" aria-label="AI 创作">
-                    <span className="create-menu__empty-icon">AI</span>
-                    <strong>AI 创作能力正在接入</strong>
-                    <small>接入后可从这里生成文档、表格和演示内容。</small>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-          <label className="btn sidebar__upload" title="上传文件">
-            <UploadIcon />
-            上传
-            <input
-              ref={fileInput}
-              type="file"
-              accept=".docx,.xlsx,.pptx,.mindmap.json,.json,.md,.opmm,.mm,.xmind"
-              hidden
-              disabled={busy}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) handleUpload(file);
-              }}
-            />
-          </label>
+                </div>
+              ) : (
+                <div id="create-menu-ai-panel" className="create-menu__empty" role="tabpanel" aria-label="AI 创作">
+                  <span className="create-menu__empty-icon">AI</span>
+                  <strong>AI 创作能力正在接入</strong>
+                  <small>接入后可从这里生成文档、表格和演示内容。</small>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+        <label className="btn sidebar__action">
+          <UploadIcon />
+          上传
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".docx,.xlsx,.pptx,.mindmap.json,.json,.md,.opmm,.mm,.xmind"
+            hidden
+            disabled={busy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) handleUpload(file);
+            }}
+          />
+        </label>
 
-        <nav className="sidebar__nav" aria-label="文件分类">
+        <nav className="sidebar__nav">
           <button
-            type="button"
             className={`sidebar__link${tab === "recent" ? " is-active" : ""}`}
-            aria-current={tab === "recent" ? "page" : undefined}
             onClick={() => setTab("recent")}
           >
-            <DocIcon /> <span>全部文件</span>
-            <span className="sidebar__count">{documents.length}</span>
+            <DocIcon /> 全部文件
           </button>
           <button
-            type="button"
             className={`sidebar__link${tab === "starred" ? " is-active" : ""}`}
-            aria-current={tab === "starred" ? "page" : undefined}
             onClick={() => setTab("starred")}
           >
-            <StarIcon filled={false} /> <span>收藏</span>
-            <span className="sidebar__count">{starredCount}</span>
+            <StarIcon filled={false} /> 收藏
           </button>
         </nav>
 
+        <label className="sidebar__import-mode">
+          导入策略
+          <select aria-label="导入策略" value={importMode} disabled={busy} onChange={(event) => setImportMode(event.target.value as "audit" | "strict")}>
+            <option value="audit">兼容导入并报告降级</option>
+            <option value="strict">有损内容直接拒绝</option>
+          </select>
+        </label>
+
         <div className="sidebar__footer">
-          <label className="sidebar__import-mode">
-            <span>导入策略</span>
-            <select aria-label="导入策略" value={importMode} disabled={busy} onChange={(event) => setImportMode(event.target.value as "audit" | "strict")}>
-              <option value="audit">兼容导入并报告降级</option>
-              <option value="strict">有损内容直接拒绝</option>
-            </select>
-          </label>
           <div className="sidebar__usage">
-            {documents.length} 个文件 · {formatSize(totalSize)}
+            已存 {documents.length} 个文件 · {formatSize(totalSize)}
           </div>
         </div>
       </aside>
 
       <main className="main">
-        <header className="main__topbar">
-          <label className="search">
-            <SearchIcon className="search__icon" />
-            <input
-              className="search__input"
-              type="search"
-              placeholder="搜索文件"
-              aria-label="搜索文件"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-            />
-          </label>
-          <button
-            className={`icon-btn main__toolbox-toggle${toolboxOpen ? " is-active" : ""}`}
-            type="button"
-            onClick={() => setToolboxOpen((open) => !open)}
-            aria-pressed={toolboxOpen}
-            aria-label={toolboxOpen ? "收起工具箱" : "展开工具箱"}
-            title="工具箱"
-          >
-            <PanelRightIcon />
-          </button>
+        <header className="main__search">
+          <input
+            className="search"
+            type="search"
+            placeholder="搜索文件"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+          />
+          {!toolboxOpen && (
+            <button className="btn btn--ghost" onClick={() => setToolboxOpen(true)}>
+              工具箱
+            </button>
+          )}
         </header>
 
-        <div className="main__header">
-          <h1 className="main__title">{tab === "starred" ? "收藏" : "全部文件"}</h1>
-          <span className="main__subtitle">
-            {keyword.trim() ? `找到 ${visible.length} 个文件` : `共 ${visible.length} 个文件`}
-          </span>
+        <div className="main__tabs">
+          <button
+            className={`tab${tab === "recent" ? " is-active" : ""}`}
+            onClick={() => setTab("recent")}
+          >
+            最近
+          </button>
+          <button
+            className={`tab${tab === "starred" ? " is-active" : ""}`}
+            onClick={() => setTab("starred")}
+          >
+            收藏
+          </button>
         </div>
 
-        {error && (
-          <div className="alert" role="alert">
-            <span>{error}</span>
-            <button className="icon-btn icon-btn--sm" type="button" aria-label="关闭提示" onClick={() => setError(null)}>
-              <CloseIcon />
-            </button>
-          </div>
-        )}
+        {error && <p className="alert">{error}</p>}
 
         <div className="table">
           <div className="table__head">
-            <button className="table__col table__col--name" type="button" onClick={() => sortBy("title")}>
-              名称{sortIndicator("title")}
+            <button className="table__col table__col--name" onClick={() => sortBy("title")}>
+              名称{sortMark("title")}
             </button>
             <span className="table__col table__col--owner">所有者</span>
-            <button className="table__col table__col--time" type="button" onClick={() => sortBy("updatedAt")}>
-              最近修改{sortIndicator("updatedAt")}
+            <button className="table__col table__col--time" onClick={() => sortBy("updatedAt")}>
+              最近修改{sortMark("updatedAt")}
             </button>
-            <button className="table__col table__col--size" type="button" onClick={() => sortBy("size")}>
-              大小{sortIndicator("size")}
+            <button className="table__col table__col--size" onClick={() => sortBy("size")}>
+              文件大小{sortMark("size")}
             </button>
             <span className="table__col table__col--actions" />
           </div>
 
           {visible.length === 0 ? (
             <div className="empty">
-              <span className="empty__icon"><DocIcon /></span>
-              <strong>{documents.length === 0 ? "还没有文件" : tab === "starred" && !keyword.trim() ? "还没有收藏的文件" : "没有匹配的文件"}</strong>
-              <small>
-                {documents.length === 0
-                  ? "点击「新建」选择类型，或上传 Office、Mindmap JSON / Markdown 文件。"
-                  : "换个关键词试试。"}
-              </small>
+              {documents.length === 0 ? (
+                <>
+                  <span className="empty__icon"><DocIcon /></span>
+                  <p className="empty__title">还没有文件</p>
+                  <p className="empty__hint">从下方选择一种方式开始，或上传 Office、Mindmap JSON / Markdown 文件。</p>
+                  <div className="empty__actions">
+                    <button className="btn btn--primary" onClick={() => handleCreate("document")} disabled={busy}>
+                      ＋ 新建文档
+                    </button>
+                    <button className="btn" onClick={() => fileInput.current?.click()} disabled={busy}>
+                      ↑ 上传文件
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="empty__icon"><DocIcon /></span>
+                  <p className="empty__title">没有匹配的文件</p>
+                  <p className="empty__hint">试试调整搜索关键词或切换到「全部文件」。</p>
+                </>
+              )}
             </div>
           ) : (
             <ul className="table__body">
               {visible.map((doc) => (
-                <li key={doc.id} className={`row row--${doc.kind}`} onClick={() => openArtifact(doc)}>
+                <li
+                  key={doc.id}
+                  className={`row row--${doc.kind}`}
+                  onClick={() => {
+                    if (doc.kind === "document" || doc.kind === "presentation" || doc.kind === "spreadsheet" || doc.kind === "mindmap") onOpen(doc.id, doc.title, doc.kind);
+                    else setError(`${KIND_LABEL[doc.kind]}的专用编辑器正在接入中。`);
+                  }}
+                >
                   <div className="table__col table__col--name">
-                    <span className={`kind-badge kind-badge--${doc.kind}`} aria-hidden="true">
+                    <span className={`row__kind row__kind--${doc.kind}`} aria-hidden="true">
                       <ArtifactIcon kind={doc.kind} />
                     </span>
                     {renaming === doc.id ? (
@@ -464,13 +465,11 @@ export function Home({ onOpen }: Props) {
                         }}
                       />
                     ) : (
-                      <span className="row__title" title={doc.title}>{doc.title}</span>
+                      <span className="row__title">{doc.title}</span>
                     )}
                     <button
                       className={`row__star${doc.starred ? " is-on" : ""}`}
-                      type="button"
                       title={doc.starred ? "取消收藏" : "收藏"}
-                      aria-label={doc.starred ? "取消收藏" : "收藏"}
                       onClick={(e) => {
                         e.stopPropagation();
                         toggleStar(doc);
@@ -484,37 +483,29 @@ export function Home({ onOpen }: Props) {
                   <span className="table__col table__col--size">{formatSize(doc.size)}</span>
                   <span className="table__col table__col--actions">
                     <button
-                      className="icon-btn icon-btn--sm"
-                      type="button"
-                      title="重命名"
-                      aria-label="重命名"
+                      className="btn btn--ghost btn--sm"
                       onClick={(e) => {
                         e.stopPropagation();
                         setRenaming(doc.id);
                       }}
                     >
-                      <PencilIcon />
+                      重命名
                     </button>
                     <a
-                      className="icon-btn icon-btn--sm"
+                      className="btn btn--ghost btn--sm"
                       href={`/api/artifacts/${doc.id}/source`}
-                      title="下载"
-                      aria-label="下载"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <DownloadIcon />
+                      下载
                     </a>
                     <button
-                      className="icon-btn icon-btn--sm icon-btn--danger"
-                      type="button"
-                      title="删除"
-                      aria-label="删除"
+                      className="btn btn--ghost btn--sm btn--danger"
                       onClick={(e) => {
                         e.stopPropagation();
                         remove(doc);
                       }}
                     >
-                      <TrashIcon />
+                      删除
                     </button>
                   </span>
                 </li>
@@ -525,44 +516,42 @@ export function Home({ onOpen }: Props) {
       </main>
 
       {toolboxOpen && (
-        <aside className="toolbox" aria-label="工具箱">
+        <aside className="toolbox">
           <header className="toolbox__head">
-            <span>工具箱</span>
+            工具箱
             <button
-              className="icon-btn icon-btn--sm"
-              type="button"
+              className="btn btn--ghost btn--sm"
               onClick={() => setToolboxOpen(false)}
               aria-label="收起工具箱"
-              title="收起"
             >
-              <CloseIcon />
+              ✕
             </button>
           </header>
 
-          <p className="toolbox__group">快捷操作</p>
+          <p className="toolbox__group">常用</p>
           <div className="toolbox__grid">
-            <button className="tool" type="button" onClick={() => handleCreate("document")} disabled={busy}>
-              <span className="kind-badge kind-badge--document"><PlusIcon /></span>
-              <span className="tool__label">新建文字文档</span>
+            <button className="tool" onClick={() => handleCreate("document")} disabled={busy}>
+              <span className="tool__icon tool__icon--blue">＋</span>
+              新建文字文档
             </button>
-            <button className="tool" type="button" onClick={() => fileInput.current?.click()} disabled={busy}>
-              <span className="kind-badge kind-badge--spreadsheet"><UploadIcon /></span>
-              <span className="tool__label">导入文件</span>
+            <button className="tool" onClick={() => fileInput.current?.click()} disabled={busy}>
+              <span className="tool__icon tool__icon--green">↑</span>
+              导入文件
             </button>
           </div>
 
           <p className="toolbox__group">概览</p>
           <dl className="toolbox__stats">
             <div>
-              <dt>文件</dt>
+              <dt>文件总数</dt>
               <dd>{documents.length}</dd>
             </div>
             <div>
-              <dt>收藏</dt>
-              <dd>{starredCount}</dd>
+              <dt>已收藏</dt>
+              <dd>{documents.filter((d) => d.starred).length}</dd>
             </div>
             <div>
-              <dt>空间</dt>
+              <dt>占用空间</dt>
               <dd>{formatSize(totalSize)}</dd>
             </div>
           </dl>

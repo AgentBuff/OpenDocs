@@ -1,59 +1,64 @@
 /* ---------- 工具箱 ---------- */
 
 .toolbox {
-  width: 272px;
-  padding: 0 16px 16px;
+  width: 288px;
+  padding: 1.25rem 1.1rem;
   background: var(--oo-color-surface);
   border-left: 1px solid var(--oo-color-border);
-  overflow: auto;
+  overflow-y: auto;
 }
 
 .toolbox__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 56px;
-  margin: 0 -4px 0 0;
-  font-size: 14px;
-  font-weight: 600;
+  margin-bottom: 1.25rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--oo-color-border);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--oo-color-text);
 }
 
 .toolbox__group {
-  margin: 12px 0 8px;
+  margin: 1.25rem 0 0.6rem;
   color: var(--oo-color-text-muted);
-  font-size: 12px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .toolbox__grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 0.55rem;
 }
 
 .tool {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.7rem;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-xl);
+  border-radius: var(--oo-radius-lg);
   background: var(--oo-color-surface);
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--oo-color-text);
-  font-size: 13px;
-  text-align: left;
   cursor: pointer;
-  transition: border-color var(--oo-motion-fast) ease, background var(--oo-motion-fast) ease, box-shadow var(--oo-motion-fast) ease;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: border-color var(--oo-motion-fast) ease, background var(--oo-motion-fast) ease, transform var(--oo-motion-fast) ease;
 }
 
 .tool:hover:not(:disabled) {
-  border-color: var(--oo-color-border-strong);
-  background: var(--oo-color-surface-muted);
+  border-color: var(--oo-color-accent);
+  background: var(--oo-color-surface-hover);
 }
 
-.tool:focus-visible {
-  outline: none;
-  box-shadow: var(--oo-focus-ring);
+.tool:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .tool:disabled {
@@ -61,56 +66,63 @@
   cursor: not-allowed;
 }
 
-.tool .kind-badge {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+.tool__icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--oo-radius-md);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
-.tool__label {
-  font-weight: 500;
+.tool__icon--blue {
+  background: var(--oo-color-accent);
+}
+
+.tool__icon--green {
+  background: var(--oo-color-success);
 }
 
 .toolbox__stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
   margin: 0;
 }
 
 .toolbox__stats > div {
   display: flex;
-  min-width: 0;
-  flex-direction: column-reverse;
-  gap: 2px;
-  padding: 10px;
-  border-radius: var(--oo-radius-lg);
-  background: var(--oo-color-surface-muted);
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--oo-color-border);
+  font-size: 0.85rem;
+}
+
+.toolbox__stats > div:last-child {
+  border-bottom: none;
 }
 
 .toolbox__stats dt {
   color: var(--oo-color-text-muted);
-  font-size: 12px;
+  font-weight: 500;
 }
 
 .toolbox__stats dd {
-  overflow: hidden;
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 600;
+  color: var(--oo-color-text);
 }
 
 .toolbox__note {
-  margin: 20px 0 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--oo-color-border);
+  margin-top: 1.5rem;
+  padding: 0.85rem 0.9rem;
+  border-radius: var(--oo-radius-md);
+  background: var(--oo-color-surface-muted);
   color: var(--oo-color-text-muted);
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: 0.76rem;
+  line-height: 1.65;
 }
 
 /* ---------- 编辑器 ---------- */
