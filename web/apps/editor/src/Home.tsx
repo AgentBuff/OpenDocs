@@ -215,17 +215,10 @@ export function Home({ onOpen }: Props) {
             disabled={busy}
             aria-expanded={createMenuOpen}
           >
-            ＋ 新建 <span className="create-menu__chevron">⌄</span>
-          </button>
-          <button
-            className="create-menu__toggle"
-            type="button"
-            aria-label="选择新建类型"
-            aria-expanded={createMenuOpen}
-            onClick={() => setCreateMenuOpen((open) => !open)}
-            disabled={busy}
-          >
-            ▾
+            ＋ 新建
+            <span className="create-menu__chevron" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 4.5L6 7.5L9 4.5" /></svg>
+            </span>
           </button>
           {createMenuOpen && (
             <div className="create-menu__popover" role="dialog" aria-label="新建文件类型">
@@ -341,13 +334,6 @@ export function Home({ onOpen }: Props) {
             }}
           />
         </label>
-        <label className="sidebar__import-mode">
-          导入策略
-          <select aria-label="导入策略" value={importMode} disabled={busy} onChange={(event) => setImportMode(event.target.value as "audit" | "strict")}>
-            <option value="audit">兼容导入并报告降级</option>
-            <option value="strict">有损内容直接拒绝</option>
-          </select>
-        </label>
 
         <nav className="sidebar__nav">
           <button
@@ -363,6 +349,14 @@ export function Home({ onOpen }: Props) {
             <StarIcon filled={false} /> 收藏
           </button>
         </nav>
+
+        <label className="sidebar__import-mode">
+          导入策略
+          <select aria-label="导入策略" value={importMode} disabled={busy} onChange={(event) => setImportMode(event.target.value as "audit" | "strict")}>
+            <option value="audit">兼容导入并报告降级</option>
+            <option value="strict">有损内容直接拒绝</option>
+          </select>
+        </label>
 
         <div className="sidebar__footer">
           <div className="sidebar__usage">
@@ -420,11 +414,29 @@ export function Home({ onOpen }: Props) {
           </div>
 
           {visible.length === 0 ? (
-            <p className="empty">
-              {documents.length === 0
-                ? "还没有文件。点「新建」选择类型，或上传 Office、Mindmap JSON / Markdown 文件。"
-                : "没有匹配的文件。"}
-            </p>
+            <div className="empty">
+              {documents.length === 0 ? (
+                <>
+                  <span className="empty__icon"><DocIcon /></span>
+                  <p className="empty__title">还没有文件</p>
+                  <p className="empty__hint">从下方选择一种方式开始，或上传 Office、Mindmap JSON / Markdown 文件。</p>
+                  <div className="empty__actions">
+                    <button className="btn btn--primary" onClick={() => handleCreate("document")} disabled={busy}>
+                      ＋ 新建文档
+                    </button>
+                    <button className="btn" onClick={() => fileInput.current?.click()} disabled={busy}>
+                      ↑ 上传文件
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="empty__icon"><DocIcon /></span>
+                  <p className="empty__title">没有匹配的文件</p>
+                  <p className="empty__hint">试试调整搜索关键词或切换到「全部文件」。</p>
+                </>
+              )}
+            </div>
           ) : (
             <ul className="table__body">
               {visible.map((doc) => (
