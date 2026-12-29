@@ -750,6 +750,132 @@ pub fn export_svg(
     })
 }
 
+/// Export a standalone printable HTML view combining the vector SVG mindmap
+/// with a structured semantic outline of all topics, notes, links, and markers.
+pub fn export_html(
+    model: &MindmapModel,
+    title: &str,
+    assets: &[MindmapExchangeAsset],
+) -> Result<MindmapSvgExport, MindmapSvgExportError> {
+    let svg_export = export_svg(model, assets)?;
+    let safe_title = xml_escape_text(if title.trim().is_empty() {
+        "未命名思维导图"
+    } else {
+        title
+    });
+    let mut children_map: HashMap<&str, Vec<&oo_schema::MindmapNode>> = HashMap::new();
+    let mut by_id: HashMap<&str, &oo_schema::MindmapNode> = HashMap::new();
+    for node in &model.nodes {
+        by_id.insert(node.id.as_str(), node);
+        if let Some(parent) = node.parent_id.as_deref() {
+            children_map.entry(parent).or_default().push(node);
+        }
+    }
+
+    fn write_outline_node(
+        out: &mut String,
+        node: &oo_schema::MindmapNode,
+        children_map: &HashMap<&str, Vec<&oo_schema::MindmapNode>>,
+        depth: usize,
+    ) {
+        let label = node
+            .content
+            .as_ref()
+            .map(|c| c.text.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("未命名主题");
+        let _ = write!(out, "<li><strong>{}</strong>", xml_escape_text(label));
+        if !node.supplement.markers.is_empty() {
+            let _ = write!(out, r#" <span class="mm-markers">"#);
+            for marker in &node.supplement.markers {
+                let _ = write!(out, r#"<em>{}</em>"#, xml_escape_text(marker));
+            }
+            out.push_str("</span>");
+        }
+        if let Some(link) = node.supplement.hyperlink.as_deref() {
+            if link.starts_with("http://") || link.starts_with("https://") {
+                let _ = write!(
+                    out,
+                    r#" <a href="{}" target="_blank" rel="noreferrer">↗</a>"#,
+                    xml_escape_attr(link)
+                );
+            }
+        }
+        if let Some(note) = node.supplement.note.as_ref() {
+            if !note.text.trim().is_empty() {
+                let _ = write!(
+                    out,
+                    r#"<p class="mm-note">{}</p>"#,
+                    xml_escape_text(&note.text)
+                );
+            }
+        }
+        if depth < 64 {
+            if let Some(children) = children_map.get(node.id.as_str()) {
+                if !children.is_empty() {
+                    out.push_str("<ul>");
+                    for child in children {
+                        write_outline_node(out, child, children_map, depth + 1);
+                    }
+                    out.push_str("</ul>");
+                }
+            }
+        }
+        out.push_str("</li>\n");
+    }
+
+    let mut outline_html = String::new();
+    if let Some(root_id) = model.root.as_deref() {
+        if let Some(root) = by_id.get(root_id) {
+            outline_html.push_str("<ul class=\"mm-outline\">\n");
+            write_outline_node(&mut outline_html, root, &children_map, 0);
+            outline_html.push_str("</ul>\n");
+        }
+    }
+
+    let html = format!(
+        r##"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{safe_title}</title>
+<style>
+  html, body {{ margin: 0; padding: 0; background: #f5f7fb; color: #1d2129; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; }}
+  .mm-head {{ padding: 14px 24px; background: #ffffff; border-bottom: 1px solid #e5e6eb; display: flex; align-items: center; justify-content: space-between; }}
+  .mm-head h1 {{ margin: 0; font-size: 16px; font-weight: 600; }}
+  .mm-head span {{ font-size: 12px; color: #86909c; }}
+  .mm-wrap {{ max-width: 1280px; margin: 24px auto; padding: 0 20px; display: flex; flex-direction: column; gap: 20px; }}
+  .mm-card {{ background: #ffffff; border-radius: 12px; border: 1px solid #e5e6eb; padding: 20px; box-shadow: 0 6px 24px rgba(15, 23, 42, 0.05); }}
+  .mm-card h2 {{ margin: 0 0 12px; font-size: 14px; color: #4e5969; }}
+  .mm-card svg {{ max-width: 100%; height: auto; display: block; margin: 0 auto; }}
+  .mm-outline {{ margin: 0; padding-left: 20px; line-height: 1.75; }}
+  .mm-outline ul {{ padding-left: 22px; }}
+  .mm-markers em {{ font-style: normal; display: inline-block; padding: 1px 6px; margin-left: 4px; border-radius: 999px; background: #e8f0ff; color: #2458d3; font-size: 11px; }}
+  .mm-note {{ margin: 4px 0 6px; padding: 6px 10px; border-left: 3px solid #cbd5e1; background: #f8fafc; font-size: 12.5px; color: #4e5969; }}
+  @media print {{ .mm-head {{ display: none; }} .mm-wrap {{ margin: 0; padding: 0; }} .mm-card {{ border: 0; box-shadow: none; }} }}
+</style>
+</head>
+<body>
+  <header class="mm-head"><h1>{safe_title}</h1><span>共 {} 个主题</span></header>
+  <main class="mm-wrap">
+    <section class="mm-card"><h2>思维导图视图</h2>{}</section>
+    <section class="mm-card"><h2>结构化大纲</h2>{}</section>
+  </main>
+</body>
+</html>
+"##,
+        model.nodes.len(),
+        svg_export.text,
+        outline_html
+    );
+
+    Ok(MindmapSvgExport {
+        text: html,
+        loss_report: svg_export.loss_report,
+    })
+}
+
 fn write_svg_node_shape(
     svg: &mut String,
     item: &crate::MindmapLayoutNode,
@@ -909,8 +1035,8 @@ pub fn import_freemind(input: &[u8]) -> Result<MindmapExternalImport, MindmapExt
                     note_capture.as_mut().expect("checked").2.push('\n');
                 }
             }
-            Event::Text(text) if note_capture.is_some() => {
-                let decoded = text.unescape()?.into_owned();
+            text @ (Event::Text(_) | Event::GeneralRef(_)) if note_capture.is_some() => {
+                let decoded = oo_xml::text(&text)?.into_owned();
                 let capture = note_capture.as_mut().expect("checked");
                 if capture.2.len().saturating_add(decoded.len()) > MAX_MINDMAP_TEXT_BYTES {
                     return Err(MindmapExternalImportError::TextTooLarge);
@@ -1071,7 +1197,11 @@ pub fn import_xmind(input: &[u8]) -> Result<MindmapExternalImport, MindmapExtern
         }
         let path = file
             .enclosed_name()
-            .ok_or_else(|| MindmapExternalImportError::UnsafeArchivePath(file.name().to_string()))?
+            .ok_or_else(|| {
+                MindmapExternalImportError::UnsafeArchivePath(
+                    String::from_utf8_lossy(file.name_raw()).into_owned(),
+                )
+            })?
             .to_string_lossy()
             .replace('\\', "/");
         if path.starts_with('/') || path.split('/').any(|part| part.is_empty() || part == "..") {
@@ -1547,7 +1677,10 @@ fn attr(
         if attribute.key.local_name().as_ref() == name {
             return Ok(Some(
                 attribute
-                    .decode_and_unescape_value(reader.decoder())?
+                    .decoded_and_normalized_value(
+                        quick_xml::XmlVersion::Implicit1_0,
+                        reader.decoder(),
+                    )?
                     .into_owned(),
             ));
         }
@@ -1973,6 +2106,20 @@ mod tests {
                 _ => buffer.clear(),
             }
         }
+    }
+
+    #[test]
+    fn html_export_embeds_svg_and_hierarchical_outline() {
+        let mut model = model_with_asset();
+        model.nodes[1].supplement.image = None;
+        model.nodes[0].content = Some(text("年度规划"));
+        model.nodes[1].content = Some(text("研发路线"));
+        let exported = export_html(&model, "年度规划脑图", &[]).unwrap();
+        assert!(exported.text.contains("<!DOCTYPE html>"));
+        assert!(exported.text.contains("<svg"));
+        assert!(exported.text.contains("年度规划脑图"));
+        assert!(exported.text.contains("研发路线"));
+        assert!(exported.text.contains("mm-outline"));
     }
 
     #[test]

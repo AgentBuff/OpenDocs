@@ -64,7 +64,7 @@ pub async fn submit_transaction(
         return submit_history_transaction(
             &state,
             &user,
-            &id,
+            &meta,
             &transaction,
             expected_version,
             &transaction_id,
@@ -97,8 +97,9 @@ pub async fn submit_transaction(
             commands,
         })
         .map_err(presentation_engine_error)?;
+    crate::presentation_locks::check_candidate(&state, &user, &meta, engine.deck()).await?;
     let revision = change_set.revision;
-    let snapshot_key =
+    let (snapshot_key, digest) =
         persist_candidate_snapshot(&state, &id, revision, engine.deck().clone()).await?;
     let blobs = db::get_artifact_blob_keys(&state.pool, &id)
         .await?
@@ -115,7 +116,7 @@ pub async fn submit_transaction(
     )?;
     let committed = transaction_kernel::commit_candidate(
         &state,
-        &snapshot_key,
+        digest,
         db::ArtifactTransactionCommit {
             id: &id,
             expected_version,
@@ -155,7 +156,7 @@ async fn persist_candidate_snapshot(
     artifact_id: &str,
     revision: u64,
     deck: oo_schema::presentation_v5::Deck,
-) -> Result<String, AppError> {
+) -> Result<(String, crate::store::BlobDigest), AppError> {
     let artifact = artifact_for(artifact_id, revision, ArtifactPayload::Presentation(deck))?;
     let bytes = serde_json::to_vec(&artifact).map_err(|error| {
         AppError::Internal(format!("序列化 Presentation Artifact 失败：{error}"))
@@ -163,8 +164,8 @@ async fn persist_candidate_snapshot(
     let version = i64::try_from(revision)
         .map_err(|_| AppError::Internal("Presentation revision 超出服务端范围".into()))?;
     let snapshot_key = crate::document_support::artifact_snapshot_key(artifact_id, version);
-    state.store.put(&snapshot_key, &bytes).await?;
-    Ok(snapshot_key)
+    let digest = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes).await?;
+    Ok((snapshot_key, digest))
 }
 
 /// Validate the Presentation-scoped history intent before any command reaches
@@ -221,12 +222,13 @@ fn presentation_history_operation(
 async fn submit_history_transaction(
     state: &AppState,
     user: &CurrentUser,
-    id: &str,
+    meta: &db::ArtifactMeta,
     transaction: &ArtifactCommandEnvelope,
     expected_version: i64,
     transaction_id: &str,
     history: PresentationHistoryOperation,
 ) -> Result<Json<TransactionCommit>, AppError> {
+    let id = meta.id.as_str();
     let expected_undone = matches!(history.action, HistoryAction::Redo);
     let entry = db::get_artifact_history(&state.pool, id, expected_undone)
         .await?
@@ -239,6 +241,18 @@ async fn submit_history_transaction(
     let source = db::get_artifact_transaction(&state.pool, id, &entry.transaction_id)
         .await?
         .ok_or_else(|| AppError::Internal("Presentation history 缺少原始事务记录".into()))?;
+    if source.origin == "import" && source.commands_json == "[]" {
+        return crate::revision_restore::apply_history(
+            state,
+            user,
+            transaction,
+            &entry,
+            &source,
+            expected_undone,
+        )
+        .await
+        .map(Json);
+    }
     let source_base_revision = u64::try_from(source.base_version)
         .map_err(|_| AppError::Internal("Presentation history base revision 超出范围".into()))?;
     let command_records: Vec<CommandRecord> =
@@ -277,13 +291,14 @@ async fn submit_history_transaction(
                 .map_err(presentation_engine_error)?
         }
     };
+    crate::presentation_locks::check_candidate(state, user, meta, engine.deck()).await?;
     let revision = u64::try_from(
         expected_version
             .checked_add(1)
             .ok_or_else(|| AppError::Internal("Presentation revision 溢出".into()))?,
     )
     .map_err(|_| AppError::Internal("Presentation revision 超出协议范围".into()))?;
-    let snapshot_key =
+    let (snapshot_key, digest) =
         persist_candidate_snapshot(state, id, revision, engine.deck().clone()).await?;
     let referenced_assets = engine.deck().asset_references();
     let changed_entities = presentation_entity_keys(&change_set.invalidation);
@@ -296,12 +311,7 @@ async fn submit_history_transaction(
         &user.id,
     )?;
     events.push(DomainEventRecord {
-        event_id: crate::events::transaction_event_id(
-            &id,
-            &transaction_id,
-            revision as u64,
-            "history",
-        ),
+        event_id: crate::events::transaction_event_id(id, transaction_id, revision, "history"),
         type_id: "presentation.historyApplied".into(),
         payload: serde_json::json!({
             "action": match history.action {
@@ -317,7 +327,7 @@ async fn submit_history_transaction(
         .map_err(|error| AppError::Internal(format!("事务记录序列化失败：{error}")))?;
     let committed = transaction_kernel::commit_history_candidate(
         state,
-        &snapshot_key,
+        digest,
         db::ArtifactHistoryCommit {
             id,
             expected_version,
@@ -366,7 +376,8 @@ async fn load_presentation_from_snapshot_key(
     if meta.kind != ArtifactKind::Presentation {
         return Err(AppError::UnsupportedArtifact(meta.kind));
     }
-    let bytes = state.store.get(snapshot_key).await?;
+    let bytes =
+        crate::artifact_routes::registered_bytes(state, id, snapshot_key, "snapshot").await?;
     let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes).map_err(|error| {
         AppError::Internal(format!("历史 Presentation Artifact JSON 无效：{error}"))
     })?;
@@ -512,9 +523,9 @@ fn presentation_events(
             let MutationRecord { type_id, payload } = record;
             Ok(DomainEventRecord {
                 event_id: crate::events::transaction_event_id(
-                    &id,
-                    &transaction_id,
-                    revision as u64,
+                    id,
+                    transaction_id,
+                    revision,
                     &index.to_string(),
                 ),
                 type_id,
@@ -531,9 +542,9 @@ fn presentation_events(
             .enumerate()
             .map(|(index, slide_id)| DomainEventRecord {
                 event_id: crate::events::transaction_event_id(
-                    &id,
-                    &transaction_id,
-                    revision as u64,
+                    id,
+                    transaction_id,
+                    revision,
                     &format!("thumbnail:{index}"),
                 ),
                 type_id: "presentation.thumbnailInvalidated".into(),

@@ -22,6 +22,8 @@ pub struct ReferenceExchange {
     references: DocumentReferences,
     blocks: HashMap<String, String>,
     tables: HashMap<String, TableBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shape_links: Vec<crate::shapes::links::Link>,
 }
 fn token(prefix: &str, id: &str) -> String {
     format!(
@@ -42,7 +44,11 @@ pub fn foreign_bookmark_id(name: &str) -> String {
     token("docx-bookmark-", name)
 }
 
-pub fn exchange_xml(model: &DocumentModel) -> String {
+pub fn exchange_xml(model: &DocumentModel, media: &[impl crate::MediaExport]) -> String {
+    let relations: HashMap<_, _> = media
+        .iter()
+        .map(|asset| (asset.asset_id(), asset.relationship().0))
+        .collect();
     let data = ReferenceExchange {
         version: 1,
         references: model.references.clone(),
@@ -51,11 +57,24 @@ pub fn exchange_xml(model: &DocumentModel) -> String {
             .iter()
             .map(|block| (block_anchor(&block.id), block.id.clone()))
             .collect(),
+        shape_links: crate::shapes::links::detached(model),
         tables: model
             .blocks
             .iter()
             .filter_map(|block| match &block.data {
-                BlockData::Table(table) => Some((block_anchor(&block.id), table.clone())),
+                BlockData::Table(table) => {
+                    let mut copy = table.clone();
+                    // The exchange part must not grant access to IDs outside this package.
+                    for image in copy
+                        .rows
+                        .iter_mut()
+                        .flat_map(|row| &mut row.cells)
+                        .flat_map(|cell| &mut cell.images)
+                    {
+                        image.asset_id = relations[image.asset_id.as_str()].to_owned();
+                    }
+                    Some((block_anchor(&block.id), copy))
+                }
                 _ => None,
             })
             .collect(),
@@ -70,7 +89,9 @@ pub fn parse_exchange(xml: Option<&[u8]>) -> Result<Option<ReferenceExchange>, D
     let mut text = String::new();
     loop {
         match reader.read_event()? {
-            Event::Text(value) => text.push_str(&value.unescape()?),
+            value @ (Event::Text(_) | Event::GeneralRef(_)) => {
+                text.push_str(&oo_xml::text(&value)?)
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -113,6 +134,7 @@ pub fn import_references(
     model: &mut DocumentModel,
     xml: &str,
     exchange: Option<ReferenceExchange>,
+    media_relations: &HashMap<String, String>,
 ) -> Result<(), DocxError> {
     // This mirrors paragraph/media identities produced by the importer, not a second document model.
     let mut reader = Reader::from_str(xml);
@@ -120,14 +142,40 @@ pub fn import_references(
     let mut current = false;
     let mut image = false;
     let mut names = Vec::new();
+    let mut member_ids = HashMap::new();
     let mut anchors = HashMap::new();
-    let mut table = None;
+    let mut table: Option<String> = None;
+    let mut table_depth = 0usize;
+    let mut expanded_tables = HashSet::new();
+    let mut toc = false;
     loop {
         match reader.read_event()? {
-            Event::Start(e) if local_name(&e) == b"tbl" => {
-                table = Some(format!("table-{}", seq + 1))
+            Event::Start(e) | Event::Empty(e) if crate::toc::gallery(&e) => toc = true,
+            Event::Start(e) if toc && local_name(&e) == b"sdtContent" => {
+                seq += 1;
+                let (_, names) = crate::toc::read(&mut reader, None)?;
+                for name in names {
+                    anchors.insert(name, format!("toc-{seq}"));
+                }
+                toc = false;
             }
-            Event::End(e) if end_local_name(&e) == b"tbl" => table = None,
+            Event::End(e) if end_local_name(&e) == b"sdt" => toc = false,
+            Event::Start(e) if local_name(&e) == b"tbl" => {
+                // Nested cells share the root table block, including bookmarks
+                // after the inner table. Its saved grid is not the expanded grid.
+                if let Some(id) = &table {
+                    expanded_tables.insert(id.clone());
+                } else {
+                    table = Some(format!("table-{}", seq + 1));
+                }
+                table_depth += 1;
+            }
+            Event::End(e) if end_local_name(&e) == b"tbl" => {
+                table_depth = table_depth.saturating_sub(1);
+                if table_depth == 0 {
+                    table = None;
+                }
+            }
             Event::Start(e) if local_name(&e) == b"p" => {
                 seq += 1;
                 current = true;
@@ -135,7 +183,29 @@ pub fn import_references(
                 names.clear();
             }
             Event::Empty(e) if local_name(&e) == b"p" => seq += 1,
-            Event::Start(e) if current && local_name(&e) == b"drawing" => image = true,
+            Event::Start(e) if current && local_name(&e) == b"drawing" => {
+                // Textbox paragraphs belong to the drawing. Counting them here
+                // would shift every subsequent bookmark and table identity.
+                if table.is_some() || names.is_empty() {
+                    crate::xml::skip_subtree(&mut reader, &e)?;
+                    continue;
+                }
+                use crate::shapes::Drawing;
+                match crate::shapes::read_drawing(&mut reader)? {
+                    Drawing::Group(group) => {
+                        for (i, shape) in group.shapes.into_iter().enumerate() {
+                            if let Some(token) = shape.member.and_then(|m| m.anchor) {
+                                member_ids.insert(
+                                    token,
+                                    crate::shapes::group::member_id(&format!("p-{seq}"), i),
+                                );
+                            }
+                        }
+                    }
+                    Drawing::Image { .. } => image = true,
+                    Drawing::Shape(_) => {}
+                }
+            }
             Event::Start(e) | Event::Empty(e) if current && local_name(&e) == b"bookmarkStart" => {
                 if let Some(name) = attr(&e, "name") {
                     names.push(name);
@@ -150,8 +220,10 @@ pub fn import_references(
                     }
                 });
                 for name in names.drain(..) {
-                    anchors.insert(name, block.clone());
+                    let mapped = member_ids.remove(&name).unwrap_or_else(|| block.clone());
+                    anchors.insert(name, mapped);
                 }
+                member_ids.clear();
                 current = false;
             }
             Event::Eof => break,
@@ -178,11 +250,17 @@ pub fn import_references(
             if let Some(current) = anchors.get(anchor) {
                 if let Some(block) = model.blocks.iter_mut().find(|block| &block.id == current) {
                     if let BlockData::Table(imported) = &mut block.data {
-                        crate::tables::restore_metadata(imported, saved)?;
+                        crate::tables::restore_metadata(
+                            imported,
+                            saved,
+                            media_relations,
+                            expanded_tables.contains(current),
+                        )?;
                     }
                 }
             }
         }
+        crate::shapes::links::restore(model, exchange.shape_links, &anchors);
         let mapping: HashMap<_, _> = exchange
             .blocks
             .into_iter()
@@ -282,6 +360,18 @@ pub fn append_link_relationships(xml: &mut String, document: &DocumentModel) {
             }
         }
     }
+    for block in &document.blocks {
+        if let BlockData::Extension(ext) = &block.data {
+            if ext.type_id == "oo.shape" {
+                if let Some(url) = ext.raw["actionUrl"]
+                    .as_str()
+                    .and_then(oo_document::shape::action_url)
+                {
+                    urls.insert(url);
+                }
+            }
+        }
+    }
     let mut urls: Vec<_> = urls.into_iter().collect();
     urls.sort();
     for url in urls {
@@ -339,7 +429,40 @@ pub fn append_generated(
                 .unwrap_or_else(|| "引用失效".into());
         let label_id = 1_200_000_000 + index * 3;
         let number_id = label_id + 1;
-        write!(xml, "<w:bookmarkStart w:id=\"{id}\" w:name=\"oo_g_{index}\"/><w:bookmarkStart w:id=\"{label_id}\" w:name=\"{}\"/><w:r><w:t xml:space=\"preserve\">{} </w:t></w:r><w:bookmarkStart w:id=\"{number_id}\" w:name=\"{}\"/><w:fldSimple w:instr=\" SEQ {} \"><w:r><w:t>{}</w:t></w:r></w:fldSimple><w:bookmarkEnd w:id=\"{number_id}\"/><w:bookmarkEnd w:id=\"{label_id}\"/><w:r><w:t xml:space=\"preserve\"> </w:t></w:r><w:bookmarkEnd w:id=\"{id}\"/>", token("oo_l_", &item.id), crate::xml_escape(&item.label), token("oo_n_", &item.id), token("Caption", &item.label), crate::xml_escape(&number))
+        let prefix = if item.hide_label {
+            String::new()
+        } else {
+            format!("{} ", crate::xml_escape(&item.label))
+        };
+        let sequence = if let Some(level) = item.chapter_level {
+            // Cache the exact projected chapter prefix. Word can refresh the
+            // chapter-relative counter when heading numbering is available.
+            let (chapter, ordinal) = number
+                .rsplit_once(item.chapter_separator.as_deref().unwrap_or("-"))
+                .unwrap_or(("", &number));
+            let separator = item.chapter_separator.as_deref().unwrap_or("-");
+            let prefix = if chapter.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<w:r><w:t>{}{}</w:t></w:r>"#,
+                    crate::xml_escape(chapter),
+                    crate::xml_escape(separator)
+                )
+            };
+            format!(
+                r#"{prefix}<w:fldSimple w:instr=" SEQ {} \s {level} "><w:r><w:t>{}</w:t></w:r></w:fldSimple>"#,
+                token("Caption", &format!("{}:{level}", item.label)),
+                crate::xml_escape(ordinal)
+            )
+        } else {
+            format!(
+                r#"<w:fldSimple w:instr=" SEQ {} "><w:r><w:t>{}</w:t></w:r></w:fldSimple>"#,
+                token("Caption", &item.label),
+                crate::xml_escape(&number)
+            )
+        };
+        write!(xml, "<w:bookmarkStart w:id=\"{id}\" w:name=\"oo_g_{index}\"/><w:bookmarkStart w:id=\"{label_id}\" w:name=\"{}\"/><w:r><w:t xml:space=\"preserve\">{prefix}</w:t></w:r><w:bookmarkStart w:id=\"{number_id}\" w:name=\"{}\"/>{sequence}<w:bookmarkEnd w:id=\"{number_id}\"/><w:bookmarkEnd w:id=\"{label_id}\"/><w:r><w:t xml:space=\"preserve\"> </w:t></w:r><w:bookmarkEnd w:id=\"{id}\"/>", token("oo_l_", &item.id), token("oo_n_", &item.id))
     } else {
         let Some(item) = model
             .references

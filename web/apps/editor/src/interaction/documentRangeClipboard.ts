@@ -1,8 +1,22 @@
 import type { DocumentBlock, DocumentModel, DocumentNote } from "@open-office/schema/artifact";
 import type { BlockTextRange } from "../blocks/behaviors/textInputCommands.js";
-import { sliceRichText } from "../blocks/richText.js";
+import { richTextToClipboardDom, sliceRichText } from "../blocks/richText.js";
 import { documentClipboardPayload, type DocumentClipboardPayload } from "./documentSelection.js";
-import { isMixedRange, mixedClipboard } from "./mixedDocumentSelection.js";
+import { isMixedRange, mixedClipboard, units } from "./mixedDocumentSelection.js";
+
+/** A native HTML copy can include review data attributes even if generated text
+ * is absent from the plain-text selection. Only copy the committed run slice. */
+export function singleSurfaceClipboard(model: DocumentModel, {start, end}: BlockTextRange): DocumentClipboardPayload | null {
+  if (start.blockId !== end.blockId || start.rowId !== end.rowId || start.cellId !== end.cellId
+    || start.offset < 0 || start.offset >= end.offset) return null;
+  const source = units(model).find(({ target }) => target.blockId === start.blockId
+    && target.rowId === start.rowId && target.cellId === start.cellId)?.content;
+  if (!source || end.offset > Array.from(source.text).length) return null;
+  const content = sliceRichText(source, start.offset, end.offset);
+  const container = document.createElement("div");
+  container.append(richTextToClipboardDom(content));
+  return { text: content.text, html: container.innerHTML };
+}
 
 export interface CapturedDocumentRange {
   selection: BlockTextRange;

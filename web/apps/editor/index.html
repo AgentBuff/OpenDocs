@@ -1,9 +1,42 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>open-office</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        const key = "open-office.theme";
+        let mode = "light";
+        let ooTheme = "office-light";
+        let bg = "#f6f6f7";
+        try {
+          const saved = window.localStorage.getItem(key);
+          if (saved === "office-dark" || saved === "dark" || saved === "bluebuff") {
+            mode = "dark";
+            ooTheme = "office-dark";
+            bg = "#121214";
+          } else if (saved === "office-soft" || saved === "soft" || saved === "mint") {
+            mode = "soft";
+            ooTheme = "office-soft";
+            bg = "#f1ede4";
+          }
+        } catch {}
+        const root = document.documentElement;
+        root.dataset.theme = mode;
+        root.dataset.ooTheme = ooTheme;
+        root.classList.toggle("dark", mode === "dark");
+        root.style.colorScheme = mode === "dark" ? "dark" : "light";
+        root.style.backgroundColor = bg;
+      })();
+    </script>
+    <style>
+      html[data-theme="light"] { background-color: #f6f6f7; }
+      html[data-theme="dark"] { background-color: #121214; }
+      html[data-theme="soft"] { background-color: #f1ede4; }
+    </style>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>AgentBuff Office</title>
   </head>
   <body>
     <div id="root"></div>

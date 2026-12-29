@@ -89,4 +89,60 @@ test.describe("Document review and presence", () => {
     await expect(page.getByRole("complementary", { name: "文档审阅" })).toContainText("请 @reviewer 检查");
     await expect(editor).toContainText("AreviewedZ");
   });
+
+  test("格式修订同步到另一位成员的审阅栏，接受后双方正文同步，拒绝保持原版本", async ({ page, browser, request }) => {
+    test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
+    const id = fixture.artifactId;
+    const url = "http://127.0.0.1:8788/api/artifacts/" + id;
+    const writer = "writer-" + crypto.randomUUID();
+    await openDocument(page, id);
+    const original = page.locator(".block-row__content").first();
+    await original.fill("一起审阅");
+    await waitForPersistedText(request, id, "一起审阅");
+    const before = await snapshot(request, id);
+    const share = await request.put(url + "/collaborators/" + writer, { data: { role: "editor" } });
+    expect(share.ok()).toBeTruthy();
+    const other = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": writer } });
+    try {
+      await openDocument(other, id);
+      const remote = other.locator(".block-row__content").first();
+      await expect(remote).toHaveText("一起审阅");
+      await page.getByRole("button", {name:"审阅",exact:true}).click();
+      const ownerPanel = page.getByRole("complementary", { name: "文档审阅" });
+      await expect(ownerPanel).toBeVisible();
+      await other.getByRole("tab", {name:"审阅",exact:true}).click();
+      await other.getByRole("button", {name:"修订模式",exact:true}).click();
+      const editorPanel = other.getByRole("complementary", { name: "文档审阅" });
+      await expect(editorPanel).toBeVisible();
+      await selectScalars(remote, 2, 4);
+      await other.getByRole("tab", {name:"开始",exact:true}).click();
+      await other.getByRole("combobox", {name:"字号",exact:true}).click();
+      await other.getByRole("option", {name:"小一",exact:true}).click();
+      const size = ownerPanel.locator("li").filter({hasText:"字号改为 24 磅"});
+      await expect(size).toContainText(writer);
+      await expect(size.locator("blockquote")).toHaveText("审阅");
+      await expect(remote.locator('[data-inline-format="fontSize"]')).toHaveText("审阅");
+      await expect(original.locator("[data-inline-review]")).toHaveCount(0);
+      await other.getByRole("button", {name:"字体颜色",exact:true}).click();
+      const color = ownerPanel.locator("li").filter({hasText:"字体颜色改为"});
+      await expect(color).toContainText(writer);
+      await expect(remote.locator('[data-inline-format~="color"][data-inline-format~="fontSize"]')).toHaveText("审阅");
+      expect((await snapshot(request, id)).artifact.revision).toBe(before.artifact.revision);
+      await color.getByRole("button", {name:"拒绝",exact:true}).click();
+      await expect(editorPanel.locator("li").filter({hasText:"字体颜色改为"})).toContainText("已拒绝");
+      expect((await snapshot(request, id)).artifact.revision).toBe(before.artifact.revision);
+      await expect(remote.locator('[data-inline-format="fontSize"]')).toHaveText("审阅");
+      await size.getByRole("button", {name:"接受",exact:true}).click();
+      await expect(editorPanel.locator("li").filter({hasText:"字号改为"})).toContainText("已接受");
+      for (const paragraph of [original, remote]) {
+        await expect(paragraph).toHaveText("一起审阅");
+        await expect(paragraph.locator("[data-inline-review]")).toHaveCount(0);
+        await expect(paragraph.locator('[data-run-start="2"]')).toHaveCSS("font-size", "32px");
+        await expect(paragraph.locator('[data-run-start="0"]')).not.toHaveCSS("font-size", "32px");
+      }
+      expect((await snapshot(request, id)).artifact.revision).toBe(before.artifact.revision + 1);
+    } finally {
+      await other.close();
+    }
+  });
 });

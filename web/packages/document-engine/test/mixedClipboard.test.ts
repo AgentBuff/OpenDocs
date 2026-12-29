@@ -110,3 +110,46 @@ describe("rich HTML object paste", () => {
     await expect(parseRichClipboard('<iframe src="https://example.com"></iframe>', async () => "id")).rejects.toThrow("原文已保留");
   });
 });
+
+describe("Word table pictures", () => {
+  const html = '<table class="MsoTableGrid"><tr><td rowspan="2">甲🙂<img src="cid:a" alt="首" style="width:24pt;height:12pt"><b>乙</b><img src="cid:b">尾</td><td>丙</td></tr><tr><td>丁</td></tr></table>';
+  it("preserves native anchors and merged cells, remaps clipboard assets and rejects missing images", async () => {
+    const resolve = vi.fn(async ({source}: {source: string}) => source.slice(-1));
+    await expect(parseRichClipboard(html, resolve, undefined, () => false)).rejects.toThrow("原文已保留");
+    expect(resolve).not.toHaveBeenCalled();
+    const blocks = await parseRichClipboard(html, resolve);
+    expect(blocks.map(b => b.kind.type)).toEqual(["table"]);
+    const session = adapter.loadSnapshot(fixture());
+    const before = model(session.readSnapshot());
+    const plan = richPasteCommands(new BlockProjectionStore(session.readSnapshot()), before, "document", blocks)!;
+    session.dispatch({ baseRevision: 1, commands: plan.commands });
+    const saved = model(session.readSnapshot());
+    const table = saved.blocks.find(block => block.data.type === "table")!;
+    if (table.data.type !== "table") throw Error();
+    const grid = table.data.data;
+    const first = grid.rows[0].cells[0];
+    expect(first.content.text).toBe("甲🙂\ufffc乙\ufffc尾");
+    expect(first.content.runs.some(r => r.start === 3 && r.end === 4 && r.style.bold)).toBe(true);
+    expect(first.images).toEqual([
+      { assetId:"a", width:32, height:16, alt:"首" },
+      { assetId:"b", width:null, height:null, alt:"" },
+    ]);
+    expect(grid.mergedRanges).toHaveLength(1);
+    const range = { start: { blockId: table.id, rowId: grid.rows[0].id, cellId: first.id, offset: 3 },
+      end: { blockId: table.id, rowId: grid.rows[0].id, cellId: grid.rows[0].cells[1].id, offset: 1 } };
+    const copied = mixedClipboard(saved, range, id => "cid:" + id)!;
+    expect(copied.text).toContain("乙[图片]尾");
+    const [copy] = await parseRichClipboard(copied.html, async image => "new-" + image.source);
+    if (copy.data.type !== "table") throw Error();
+    expect(copy.data.data.rows[0].cells[0].images?.map(i => i.assetId)).toEqual(["new-cid:b"]);
+    await expect(parseRichClipboard(copied.html.replace(/<img[^>]*>/, ""), resolve)).rejects.toThrow("不一致");
+    const commands = mixedReplacement(saved, range, [{text:"", runs:[]}])!.commands;
+    session.dispatch({ baseRevision:2, commands });
+    const retained = model(session.readSnapshot()).blocks.find(b => b.id === table.id)!;
+    if (retained.data.type !== "table") throw Error();
+    expect(retained.data.data.rows[0].cells[0].images?.map(i => i.assetId)).toEqual(["a"]);
+    session.undo(); expect(model(session.readSnapshot())).toEqual(saved);
+    session.undo(); expect(model(session.readSnapshot())).toEqual(before);
+    session.dispose();
+  });
+});

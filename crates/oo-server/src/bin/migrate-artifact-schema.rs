@@ -9,11 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oo_schema::{
-    migrate_artifact_v10_to_v11, migrate_artifact_v11_to_v12, migrate_artifact_v1_to_v3,
-    migrate_artifact_v2_to_v3, migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5,
-    migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8,
-    migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10, ArtifactEnvelope,
-    CURRENT_SCHEMA_VERSION,
+    migrate_artifact_v10_to_v11, migrate_artifact_v11_to_v12, migrate_artifact_v12_to_v13,
+    migrate_artifact_v13_to_v14, migrate_artifact_v14_to_v15, migrate_artifact_v15_to_v16,
+    migrate_artifact_v16_to_v17, migrate_artifact_v17_to_v18, migrate_artifact_v18_to_v19,
+    migrate_artifact_v19_to_v20, migrate_artifact_v1_to_v3, migrate_artifact_v20_to_v21,
+    migrate_artifact_v21_to_v22, migrate_artifact_v22_to_v23, migrate_artifact_v23_to_v24,
+    migrate_artifact_v24_to_v25, migrate_artifact_v25_to_v26, migrate_artifact_v26_to_v27,
+    migrate_artifact_v27_to_v28, migrate_artifact_v28_to_v29, migrate_artifact_v29_to_v30,
+    migrate_artifact_v2_to_v3, migrate_artifact_v30_to_v31, migrate_artifact_v31_to_v32,
+    migrate_artifact_v32_to_v33, migrate_artifact_v33_to_v34, migrate_artifact_v34_to_v35,
+    migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5, migrate_artifact_v5_to_v6,
+    migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8, migrate_artifact_v8_to_v9,
+    migrate_artifact_v9_to_v10, ArtifactEnvelope, CURRENT_SCHEMA_VERSION,
 };
 use oo_server::db;
 use oo_server::store::{checksum, BlobStore, LocalFsStore};
@@ -95,6 +102,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(9) => migrate_artifact_v9_to_v10(raw),
             Some(10) => migrate_artifact_v10_to_v11(raw),
             Some(11) => migrate_artifact_v11_to_v12(raw),
+            Some(12) => migrate_artifact_v12_to_v13(raw),
+            Some(13) => migrate_artifact_v13_to_v14(raw),
+            Some(14) => migrate_artifact_v14_to_v15(raw),
+            Some(15) => migrate_artifact_v15_to_v16(raw),
+            Some(16) => migrate_artifact_v16_to_v17(raw),
+            Some(17) => migrate_artifact_v17_to_v18(raw),
+            Some(18) => migrate_artifact_v18_to_v19(raw),
+            Some(19) => migrate_artifact_v19_to_v20(raw),
+            Some(20) => migrate_artifact_v20_to_v21(raw),
+            Some(21) => migrate_artifact_v21_to_v22(raw),
+            Some(22) => migrate_artifact_v22_to_v23(raw),
+            Some(23) => migrate_artifact_v23_to_v24(raw),
+            Some(24) => migrate_artifact_v24_to_v25(raw),
+            Some(25) => migrate_artifact_v25_to_v26(raw),
+            Some(34) => migrate_artifact_v34_to_v35(raw),
+            Some(33) => migrate_artifact_v33_to_v34(raw),
+            Some(32) => migrate_artifact_v32_to_v33(raw),
+            Some(31) => migrate_artifact_v31_to_v32(raw),
+            Some(30) => migrate_artifact_v30_to_v31(raw),
+            Some(29) => migrate_artifact_v29_to_v30(raw),
+            Some(28) => migrate_artifact_v28_to_v29(raw),
+            Some(27) => migrate_artifact_v27_to_v28(raw),
+            Some(26) => migrate_artifact_v26_to_v27(raw),
             _ => unreachable!(),
         };
         let migrated_artifact = match migrated_result {
@@ -190,6 +220,13 @@ async fn apply_snapshot_migration(
             {
                 if registered.snapshot_key != snapshot_key {
                     return Err("snapshot revision 已登记为其他对象".into());
+                }
+                if !tracked_artifact
+                    && serde_json::from_slice::<serde_json::Value>(original)?["schemaVersion"]
+                        .as_u64()
+                        .is_some_and(|version| version >= 34)
+                {
+                    return Err("原 snapshot 缺少校验记录；先从独立可信备份恢复".into());
                 }
                 tracked_artifact = true;
             }
@@ -326,7 +363,8 @@ mod tests {
                 id: "old-doc",
                 kind: db::ArtifactKind::Document,
                 title: "Old",
-                owner_id: "dev-user",
+                owner_id: "user-1",
+                tenant_id: "tenant-1",
                 size: 0,
                 source_key: "old-doc/source.docx",
                 snapshot_key: "old-doc/artifacts/1.json",
@@ -506,6 +544,39 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn refuses_unsigned_v34_history_before_any_writes() {
+        let fix = fixture().await;
+        let key = "old-doc/artifacts/1.json";
+        let mut old: Value = serde_json::from_slice(&fix.original).unwrap();
+        old["schemaVersion"] = Value::from(34);
+        let original = serde_json::to_vec(&old).unwrap();
+        fix.store.put(key, &original).await.unwrap();
+        sqlx::query("DELETE FROM artifact_blob_integrity WHERE object_key = ?")
+            .bind(key)
+            .execute(&fix.pool)
+            .await
+            .unwrap();
+        let backup = fix.root.join("schema-backup");
+        let err = apply_snapshot_migration(
+            Some(&fix.pool),
+            &fix.store,
+            &backup,
+            key,
+            &original,
+            &fix.artifact,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("缺少校验记录"));
+        assert_eq!(fix.store.get(key).await.unwrap(), original);
+        assert!(!backup.exists());
+        assert!(db::get_blob_integrity(&fix.pool, key)
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

@@ -14,6 +14,8 @@
 /web/packages/document-engine/wasm/*
 !/web/packages/document-engine/wasm/.gitignore
 
+/web/packages/artifact-engine/wasm/*
+
 # Generated mindmap bindings are rebuilt from crates/oo-mindmap-wasm.
 /web/packages/mindmap-engine/wasm/*
 

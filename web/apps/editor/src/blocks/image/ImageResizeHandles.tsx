@@ -1,6 +1,10 @@
 import { useRef, type PointerEvent, type RefObject } from "react";
 
-type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+const handles = [
+  ["nw", "左上角"], ["n", "上边缘"], ["ne", "右上角"], ["e", "右边缘"],
+  ["se", "右下角"], ["s", "下边缘"], ["sw", "左下角"], ["w", "左边缘"],
+] as const;
+type Handle = typeof handles[number][0];
 
 export interface ImageResizeGeometry {
   width: number;
@@ -40,6 +44,8 @@ export function ImageResizeHandles({
 }) {
   const dragRef = useRef<{
     handle: Handle;
+    pointerId: number;
+    scale: number;
     startX: number;
     startY: number;
     width: number;
@@ -52,9 +58,9 @@ export function ImageResizeHandles({
 
   const resize = (event: PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
-    const deltaX = event.clientX - drag.startX;
-    const deltaY = event.clientY - drag.startY;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const deltaX = (event.clientX - drag.startX) / drag.scale;
+    const deltaY = (event.clientY - drag.startY) / drag.scale;
     const hasWest = drag.handle.includes("w");
     const hasEast = drag.handle.includes("e");
     const hasNorth = drag.handle.includes("n");
@@ -68,7 +74,7 @@ export function ImageResizeHandles({
     let width = drag.width + (changesWidth ? widthDelta : 0);
     let height = drag.height + (changesHeight ? heightDelta : 0);
     if (lockAspectRatio && cornerResize) {
-      // Univer keeps image corners proportional by default. Choose the axis
+      // Keep locked corners proportional. Choose the axis
       // that moved farther in normalized space, then derive the other axis.
       const widthScale = width / drag.width;
       const heightScale = height / drag.height;
@@ -97,31 +103,36 @@ export function ImageResizeHandles({
 
   const start = (handle: Handle, event: PointerEvent<HTMLButtonElement>) => {
     const frame = frameRef.current;
-    if (!frame) return;
+    if (!frame || event.button !== 0 || dragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     const rect = frame.getBoundingClientRect();
+    // Pointer coordinates and client rects include the document's CSS zoom.
+    // ImageSize and placement are always stored in unzoomed document pixels.
+    const scale = rect.width / frame.offsetWidth || 1;
     const containingRow = frame.closest(".block-row__body")?.getBoundingClientRect();
     const page = frame.closest(".block-editor__page")?.getBoundingClientRect();
     const hasWest = handle.includes("w");
     const hasNorth = handle.includes("n");
     const maxWidth = containingRow
-      ? Math.max(MINIMUM_IMAGE_SIZE, hasWest ? rect.right - containingRow.left : containingRow.right - rect.left)
+      ? Math.max(MINIMUM_IMAGE_SIZE, (hasWest ? rect.right - containingRow.left : containingRow.right - rect.left) / scale)
       : MAXIMUM_IMAGE_SIZE;
     // A block row grows with the image, so it is not a vertical constraint.
     // Only a northward resize has a stable page boundary; southward growth
     // expands normal document flow.
     const maxHeight = hasNorth && page
-      ? Math.max(MINIMUM_IMAGE_SIZE, rect.bottom - page.top)
+      ? Math.max(MINIMUM_IMAGE_SIZE, (rect.bottom - page.top) / scale)
       : MAXIMUM_IMAGE_SIZE;
     const preview = {
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
+      width: frame.offsetWidth,
+      height: frame.offsetHeight,
       offsetX: placement.offsetX,
       offsetY: placement.offsetY,
     };
     dragRef.current = {
       handle,
+      pointerId: event.pointerId,
+      scale,
       startX: event.clientX,
       startY: event.clientY,
       width: preview.width,
@@ -136,25 +147,26 @@ export function ImageResizeHandles({
 
   const finish = (event: PointerEvent<HTMLButtonElement>, commit: boolean) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    if (commit) onCommit(drag.preview);
+    if (commit && (drag.width !== drag.preview.width || drag.height !== drag.preview.height)) onCommit(drag.preview);
     else onCancel();
   };
 
   return (
     <div className="block-image__resize-handles" aria-label="调整图片尺寸">
-      {(["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const).map((handle) => (
+      {handles.map(([handle, label]) => (
         <button
           key={handle}
           className={`block-image__resize-handle block-image__resize-handle--${handle}`}
           type="button"
-          aria-label={`拖动调整图片${handle}`}
+          aria-label={`拖动调整图片${label}`}
           onPointerDown={(event) => start(handle, event)}
           onPointerMove={resize}
           onPointerUp={(event) => finish(event, true)}
           onPointerCancel={(event) => finish(event, false)}
+          onLostPointerCapture={(event) => finish(event, false)}
         />
       ))}
     </div>

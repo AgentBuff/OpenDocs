@@ -46,33 +46,63 @@ function highlightConstructor(): HighlightConstructor | null {
  * addressed through different data attributes, so every consumer of a
  * `DocumentSearchMatch` has to speak the same selector language.
  */
-export function resolveMatchElement(matched: DocumentSearchMatch): HTMLElement | null {
+export function resolveMatchElement(matched: DocumentSearchMatch, mountedBlock?: HTMLElement): HTMLElement | null {
   const { target } = matched;
+  const block = mountedBlock ?? document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(target.blockId)}"]`);
+  if (!block) return null;
   if (target.type === "tableCell") {
-    return document.querySelector<HTMLElement>(
-      `[data-block-id="${CSS.escape(target.blockId)}"]`
-        + ` [data-table-row-id="${CSS.escape(target.rowId)}"][data-table-cell-id="${CSS.escape(target.cellId)}"]`,
+    return block.querySelector<HTMLElement>(
+      `[data-table-row-id="${CSS.escape(target.rowId)}"][data-table-cell-id="${CSS.escape(target.cellId)}"]`,
     );
   }
-  return document.querySelector<HTMLElement>(
-    `[data-block-id="${CSS.escape(target.blockId)}"] .block-row__content[contenteditable='true']`,
-  );
+  return block.querySelector<HTMLElement>(".block-row__content[contenteditable]");
 }
 
-/** Paint every match, with the active one in a separate, stronger highlight. */
-export function paintSearchHighlights(matches: readonly DocumentSearchMatch[], currentIndex: number): void {
+/** Index once per query so a viewport change only visits mounted matches. */
+export function indexSearchMatches(matches: readonly DocumentSearchMatch[]) {
+  const byBlock = new Map<string, DocumentSearchMatch[]>();
+  for (const match of matches) {
+    const id = match.target.blockId;
+    const group = byBlock.get(id);
+    if (group) group.push(match);
+    else byBlock.set(id, [match]);
+  }
+  return byBlock;
+}
+
+/** Paint mounted matches, with the active one in a separate, stronger highlight. */
+export function paintSearchHighlights(
+  matches: readonly DocumentSearchMatch[],
+  currentIndex: number,
+  byBlock = indexSearchMatches(matches),
+): void {
   const store = highlightStore();
   const HighlightCtor = highlightConstructor();
   if (!store) return;
   clearSearchHighlights();
   if (!HighlightCtor || matches.length === 0) return;
 
-  const ranges = matches.flatMap(toRange);
+  const mounted = new Set<string>();
+  const ranges: Range[] = [];
+  const current = matches[currentIndex];
+  let active: Range | undefined;
+  const root = document.querySelector(".block-editor__stage") ?? document;
+  for (const block of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
+    const id = block.dataset.blockId;
+    if (!id || mounted.has(id)) continue;
+    mounted.add(id);
+    const group = byBlock.get(id);
+    if (!group) continue;
+    for (const match of group) {
+      const range = toRange(match, block);
+      if (!range) continue;
+      ranges.push(range);
+      if (match === current) active = range;
+    }
+  }
   if (ranges.length > 0) store.set(SEARCH_HIT_HIGHLIGHT, new HighlightCtor(...ranges));
 
-  const current = matches[currentIndex];
-  const currentRanges = current ? toRange(current) : [];
-  if (currentRanges.length > 0) store.set(SEARCH_CURRENT_HIGHLIGHT, new HighlightCtor(...currentRanges));
+  if (active) store.set(SEARCH_CURRENT_HIGHLIGHT, new HighlightCtor(active));
 }
 
 export function clearSearchHighlights(): void {
@@ -82,18 +112,18 @@ export function clearSearchHighlights(): void {
   store.delete(SEARCH_CURRENT_HIGHLIGHT);
 }
 
-function toRange(matched: DocumentSearchMatch): Range[] {
-  const element = resolveMatchElement(matched);
-  if (!element) return [];
+function toRange(matched: DocumentSearchMatch, block: HTMLElement): Range | null {
+  const element = resolveMatchElement(matched, block);
+  if (!element) return null;
   const start = scalarBoundaryAtOffset(element, matched.start);
   const end = scalarBoundaryAtOffset(element, matched.end);
-  if (!start || !end) return [];
+  if (!start || !end) return null;
   try {
     const range = document.createRange();
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
-    return range.collapsed ? [] : [range];
+    return range.collapsed ? null : range;
   } catch {
-    return [];
+    return null;
   }
 }

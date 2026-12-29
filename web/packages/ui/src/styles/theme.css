@@ -1,20 +1,20 @@
 /*
  * Open Office theme contract
  *
- * The file intentionally follows a four-layer token model:
- *
+ * Four-layer token model:
  *   primitive  ->  semantic  ->  component  ->  product
  *
- * Components consume semantic/component tokens only.  Product packages can
- * add their own tokens on top of `.oo-theme-root` without changing this
- * package.  Values are CSS variables so changing a theme does not require a
- * React render or a second style sheet.
+ * Three restrained Alma-crafted themes:
+ *   office-light (纯净白) — pure white stage, matte obsidian #18181b controls
+ *   office-dark  (深邃黑) — neutral matte obsidian, #f4f4f5 controls w/ #111113 ink
+ *   office-soft  (柔光暖) — low-glare warm rice-paper, matte espresso #38322b controls
  */
 
 :root {
   /* Primitive: typography */
-  --oo-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --oo-font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --oo-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --oo-font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --oo-font-size-11: 11px;
   --oo-font-size-12: 12px;
   --oo-font-size-13: 13px;
   --oo-font-size-14: 14px;
@@ -25,6 +25,7 @@
   --oo-font-weight-regular: 400;
   --oo-font-weight-medium: 500;
   --oo-font-weight-semibold: 600;
+  --oo-font-weight-bold: 700;
 
   /* Primitive: 4px layout grid */
   --oo-space-0: 0px;
@@ -40,30 +41,49 @@
   --oo-space-16: 32px;
   --oo-space-20: 40px;
 
-  /* Primitive: shape, elevation, motion and layering */
+  /* Primitive: standard & sculpted asymmetric radii */
   --oo-radius-none: 0px;
-  --oo-radius-sm: 2px;
-  --oo-radius-md: 4px;
-  --oo-radius-lg: 8px;
-  --oo-radius-xl: 12px;
+  --oo-radius-sm: 6px;
+  --oo-radius-md: 8px;
+  --oo-radius-lg: 12px;
+  --oo-radius-xl: 16px;
   --oo-radius-round: 999px;
-  --oo-shadow-1: 0 1px 2px rgba(31, 35, 41, 0.08);
-  --oo-shadow-2: 0 4px 12px rgba(31, 35, 41, 0.12);
-  --oo-shadow-3: 0 14px 32px rgba(31, 35, 41, 0.16), 0 2px 8px rgba(31, 35, 41, 0.06);
-  --oo-motion-fast: 100ms;
-  --oo-motion-normal: 160ms;
+
+  /* Sculpted architectural asymmetric contours */
+  --oo-radius-stage: 22px 14px 16px 22px;
+  --oo-radius-stage-top: 22px 14px 20px 14px;
+  --oo-radius-card: 18px 10px 20px 10px;
+  --oo-radius-kpi: 16px 8px 18px 8px;
+  --oo-radius-island-left: 14px 6px 14px 8px;
+  --oo-radius-island-mid: 8px 18px 10px 16px;
+  --oo-radius-island-right: 13px 8px 13px 8px;
+  --oo-radius-pill-asym: 10px 16px 10px 16px;
+  --oo-radius-btn: 9px 10px 9px 7px;
+  --oo-radius-badge: 9px 11px 9px 6px;
+  --oo-radius-dialog: 24px 10px 26px 12px;
+  --oo-radius-drawer-rtl: 26px 10px 12px 26px;
+  --oo-radius-popover: 20px 8px 22px 10px;
+  --oo-radius-nav-wing: 7px 18px 18px 5px;
+  --oo-radius-nav-hero: 11px 18px 11px 6px;
+
+  /* Motion & layering */
+  --oo-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --oo-shadow-2: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --oo-shadow-3: 0 16px 48px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.06);
+  --oo-motion-fast: 140ms;
+  --oo-motion-normal: 180ms;
   --oo-motion-slow: 240ms;
-  --oo-motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --oo-motion-ease: cubic-bezier(0.23, 1, 0.32, 1);
   --oo-z-base: 0;
   --oo-z-sticky: 10;
   /* Editor-local stacking still uses the shared vocabulary. A block may
    * layer its geometry affordances without competing with app popovers. */
   --oo-z-inline-content: 1;
   --oo-z-inline-control: 2;
-  --oo-z-editor-affordance: 5;
+  --oo-z-editor-affordance: 10;
   --oo-z-editor-resize: 7;
+  --oo-z-editor-selection-layer: 15;
   --oo-z-editor-selection: 20;
-  --oo-z-editor-selection-layer: 30;
   --oo-z-editor-selection-corner: 32;
   --oo-z-editor-selection-toolbar: 40;
   --oo-z-dropdown: 1000;
@@ -74,118 +94,312 @@
   /* Primitive control sizes. Density maps these to semantic component vars. */
   --oo-size-control-mini: 24px;
   --oo-size-control-small: 28px;
-  --oo-size-control-default: 32px;
-  --oo-size-control-large: 36px;
+  --oo-size-control-default: 34px;
+  --oo-size-control-large: 38px;
   --oo-size-toolbar: 44px;
   --oo-size-toolbar-control: 28px;
   --oo-size-toolbar-icon: 16px;
 }
 
-/*
- * Semantic defaults. A root always receives a concrete theme class, but
- * defaults make nested primitives safe while a theme is being mounted.
- */
-.oo-theme-root {
-  height: 100%;
-  --oo-color-canvas: #f3f5f7;
+/* ============================================================================
+   1. 纯净白 (office-light) — Alma-Crafted Pure Neutral Light Theme
+   Pure white stage, cool-neutral sidebar, matte obsidian #18181b controls.
+   ========================================================================== */
+.oo-theme-root,
+.oo-theme--office-light,
+.oo-theme--light,
+:root[data-theme="light"] {
+  --oo-theme-mode: light;
+  color-scheme: light;
+
+  /* Canvas & surfaces */
+  --oo-color-canvas: #f6f6f7;
+  --oo-color-stage: #ffffff;
   --oo-color-surface: #ffffff;
   --oo-color-surface-raised: #ffffff;
-  --oo-color-surface-muted: #f7f8fa;
-  --oo-color-surface-hover: #f2f3f5;
-  --oo-color-surface-active: #e8f3ff;
-  --oo-color-border: #e5e6eb;
-  --oo-color-border-strong: #c9cdd4;
-  --oo-color-border-focus: #165dff;
-  --oo-color-text: #1d2129;
-  --oo-color-text-secondary: #4e5969;
-  --oo-color-text-muted: #86909c;
-  --oo-color-text-disabled: #c9cdd4;
+  --oo-color-surface-soft: #f4f4f6;
+  --oo-color-surface-muted: #f4f4f6;
+  --oo-color-surface-hover: #efeff2;
+  --oo-color-surface-active: #ebebf0;
+  --oo-color-editor-bg: #f4f4f6;
+  --oo-color-paper: #ffffff;
+
+  /* Borders */
+  --oo-color-border: #e5e5ea;
+  --oo-color-border-soft: #efeff3;
+  --oo-color-border-strong: #c8c8d0;
+  --oo-color-border-focus: #18181b;
+
+  /* Text */
+  --oo-color-text: #18181b;
+  --oo-color-text-secondary: #52525b;
+  --oo-color-text-muted: #8a8a93;
+  --oo-color-text-tertiary: #8a8a93;
+  --oo-color-text-disabled: #b4b4bc;
   --oo-color-text-inverse: #ffffff;
-  --oo-color-accent: #165dff;
-  --oo-color-accent-hover: #0e42d2;
-  --oo-color-accent-active: #0e42d2;
+
+  /* Matte Ink Primary Accent */
+  --oo-color-accent: #18181b;
+  --oo-color-accent-fill: #18181b;
+  --oo-color-accent-hover: #27272a;
+  --oo-color-accent-active: #09090b;
   --oo-color-accent-strong: var(--oo-color-accent-hover);
-  --oo-color-accent-soft: #eaf1ff;
-  --oo-color-success: #21a366;
-  --oo-color-warning: #d99000;
-  --oo-color-danger: #c94b45;
-  --oo-color-danger-soft: #fff0ef;
+  --oo-color-accent-soft: rgba(24, 24, 27, 0.07);
+  --oo-color-accent-border: #c8c8d0;
+
+  /* Brand plate */
+  --oo-color-brand-plate-start: #18181b;
+  --oo-color-brand-plate-end: #27272a;
+  --oo-color-brand-plate-fg: #ffffff;
+
+  /* Semantics */
+  --oo-color-success: #168053;
+  --oo-color-success-soft: #eaf7f0;
+  --oo-color-warning: #b45309;
+  --oo-color-warning-soft: #fdf4e5;
+  --oo-color-danger: #c43d4b;
+  --oo-color-danger-soft: #fdeef0;
+  --oo-color-violet: #52525b;
+  --oo-color-violet-soft: #f4f4f6;
+  --oo-color-cyan: #52525b;
+  --oo-color-cyan-soft: #f4f4f6;
   --oo-color-search-highlight: #ffe58f;
   --oo-color-search-highlight-current: #ff9a2e;
-  --oo-shadow-popover: var(--oo-shadow-3);
+  --oo-color-overlay: rgba(24, 24, 27, 0.36);
+
+  /* Elevation & chrome */
+  --oo-shadow-color: rgba(0, 0, 0, 0.08);
+  --oo-stage-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 0 0 1px #e5e5ea;
+  --oo-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --oo-shadow-card-hover: 0 6px 20px rgba(0, 0, 0, 0.08);
+  --oo-shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.12);
+  --oo-island-bg: #f4f4f6;
+  --oo-island-border: #e5e5ea;
+  --oo-table-header-bg: #f7f7f8;
+  --oo-table-row-hover: #f5f5f7;
+  --oo-table-divider: #efeff3;
+  --oo-table-chip-bg: #f4f4f6;
+  --oo-table-chip-border: #e5e5ea;
+  --oo-canvas-glow: var(--oo-color-canvas);
+  --oo-focus-ring: 0 0 0 3px rgba(24, 24, 27, 0.12);
+  --oo-selection-bg: #e4e4e7;
+  --oo-scrollbar-thumb: #d4d4d8;
+  --oo-switch-track-off: #d4d4d8;
+  --oo-switch-thumb-off: #ffffff;
+}
+
+.oo-theme-root {
+  height: 100%;
   color: var(--oo-color-text);
   background: var(--oo-color-canvas);
   font-family: var(--oo-font-sans);
-  color-scheme: light;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 
   /* Component tokens: public defaults for UI primitives. */
   --oo-button-height-sm: var(--oo-size-control-small);
   --oo-button-height-md: var(--oo-size-control-default);
   --oo-button-height-lg: var(--oo-size-control-large);
-  --oo-button-radius: var(--oo-radius-md);
-  --oo-button-padding-inline: var(--oo-space-4);
+  --oo-button-radius: var(--oo-radius-btn);
+  --oo-button-padding-inline: var(--oo-space-6);
   --oo-toolbar-height: var(--oo-size-toolbar);
   --oo-toolbar-control-height: var(--oo-size-toolbar-control);
   --oo-toolbar-group-gap: var(--oo-space-1);
   --oo-toolbar-group-padding: var(--oo-space-2);
   --oo-toolbar-background: var(--oo-color-surface);
-  --oo-toolbar-border: var(--oo-color-border);
-  --oo-toolbar-item-radius: var(--oo-radius-md);
-  --oo-toolbar-item-padding-inline: 6px;
+  --oo-toolbar-border: var(--oo-color-border-soft);
+  --oo-toolbar-item-radius: 7px 9px 7px 6px;
+  --oo-toolbar-item-padding-inline: 5px;
   --oo-toolbar-hover-background: var(--oo-color-surface-hover);
   --oo-toolbar-active-background: var(--oo-color-accent-soft);
   --oo-toolbar-select-background: var(--oo-color-surface);
   --oo-toolbar-select-border: var(--oo-color-border);
-  --oo-menu-radius: var(--oo-radius-lg);
-  --oo-radius-overlay: var(--oo-radius-lg);
+  --oo-menu-radius: var(--oo-radius-popover);
+  --oo-radius-overlay: var(--oo-radius-popover);
   --oo-menu-item-height: 34px;
-  --oo-menu-item-padding-inline: 14px;
-  --oo-focus-ring: 0 0 0 2px rgba(47, 111, 235, 0.3);
-
+  --oo-menu-item-padding-inline: 12px;
 }
 
-/* Canonical theme names. Product skins are explicit and mode is independently
- * addressable for future Artifact shells. */
-.oo-theme--office-light,
-.oo-theme--light {
-  --oo-theme-mode: light;
-  color-scheme: light;
-}
-
+/* ============================================================================
+   2. 深邃黑 (office-dark) — Alma-Crafted Pure Neutral Matte Obsidian Theme
+   Zero blue-gray tint, zero neon glow. Matte white #f4f4f5 + #111113 dark ink.
+   ========================================================================== */
 .oo-theme--office-dark,
-.oo-theme--dark {
+.oo-theme--dark,
+:root[data-theme="dark"] {
   --oo-theme-mode: dark;
-  --oo-color-canvas: #121416;
-  --oo-color-surface: #1a1c20;
-  --oo-color-surface-raised: #22252a;
-  --oo-color-surface-muted: #202328;
-  --oo-color-surface-hover: #2b2f36;
-  --oo-color-surface-active: #343943;
-  --oo-color-border: #343840;
-  --oo-color-border-strong: #4a505a;
-  --oo-color-border-focus: #82adff;
-  --oo-color-text: #f1f3f5;
-  --oo-color-text-secondary: #c5cad3;
-  --oo-color-text-muted: #9ca3af;
-  --oo-color-text-disabled: #646b76;
-  --oo-color-text-inverse: #15171a;
-  --oo-color-accent: #5b92f7;
-  --oo-color-accent-hover: #82adff;
-  --oo-color-accent-active: #a9c6ff;
+  color-scheme: dark;
+
+  /* Canvas & surfaces */
+  --oo-color-canvas: #121214;
+  --oo-color-stage: #17171a;
+  --oo-color-surface: #1c1c1f;
+  --oo-color-surface-raised: #202024;
+  --oo-color-surface-soft: #222226;
+  --oo-color-surface-muted: #222226;
+  --oo-color-surface-hover: #26262b;
+  --oo-color-surface-active: #2a2a30;
+  --oo-color-editor-bg: #121214;
+  --oo-color-paper: #1c1c1f;
+
+  /* Borders */
+  --oo-color-border: rgba(255, 255, 255, 0.09);
+  --oo-color-border-soft: rgba(255, 255, 255, 0.06);
+  --oo-color-border-strong: rgba(255, 255, 255, 0.18);
+  --oo-color-border-focus: rgba(255, 255, 255, 0.36);
+
+  /* Text */
+  --oo-color-text: #f4f4f5;
+  --oo-color-text-secondary: #a1a1aa;
+  --oo-color-text-muted: #71717a;
+  --oo-color-text-tertiary: #71717a;
+  --oo-color-text-disabled: #52525b;
+  --oo-color-text-inverse: #111113;
+
+  /* Matte White Primary Accent */
+  --oo-color-accent: #f4f4f5;
+  --oo-color-accent-fill: #f4f4f5;
+  --oo-color-accent-hover: #ffffff;
+  --oo-color-accent-active: #e4e4e7;
   --oo-color-accent-strong: var(--oo-color-accent-hover);
-  --oo-color-accent-soft: #20365e;
-  --oo-color-success: #35bd7a;
-  --oo-color-warning: #e5ac3d;
-  --oo-color-danger: #f2756d;
-  --oo-color-danger-soft: #4a2526;
+  --oo-color-accent-soft: rgba(255, 255, 255, 0.09);
+  --oo-color-accent-border: rgba(255, 255, 255, 0.24);
+
+  /* Brand plate */
+  --oo-color-brand-plate-start: #27272c;
+  --oo-color-brand-plate-end: #1c1c20;
+  --oo-color-brand-plate-fg: #f4f4f5;
+
+  /* Semantics */
+  --oo-color-success: #4ade80;
+  --oo-color-success-soft: #16291f;
+  --oo-color-warning: #fbbf24;
+  --oo-color-warning-soft: #2b2313;
+  --oo-color-danger: #f87171;
+  --oo-color-danger-soft: #2e191b;
+  --oo-color-violet: #a1a1aa;
+  --oo-color-violet-soft: rgba(255, 255, 255, 0.07);
+  --oo-color-cyan: #a1a1aa;
+  --oo-color-cyan-soft: rgba(255, 255, 255, 0.07);
   --oo-color-search-highlight: #6b5a1f;
   --oo-color-search-highlight-current: #e08b21;
-  --oo-shadow-popover: 0 16px 38px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.24);
-  color-scheme: dark;
+  --oo-color-overlay: rgba(0, 0, 0, 0.72);
+
+  /* Elevation & chrome */
+  --oo-shadow-color: rgba(0, 0, 0, 0.56);
+  --oo-stage-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --oo-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.32);
+  --oo-shadow-card-hover: 0 8px 24px rgba(0, 0, 0, 0.44);
+  --oo-shadow-popover: 0 20px 60px rgba(0, 0, 0, 0.65);
+  --oo-island-bg: #1c1c1f;
+  --oo-island-border: rgba(255, 255, 255, 0.09);
+  --oo-table-header-bg: #19191d;
+  --oo-table-row-hover: rgba(255, 255, 255, 0.04);
+  --oo-table-divider: rgba(255, 255, 255, 0.07);
+  --oo-table-chip-bg: #222226;
+  --oo-table-chip-border: rgba(255, 255, 255, 0.09);
+  --oo-canvas-glow: var(--oo-color-canvas);
+  --oo-focus-ring: 0 0 0 3px rgba(255, 255, 255, 0.14);
+  --oo-selection-bg: rgba(255, 255, 255, 0.2);
+  --oo-scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --oo-switch-track-off: #2e2e34;
+  --oo-switch-thumb-off: #d4d4d8;
 }
 
-@supports (box-shadow: 0 0 0 2px color-mix(in srgb, black 10%, transparent)) {
-  .oo-theme-root { --oo-focus-ring: 0 0 0 2px color-mix(in srgb, var(--oo-color-accent) 30%, transparent); }
+/* ============================================================================
+   3. 柔光暖 (office-soft) — Low-Glare Warm Rice-Paper Eye-Comfort Theme
+   Warm rice-paper canvas, stone borders, matte espresso #38322b controls.
+   ========================================================================== */
+.oo-theme--office-soft,
+.oo-theme--soft,
+:root[data-theme="soft"] {
+  --oo-theme-mode: light;
+  color-scheme: light;
+
+  /* Canvas & surfaces */
+  --oo-color-canvas: #f1ede4;
+  --oo-color-stage: #faf7f1;
+  --oo-color-surface: #fffdf9;
+  --oo-color-surface-raised: #fffdf9;
+  --oo-color-surface-soft: #f4efe6;
+  --oo-color-surface-muted: #f4efe6;
+  --oo-color-surface-hover: #ece6da;
+  --oo-color-surface-active: #eae3d5;
+  --oo-color-editor-bg: #efe9dd;
+  --oo-color-paper: #fffdf9;
+
+  /* Borders */
+  --oo-color-border: #e5dfd3;
+  --oo-color-border-soft: #efeae0;
+  --oo-color-border-strong: #c9c0b0;
+  --oo-color-border-focus: #38322b;
+
+  /* Text */
+  --oo-color-text: #231f1a;
+  --oo-color-text-secondary: #5a5349;
+  --oo-color-text-muted: #8c8478;
+  --oo-color-text-tertiary: #8c8478;
+  --oo-color-text-disabled: #b9b1a4;
+  --oo-color-text-inverse: #fffdf9;
+
+  /* Matte Espresso Primary Accent */
+  --oo-color-accent: #38322b;
+  --oo-color-accent-fill: #38322b;
+  --oo-color-accent-hover: #26211c;
+  --oo-color-accent-active: #1b1714;
+  --oo-color-accent-strong: var(--oo-color-accent-hover);
+  --oo-color-accent-soft: rgba(56, 50, 43, 0.08);
+  --oo-color-accent-border: #c9c0b0;
+
+  /* Brand plate */
+  --oo-color-brand-plate-start: #38322b;
+  --oo-color-brand-plate-end: #4a433a;
+  --oo-color-brand-plate-fg: #fffdf9;
+
+  /* Semantics */
+  --oo-color-success: #1f7a52;
+  --oo-color-success-soft: #eaf4ee;
+  --oo-color-warning: #a66318;
+  --oo-color-warning-soft: #faf1e1;
+  --oo-color-danger: #b83b44;
+  --oo-color-danger-soft: #f9ecec;
+  --oo-color-violet: #5a5349;
+  --oo-color-violet-soft: #f2ece1;
+  --oo-color-cyan: #5a5349;
+  --oo-color-cyan-soft: #f2ece1;
+  --oo-color-search-highlight: #f5df94;
+  --oo-color-search-highlight-current: #e69d35;
+  --oo-color-overlay: rgba(35, 31, 26, 0.36);
+
+  /* Elevation & chrome */
+  --oo-shadow-color: rgba(45, 38, 28, 0.09);
+  --oo-stage-shadow: 0 1px 3px rgba(45, 38, 28, 0.05), 0 0 0 1px #e5dfd3;
+  --oo-shadow-card: 0 1px 2px rgba(45, 38, 28, 0.04);
+  --oo-shadow-card-hover: 0 6px 20px rgba(45, 38, 28, 0.09);
+  --oo-shadow-popover: 0 16px 48px rgba(45, 38, 28, 0.14);
+  --oo-island-bg: #f4efe6;
+  --oo-island-border: #e5dfd3;
+  --oo-table-header-bg: #f4efe6;
+  --oo-table-row-hover: #f6f1e8;
+  --oo-table-divider: #ede7db;
+  --oo-table-chip-bg: #f2ece1;
+  --oo-table-chip-border: #e5dfd3;
+  --oo-canvas-glow: var(--oo-color-canvas);
+  --oo-focus-ring: 0 0 0 3px rgba(56, 50, 43, 0.12);
+  --oo-selection-bg: #e5dfd3;
+  --oo-scrollbar-thumb: #d6cec0;
+  --oo-switch-track-off: #d6cec0;
+  --oo-switch-thumb-off: #fffdf9;
+}
+
+.oo-theme-root ::selection {
+  background: var(--oo-selection-bg);
+  color: var(--oo-color-text);
+}
+
+:where(.oo-theme-root) * {
+  scrollbar-color: var(--oo-scrollbar-thumb) transparent;
+  scrollbar-width: thin;
 }
 
 /* Density is a data attribute so a parent can change it without changing

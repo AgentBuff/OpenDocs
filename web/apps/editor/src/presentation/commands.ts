@@ -92,15 +92,13 @@ export function multiNodeArrangeCommands(
       if (index > 0 && !selectedIds.has(working[index - 1]?.id ?? "")) move(node.id, index - 1);
     }
   } else if (action === "selection.bringToFront") {
-    for (const node of initialSelected) {
-      const index = working.findIndex((candidate) => candidate.id === node.id);
-      if (index >= 0 && working.slice(index + 1).some((candidate) => !selectedIds.has(candidate.id))) move(node.id, working.length - 1);
-    }
+    // Place from the outer edge inwards, keeping non-contiguous selections
+    // stable even when one of the selected siblings is already at the edge.
+    let index = working.length - 1;
+    for (const node of [...initialSelected].reverse()) move(node.id, index--);
   } else if (action === "selection.sendToBack") {
-    for (const node of [...initialSelected].reverse()) {
-      const index = working.findIndex((candidate) => candidate.id === node.id);
-      if (index > 0 && working.slice(0, index).some((candidate) => !selectedIds.has(candidate.id))) move(node.id, 0);
-    }
+    let index = 0;
+    for (const node of initialSelected) move(node.id, index++);
   }
   return commands;
 }
@@ -188,6 +186,28 @@ export function tableStructureCommand(
 }
 
 /** Inserts any strict v5 node. The node factory decides its semantic kind. */
+/** Place new objects on the page without hiding a previous object at the same origin. */
+export function placeInsertedNode(node: PresentationV5Node, nodes: readonly PresentationV5Node[], page: { width: number; height: number }) {
+  const occupied = new Set(nodes.filter(n => n.visible).map(n => Math.round(n.transform.x) + "," + Math.round(n.transform.y)));
+  const t = node.transform;
+  const x = Math.max(0, Math.min(t.x, page.width - t.width));
+  const y = Math.max(0, Math.min(t.y, page.height - t.height));
+  const step = Math.min(page.width, page.height) * .04;
+  for (let i = 0; i <= nodes.length; i++) {
+    const nx = x + i * step, ny = y + i * step;
+    if (nx + t.width > page.width || ny + t.height > page.height) break;
+    if (occupied.has(Math.round(nx) + "," + Math.round(ny))) continue;
+    const shift = (point: ConnectorEndpoint): ConnectorEndpoint => point.type === "node" ? point : {
+      type: "free", value: { x: point.value.x + nx - t.x, y: point.value.y + ny - t.y },
+    };
+    const kind = node.kind.type === "connector"
+      ? { type: "connector" as const, data: { start: shift(node.kind.data.start), end: shift(node.kind.data.end) } }
+      : node.kind;
+    return { ...node, transform: { ...t, x: nx, y: ny }, kind };
+  }
+  return node;
+}
+
 export function insertNodeCommand(slideId: string, node: PresentationV5Node, index: number) {
   return {
     typeId: "presentation.insertNode",
@@ -203,8 +223,8 @@ export function registerPresentationAssetCommand(asset: PresentationV5Asset): Se
 /** A typed image node. Uploading bytes is not enough: call registerAsset in the same batch. */
 export function createImageNode(id: string, orderKey: string, asset: PresentationV5Asset): PresentationV5Node {
   const aspect = asset.width && asset.height ? asset.width / asset.height : 4 / 3;
-  const width = 4_000_000;
-  const height = Math.max(720_000, Math.round(width / aspect));
+  const width = Math.max(48_000, Math.round(Math.min(4_000_000, 4_000_000 * aspect)));
+  const height = Math.max(48_000, Math.round(Math.min(4_000_000, 4_000_000 / aspect)));
   return {
     id,
     parentId: null,
@@ -230,12 +250,12 @@ export function createImageNode(id: string, orderKey: string, asset: Presentatio
   };
 }
 
-export function createSlideCommand(slideId: string, orderKey: string, index: number) {
+export function createSlideCommand(slideId: string, orderKey: string, index: number, name = "未命名幻灯片") {
   return {
     typeId: "presentation.createSlide",
     payload: {
       type: "createSlide",
-      slide: { id: slideId, orderKey, name: "未命名幻灯片" },
+      slide: { id: slideId, orderKey, name },
       index,
     },
   };
@@ -387,13 +407,31 @@ export function createTextNode(id: string, orderKey: string): PresentationV5Node
 
 /** A deliberately useful default chart. Its data remains a schema-validated
  * ChartSpec and is never inferred from presentation renderer state. */
-export function createChartNode(id: string, orderKey: string): PresentationV5Node {
-  const spec: PresentationV5ChartSpec = {
-    chartType: "column",
-    title: "图表标题",
-    categories: ["类别 1", "类别 2", "类别 3"],
-    series: [{ name: "系列 1", values: [42, 68, 54], color: null }],
-  };
+export function createChartNode(
+  id: string,
+  orderKey: string,
+  chartType: PresentationV5ChartSpec["chartType"] = "column",
+): PresentationV5Node {
+  const spec: PresentationV5ChartSpec =
+    chartType === "column"
+      ? {
+          chartType: "column",
+          title: "数据图表",
+          categories: ["类别 1", "类别 2", "类别 3"],
+          series: [{ name: "系列 1", values: [42, 68, 54], color: null }],
+        }
+      : {
+          chartType,
+          title: chartType === "pie" ? "占比分布" : chartType === "line" ? "增长趋势" : "季度数据对比",
+          categories: ["Q1", "Q2", "Q3", "Q4"],
+          series:
+            chartType === "pie"
+              ? [{ name: "占比", values: [35, 28, 22, 15], color: null }]
+              : [
+                  { name: "本期", values: [42, 68, 84, 96], color: null },
+                  { name: "同期", values: [30, 50, 62, 74], color: null },
+                ],
+        };
   return {
     id,
     parentId: null,
@@ -401,11 +439,83 @@ export function createChartNode(id: string, orderKey: string): PresentationV5Nod
     name: "图表",
     altText: null,
     layoutPlaceholderId: null,
-    transform: { x: 1_500_000, y: 1_400_000, width: 4_800_000, height: 3_000_000, rotation: 0 },
+    transform: { x: 1_500_000, y: 1_400_000, width: 5_200_000, height: 3_300_000, rotation: 0 },
     visible: true,
     locked: false,
     opacity: 1,
     kind: { type: "chart", data: { spec } },
+  };
+}
+
+/** Creates a canonical v5 table node with a styled header row and complete grid coverage. */
+export function createTableNode(
+  id: string,
+  orderKey: string,
+  rows = 3,
+  columns = 3,
+  customRows?: readonly (readonly string[])[],
+  transform?: PresentationV5Transform,
+): PresentationV5Node {
+  const rCount = Math.max(1, Math.min(12, Math.floor(rows)));
+  const cCount = Math.max(1, Math.min(10, Math.floor(columns)));
+  const cells: Extract<PresentationV5Node["kind"], { type: "table" }>["data"]["cells"] = [];
+  for (let row = 0; row < rCount; row += 1) {
+    for (let column = 0; column < cCount; column += 1) {
+      const text = customRows?.[row]?.[column] ?? (row === 0 ? `列 ${column + 1}` : `内容 ${row}-${column + 1}`);
+      const isHeader = row === 0;
+      const charLen = [...text].length;
+      cells.push({
+        row,
+        column,
+        rowSpan: 1,
+        columnSpan: 1,
+        content: {
+          text,
+          runs: charLen > 0
+            ? [{
+                start: 0,
+                end: charLen,
+                style: {
+                  bold: isHeader,
+                  italic: false,
+                  underline: false,
+                  strikethrough: false,
+                  fontFamily: null,
+                  fontSize: isHeader ? 14 : 13,
+                  color: isHeader
+                    ? { type: "rgba", value: { r: 25, g: 32, b: 51, a: 255 } }
+                    : { type: "rgba", value: { r: 51, g: 65, b: 85, a: 255 } },
+                },
+              }]
+            : [],
+          paragraphs: charLen > 0
+            ? [{ start: 0, end: charLen, alignment: isHeader ? "center" : "left", list: null, indentLevel: 0 }]
+            : [],
+        },
+        style: {
+          fill: isHeader
+            ? { type: "solid", value: { type: "rgba", value: { r: 238, g: 242, b: 255, a: 255 } } }
+            : row % 2 === 0
+              ? { type: "solid", value: { type: "rgba", value: { r: 248, g: 250, b: 252, a: 255 } } }
+              : { type: "solid", value: { type: "rgba", value: { r: 255, g: 255, b: 255, a: 255 } } },
+          horizontalAlign: isHeader ? "center" : "left",
+          verticalAlign: "middle",
+        },
+      });
+    }
+  }
+  return {
+    id,
+    parentId: null,
+    orderKey,
+    name: "表格",
+    altText: null,
+    layoutPlaceholderId: null,
+    transform: transform ?? { x: 1_200_000, y: 1_500_000, width: 6_600_000, height: Math.min(4_200_000, Math.max(1_600_000, rCount * 560_000)), rotation: 0 },
+    visible: true,
+    locked: false,
+    opacity: 1,
+    kind: { type: "table", data: { rows: rCount, columns: cCount, cells } },
   };
 }
 

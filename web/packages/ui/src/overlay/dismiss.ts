@@ -40,6 +40,7 @@ export function useDismissableLayer({
       callbackRefs.current.onEscapeKeyDown?.(event);
       if (!event.defaultPrevented) {
         event.preventDefault();
+        event.stopPropagation();
         callbackRefs.current.onDismiss();
       }
     };

@@ -111,10 +111,10 @@ test.describe("Document real keyboard input and logical selection", () => {
       }
       throw new Error("second line missing");
     });
-    await page.getByRole("button", { name: "加粗", exact: true }).click();
+    await page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "加粗", exact: true }).click();
     await expect(textBlocks(page).first().locator("strong")).toHaveText("b");
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("b");
-    await page.getByRole("button", { name: "斜体", exact: true }).click();
+    await page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "斜体", exact: true }).click();
     await expect(textBlocks(page).first().locator("em")).toHaveText("b");
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("b");
     await saved(page);
@@ -128,7 +128,7 @@ test.describe("Document real keyboard input and logical selection", () => {
     await expect(page.locator(".block-editor__page")).toHaveCount(2);
     await textBlocks(page).last().press("Home");
     await page.keyboard.press("Shift+End");
-    await page.getByRole("button", { name: "加粗", exact: true }).click();
+    await page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "加粗", exact: true }).click();
     await expect(textBlocks(page).last().locator("strong")).toHaveText("last");
     await textBlocks(page).first().evaluate((element) => {
       const firstText = document.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
@@ -138,7 +138,7 @@ test.describe("Document real keyboard input and logical selection", () => {
       window.getSelection()?.removeAllRanges(); window.getSelection()?.addRange(range);
       document.dispatchEvent(new Event("selectionchange"));
     });
-    await page.getByRole("button", { name: "斜体", exact: true }).click();
+    await page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "斜体", exact: true }).click();
     await expect(textBlocks(page).first().locator("em")).toHaveText("rst");
     await expect(textBlocks(page).last().locator("em")).toHaveText("la");
     await saved(page);
@@ -154,4 +154,48 @@ test.describe("Document real keyboard input and logical selection", () => {
     });
     expect(copied).toContain("first"); expect(copied).toContain("last");
   });
+});
+
+test("加粗提交与下一帧之间的新跨节选区不被旧选择覆盖", async ({page,request}) => {
+  const file = await createDocumentFixture(request, "跨节快速改选");
+  try {
+    await seed(request,file.artifactId,true,"first");
+    await openDocument(page,file.artifactId);
+    await expect(textBlocks(page)).toHaveCount(2);
+    await textBlocks(page).last().press("Home");
+    await page.keyboard.press("Shift+End");
+    // React has committed the mark. Select immediately, before the next paint.
+    await page.locator(".block-editor__stage").evaluate(stage => {
+      const change = new MutationObserver(() => {
+        const bold = stage.querySelector(".block-row__content strong");
+        const end = bold && document.createTreeWalker(bold,NodeFilter.SHOW_TEXT).nextNode();
+        if (!end) return;
+        change.disconnect();
+        const first = document.querySelector(".block-row__content")!;
+        const start = document.createTreeWalker(first, NodeFilter.SHOW_TEXT).nextNode()!;
+        const range = document.createRange();
+        range.setStart(start,2);
+        range.setEnd(end,2);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      change.observe(stage,{subtree:true,childList:true});
+    });
+    const toolbar = page.getByRole("group",{name:"字体与文本格式"});
+    await toolbar.getByRole("button",{name:"加粗",exact:true}).click();
+    await expect(textBlocks(page).last().locator("strong")).toHaveText("last");
+    const selected = await page.evaluate(() => new Promise<string>(resolve => requestAnimationFrame(() =>
+      requestAnimationFrame(() => resolve(getSelection()!.getRangeAt(0).toString().replace(/\s+/g,""))))));
+    expect(selected).toBe("rstla");
+    await toolbar.getByRole("button",{name:"斜体",exact:true}).click();
+    await expect(textBlocks(page).first().locator("em")).toHaveText("rst");
+    await expect(textBlocks(page).last().locator("em")).toHaveText("la");
+    await saved(page);
+    await page.reload();
+    await expect(textBlocks(page).first().locator("em")).toHaveText("rst");
+    await expect(textBlocks(page).last().locator("em")).toHaveText("la");
+  } finally {
+    await deleteFixture(request,file);
+  }
 });

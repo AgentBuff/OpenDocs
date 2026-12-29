@@ -1,4 +1,6 @@
+import { isDirectoryExpiry } from "./directoryAccess.js";
 import { parseSnapshot, type ArtifactCommandEnvelope, type ArtifactKind, type SnapshotEnvelope } from "@open-office/schema/artifact";
+import { completeSelection, type ConflictChoice } from "./conflictChoice.js";
 import { api } from "../api.js";
 
 export interface OfflineCommand { typeId: string; payload: Record<string, unknown>; commandId?: string }
@@ -12,6 +14,7 @@ export interface OfflineArtifactState {
   pendingCount: number;
   error: string | null;
   conflicts: OfflineConflict[] | null;
+  independentConflicts?: boolean;
   recoveryWarning: string | null;
   ownerId: string;
   canUndo: boolean;
@@ -26,11 +29,15 @@ export interface OfflineArtifactOptions {
   adapter: { apply: (snapshot: SnapshotEnvelope, envelope: ArtifactCommandEnvelope) => SnapshotEnvelope | Promise<SnapshotEnvelope> };
   /** Conservative read/write scopes, derived from immutable canonical snapshots. */
   scopes: (snapshot: SnapshotEnvelope, commands: readonly OfflineCommand[]) => Record<string, unknown>;
+  /** Opt in only when one whole transaction can be accepted independently by target. */
+  independentTarget?: (base: SnapshotEnvelope, remote: SnapshotEnvelope, commands: readonly OfflineCommand[]) => string | undefined;
   transport?: {
     readSnapshot: (id: string) => Promise<SnapshotEnvelope>;
     submit: (id: string, envelope: ArtifactCommandEnvelope) => Promise<{ revision: number; canUndo?: boolean; canRedo?: boolean }>;
     history?: (id: string) => Promise<{ canUndo: boolean; canRedo: boolean }>;
   };
+  /** Permission-filtered sessions must never load or create local copies. */
+  onlineOnly?: boolean;
   storage?: Storage;
   ownerId?: string;
 }
@@ -51,6 +58,7 @@ export function isOfflineTransportError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if ("status" in error) {
     const status = Number(error.status);
+    if (isDirectoryExpiry(error)) return false;
     return status >= 500 && status <= 599;
   }
   if (typeof DOMException !== "undefined" && error instanceof DOMException) return error.name === "NetworkError" || error.name === "TimeoutError";
@@ -126,6 +134,7 @@ export class OfflineArtifactSession {
     return value;
   }
   private persist(base = this.state.committedSnapshot, pending = this.pending, redo = this.redo): boolean {
+    if (this.options.onlineOnly) return false;
     if (!base || this.disposed) return false;
     try {
       if (!this.storage || this.unreadable) throw new Error("local storage unavailable");
@@ -183,6 +192,17 @@ export class OfflineArtifactSession {
     const result = await this.serial(async () => {
       if (!this.active(lifecycle)) return null;
       this.publish({ loading: true, error: null });
+      if (this.options.onlineOnly) {
+        try {
+          const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+          if (!this.active(lifecycle)) return null;
+          this.publish({ snapshot, committedSnapshot: snapshot, loading: false, offline: false, error: null });
+          return snapshot;
+        } catch (reason) {
+          if (this.active(lifecycle)) this.publish({ loading: false, error: errorText(reason) });
+          return null;
+        }
+      }
       let stored: StoredArtifact | null = null;
       try { await this.claimOwner(); stored = this.readStored(); }
       catch (reason) { if (this.active(lifecycle)) { this.unreadable = true; this.publish({ recoveryWarning: errorText(reason) }); } }
@@ -232,15 +252,44 @@ export class OfflineArtifactSession {
     }
     return snapshot;
   }
-  async submit(commands: readonly OfflineCommand[], origin: "local" | "undo" | "redo" = "local"): Promise<boolean> {
+  async submit(commands: readonly OfflineCommand[], origin: "local" | "undo" | "redo" = "local", expectedSnapshot?: SnapshotEnvelope["artifact"]): Promise<boolean> {
     if (origin !== "local") return this.submitHistory(origin);
     const lifecycle = this.lifecycle;
     const accepted = await this.serial(async () => {
       const before = this.state.snapshot;
+      // A queued remote update may have replaced the reviewed selection since the dialog checked it.
+      // A local ACK and canonical replay also rebuild the object, even when
+      // its content is identical. A revision alone cannot distinguish a
+      // concurrent edit from the optimistic snapshot at the same revision.
+      if (expectedSnapshot && before?.artifact !== expectedSnapshot &&
+          (before?.artifact.revision !== expectedSnapshot.revision ||
+           JSON.stringify(before.artifact) !== JSON.stringify(expectedSnapshot))) return false;
       if (!before || !commands.length || this.state.conflicts || !this.active(lifecycle)) return false;
       if (this.historyIntent) { this.publish({ error: "请先完成上一次撤销或重做的同步。" }); return false; }
       try {
         const envelope: ArtifactCommandEnvelope = { protocolVersion: 1, transactionId: randomId(), intentId: randomId(), artifactId: this.options.artifactId, actorId: this.options.actorId, baseRevision: before.artifact.revision, origin: "local", commands: commands.map(command => ({ ...command, commandId: command.commandId ?? randomId() })) };
+        if (this.options.onlineOnly) {
+          this.publish({ saving: true, error: null });
+          try {
+            await this.transport.submit(this.options.artifactId, envelope);
+            const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+            if (!this.active(lifecycle)) return false;
+            this.publish({ snapshot, committedSnapshot: snapshot, offline: false });
+            return true;
+          } catch (reason) {
+            if (this.active(lifecycle)) {
+              const denied = statusOf(reason) === 403;
+              this.publish({ error: denied ? "操作涉及受保护的区域，未保存任何更改。" : errorText(reason) });
+              if (!denied) {
+                try {
+                  const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+                  if (this.active(lifecycle)) this.publish({ snapshot, committedSnapshot: snapshot });
+                } catch { /* Keep the submit error until the next refresh. */ }
+              }
+            }
+            return false;
+          } finally { if (this.active(lifecycle)) this.publish({ saving: false }); }
+        }
         const after = this.checked(await this.options.adapter.apply(before, envelope));
         if (!this.active(lifecycle)) return false;
         if (after.artifact.revision === before.artifact.revision && JSON.stringify(after) === JSON.stringify(before)) return true;
@@ -258,7 +307,7 @@ export class OfflineArtifactSession {
         this.publish({ error: errorText(reason) }); return false;
       }
     });
-    if (accepted && this.active(lifecycle)) void this.retry();
+    if (accepted && !this.options.onlineOnly && this.active(lifecycle)) void this.retry();
     return accepted;
   }
   retry(): Promise<void> {
@@ -323,7 +372,11 @@ export class OfflineArtifactSession {
             const safe = await this.serial(async () => this.reconcile(latest, lifecycle));
             if (safe) continue;
           } catch (readError) { if (this.active(lifecycle)) this.publish({ error: errorText(readError), offline: isOfflineTransportError(readError) }); }
-        } else this.publish({ error: isOfflineTransportError(reason) ? "更改已保存在本机，联网后将继续同步。" : errorText(reason), offline: isOfflineTransportError(reason) });
+        } else {
+          // A transport failure says nothing about whether the browser persisted the queue.
+          const offline = isOfflineTransportError(reason);
+          this.publish({ offline, error: offline ? null : errorText(reason) });
+        }
         if (this.active(lifecycle)) this.publish({ saving: false }); return;
       }
     }
@@ -336,6 +389,12 @@ export class OfflineArtifactSession {
     const original = this.options.scopes(base, commands), latest = this.options.scopes(remote, commands);
     return Object.keys(original).filter(key => JSON.stringify(original[key]) !== JSON.stringify(latest[key]));
   }
+  private independentTargets(base: SnapshotEnvelope, latest: SnapshotEnvelope): string[] | null {
+    const identify = this.options.independentTarget;
+    if (!identify) return null;
+    const targets = this.pending.map(item => identify(base, latest, commandInputs(item.envelope)));
+    return targets.every((target): target is string => target !== undefined) ? targets : null;
+  }
   private async reconcile(latest: SnapshotEnvelope, lifecycle: number): Promise<boolean> {
     if (!this.active(lifecycle)) return false;
     this.latest = latest;
@@ -346,7 +405,9 @@ export class OfflineArtifactSession {
       const changed = this.conflicts(base, latest, commands);
       if (changed.length) {
         const local = this.options.scopes(this.state.snapshot!, commands), remote = this.options.scopes(latest, commands);
-        this.publish({ conflicts: changed.map(target => ({ target, local: local[target], remote: remote[target] })), error: "其他编辑者修改了相同内容。两份更改均已保留，请选择冲突版本。", offline: false });
+        const targets = changed.length > 1 ? this.independentTargets(base, latest) : null;
+        const independentConflicts = !!targets && changed.every(key => targets.includes(key));
+        this.publish({ independentConflicts, conflicts: changed.map(target => ({ target, local: local[target], remote: remote[target] })), error: null, offline: false });
         this.persist(); return false;
       }
     }
@@ -356,24 +417,50 @@ export class OfflineArtifactSession {
     this.publish({ committedSnapshot: latest, snapshot, offline: false, error: null, conflicts: null });
     this.persist(); return true;
   }
-  async resolveConflict(choice: "local" | "remote"): Promise<void> {
+  async resolveConflict(choice: ConflictChoice): Promise<void> {
     const lifecycle = this.lifecycle;
+    const reviewed = this.state.conflicts;
+    if (!reviewed || this.state.saving) return;
     await this.serial(async () => {
-      if (!this.active(lifecycle) || !this.state.conflicts || !this.state.committedSnapshot || !this.latest) return;
-      const latest = this.latest, base = this.state.committedSnapshot;
-      let pending = this.pending;
-      if (choice === "remote") pending = pending.flatMap(item => {
-        const commands = item.envelope.commands.filter(command => this.conflicts(base, latest, commandInputs({ ...item.envelope, commands: [command] })).length === 0);
-        return commands.length ? [{ ...item, envelope: { ...item.envelope, commands } }] : [];
-      });
+      const base = this.state.committedSnapshot;
+      if (!this.active(lifecycle) || reviewed !== this.state.conflicts || !base || !this.latest) return;
+      const targets = typeof choice === "string" ? null : this.independentTargets(base, this.latest);
+      if (typeof choice !== "string" && (!this.state.independentConflicts || !targets
+        || !completeSelection(reviewed.map(item => item.target), choice))) return;
+
+      // Never apply a choice made against an older comparison to a newer snapshot.
+      // The subsequent submit still carries If-Match to cover edits after this read.
+      this.publish({ saving: true, error: null });
       try {
-        pending = pending.map((item, index) => ({ ...item, attempted: false, envelope: { ...item.envelope, baseRevision: latest.artifact.revision + index } }));
+        const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+        if (!this.active(lifecycle)) return;
+        if (latest.artifact.revision !== this.latest.artifact.revision) {
+          if (latest.artifact.revision < this.latest.artifact.revision) throw new Error("尚未读到最新版本，请稍后重试。");
+          const safe = await this.reconcile(latest, lifecycle);
+          if (!safe && this.active(lifecycle)) this.publish({ error: "远端内容再次更新，请重新比较后选择。" });
+          return;
+        }
+        const pending = this.pending.filter((item, index) => {
+          if (typeof choice !== "string") return choice.get(targets![index]) !== "remote";
+          // Keep multi-command operations atomic, including range and structural changes.
+          return choice === "local" || !this.conflicts(base, latest, commandInputs(item.envelope)).length;
+        }).map((item, index) => ({ ...item, attempted: false, envelope: { ...item.envelope, baseRevision: latest.artifact.revision + index } }));
         const snapshot = await this.replay(latest, pending, lifecycle);
         if (!this.active(lifecycle)) return;
+        if (!this.persist(latest, pending, [])) {
+          this.publish({ error: "无法保存选择，原始更改仍保留。请释放浏览器存储空间后重试。" });
+          return;
+        }
         this.pending = pending; this.redo = [];
-        this.publish({ snapshot, committedSnapshot: latest, conflicts: null, error: null });
-        this.persist();
-      } catch (reason) { if (this.active(lifecycle)) this.publish({ error: `无法安全重放剩余操作，原始更改仍保留：${errorText(reason)}` }); }
+        this.publish({ snapshot, committedSnapshot: latest, conflicts: null, independentConflicts: false, error: null, offline: false });
+      } catch (reason) {
+        if (this.active(lifecycle)) this.publish({
+          error: isOfflineTransportError(reason) ? "无法核对远端版本，请联网后重新确认。" : `无法应用选择，原始更改仍保留：${errorText(reason)}`,
+          offline: isOfflineTransportError(reason),
+        });
+      } finally {
+        if (this.active(lifecycle)) this.publish({ saving: false });
+      }
     });
     if (this.active(lifecycle) && !this.state.conflicts) await this.retry();
   }
@@ -423,7 +510,7 @@ export class OfflineArtifactSession {
       return this.active(lifecycle);
     } catch (reason) {
       if (!this.active(lifecycle)) return false;
-      if (statusOf(reason) === 409) {
+      if (statusOf(reason) === 409 || statusOf(reason) === 423) {
         // A rejected history request is definitive. Never apply it to a different remote history automatically.
         try {
           const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId));
@@ -435,13 +522,14 @@ export class OfflineArtifactSession {
             if (this.active(lifecycle)) this.persist();
           });
           if (!this.active(lifecycle)) return false;
-          this.publish({ saving: false, error: "文件已发生变化，请检查最新内容后重新执行撤销或重做。" });
+          this.publish({ saving: false, error: statusOf(reason) === 423 ? errorText(reason) : "文件已发生变化，请检查最新内容后重新执行撤销或重做。" });
         } catch (readError) { if (this.active(lifecycle)) this.publish({ saving: false, error: errorText(readError), offline: isOfflineTransportError(readError) }); }
       } else this.publish({ saving: false, error: isOfflineTransportError(reason) ? "撤销或重做正在等待确认，联网后会继续同步。" : errorText(reason), offline: isOfflineTransportError(reason) });
       return false;
     }
   }
   async submitHistory(action: "undo" | "redo"): Promise<boolean> {
+    if (this.options.onlineOnly) return false;
     const lifecycle = this.lifecycle;
     if (!this.active(lifecycle)) return false;
     if (action === "undo" && this.pending.at(-1)?.attempted === false) return this.undoPending();

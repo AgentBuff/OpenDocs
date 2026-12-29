@@ -10,8 +10,9 @@ oo-schema = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-quick-xml = "0.37"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml.workspace = true
+oo-xml.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

@@ -63,7 +63,8 @@ async function evaluate(cdp, expression) {
 async function waitFor(cdp, expression, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await evaluate(cdp, expression)) return;
+    // Return only the predicate result. DOM nodes cannot be serialized by value.
+    if (await evaluate(cdp, `Boolean(${expression})`)) return;
     await delay(100);
   }
   throw new Error(`等待浏览器条件超时：${expression}`);
@@ -103,10 +104,14 @@ async function main() {
     await evaluate(cdp, "[...document.querySelectorAll('[role=\"menuitem\"]')].find((item) => item.textContent.includes('在下方插入'))?.click()");
     await waitFor(cdp, `document.querySelectorAll('[data-block-id]').length > ${initialBlocks + 1}`);
 
+    await waitFor(cdp, "document.querySelector('.editor__status')?.textContent.trim() === '所有更改已保存'");
+    const timeOrigin = await evaluate(cdp, "performance.timeOrigin");
     await cdp.call("Page.reload", { ignoreCache: true });
+    await waitFor(cdp, `performance.timeOrigin !== ${timeOrigin}`);
     await waitFor(cdp, "document.querySelector('[contenteditable=\"true\"]')");
+    await waitFor(cdp, "document.querySelector('[contenteditable=true]')?.textContent.includes('CDP smoke')");
     const finalBlocks = await evaluate(cdp, "document.querySelectorAll('[data-block-id]').length");
-    if (finalBlocks < initialBlocks + 1) throw new Error("刷新后 block 数量没有恢复");
+    if (finalBlocks < initialBlocks + 2) throw new Error("刷新后 block 数量没有恢复");
     console.log(`CDP smoke passed: ${initialBlocks} -> ${finalBlocks} blocks`);
   } finally {
     cdp.close();

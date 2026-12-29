@@ -2,7 +2,7 @@
 import { createWorker, OEM, PSM } from "tesseract.js";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
-scope.onmessage = async (event: MessageEvent<{ image: Blob; base: string }>) => {
+scope.onmessage = async (event: MessageEvent<{ image: Blob; base: string; locate?: boolean }>) => {
   let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
   let failed = false;
   const fail = () => { if (!failed) { failed = true; scope.postMessage({ type: "error" }); } };
@@ -17,8 +17,10 @@ scope.onmessage = async (event: MessageEvent<{ image: Blob; base: string }>) => 
     });
     if (failed) return;
     await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO, preserve_interword_spaces: "1" });
-    const result = await worker.recognize(event.data.image);
-    if (!failed) scope.postMessage({ type: "result", text: result.data.text.trim() });
+    const result = await worker.recognize(event.data.image, {}, { text: true, blocks: !!event.data.locate });
+    const words = result.data.blocks?.flatMap(block => block.paragraphs.flatMap(p =>
+      p.lines.flatMap(line => line.words.map(({ text, bbox }) => ({ text: text.trim(), bbox })))));
+    if (!failed) scope.postMessage({ type: "result", text: result.data.text.trim(), words });
   } catch { fail(); }
   finally { await worker?.terminate(); }
 };

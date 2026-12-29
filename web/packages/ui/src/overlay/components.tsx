@@ -29,7 +29,14 @@ function useFocusReturn(open: boolean, restoreRef: MutableRefObject<HTMLElement 
   const previousOpen = useRef(open);
   useEffect(() => {
     if (open && !previousOpen.current && typeof document !== "undefined") restoreRef.current = document.activeElement as HTMLElement;
-    if (!open && previousOpen.current && returnFocus && restoreRef.current?.isConnected) restoreRef.current.focus({ preventScroll: true });
+    if (!open && previousOpen.current && returnFocus && restoreRef.current?.isConnected) {
+      // The user may have moved on while a choice was loading. Only recover
+      // focus lost when the popup's own focused element was unmounted.
+      const owner = restoreRef.current.ownerDocument;
+      if (!owner.activeElement || owner.activeElement === owner.body) {
+        restoreRef.current.focus({ preventScroll: true });
+      }
+    }
     previousOpen.current = open;
   }, [open, restoreRef, returnFocus]);
 }

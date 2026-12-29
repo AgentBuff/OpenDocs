@@ -33,7 +33,7 @@ describe("Ribbon layout contract (Excel parity)", () => {
 
   it("tab order matches the spreadsheet ribbon", () => {
     expect(RIBBON_TABS.map((tab) => tab.label)).toEqual([
-      "开始", "插入", "数据", "公式", "协作", "视图", "效率工具", "会员专享",
+      "开始", "插入", "数据", "公式", "协作", "视图", "效率工具", "常用工具",
     ]);
   });
 
@@ -68,6 +68,13 @@ describe("Ribbon layout contract (Excel parity)", () => {
       "spreadsheet.setCell",
       "spreadsheet.setCellStyle",
       "spreadsheet.setSheetMetadata",
+      "spreadsheet.setCellLink",
+      "spreadsheet.setCellInternalLink",
+      "spreadsheet.shiftCells",
+      "spreadsheet.upsertMedia",
+      "spreadsheet.deleteMedia",
+      "spreadsheet.upsertChart",
+      "spreadsheet.deleteChart",
       "spreadsheet.clearCell",
       "spreadsheet.insertRows",
       "spreadsheet.deleteRows",
@@ -79,6 +86,8 @@ describe("Ribbon layout contract (Excel parity)", () => {
       "spreadsheet.formatRange",
       "spreadsheet.clearRange",
       "spreadsheet.replaceRange",
+      "spreadsheet.pasteRange",
+      "spreadsheet.fillRange",
       "spreadsheet.setFreezePane",
       "spreadsheet.setAutoFilter",
       "spreadsheet.upsertFilterColumn",
@@ -99,6 +108,13 @@ describe("Ribbon layout contract (Excel parity)", () => {
       "spreadsheet.clearCell",
       "spreadsheet.setCellStyle",
       "spreadsheet.setSheetMetadata",
+      "spreadsheet.setCellLink",
+      "spreadsheet.setCellInternalLink",
+      "spreadsheet.shiftCells",
+      "spreadsheet.upsertMedia",
+      "spreadsheet.deleteMedia",
+      "spreadsheet.upsertChart",
+      "spreadsheet.deleteChart",
       "spreadsheet.createSheet",
       "spreadsheet.renameSheet",
       "spreadsheet.deleteSheet",
@@ -112,6 +128,8 @@ describe("Ribbon layout contract (Excel parity)", () => {
       "spreadsheet.formatRange",
       "spreadsheet.clearRange",
       "spreadsheet.replaceRange",
+      "spreadsheet.pasteRange",
+      "spreadsheet.fillRange",
       "spreadsheet.setFreezePane",
       "spreadsheet.setAutoFilter",
       "spreadsheet.upsertFilterColumn",

@@ -41,6 +41,8 @@ fn model(blocks: usize, sections: usize, tail_boundaries: bool) -> DocumentModel
                 index * blocks / sections
             };
             DocumentSection {
+                break_type: None,
+                columns: None,
                 id: format!("section-{index}"),
                 start_block_id: model.root[start].clone(),
                 page_setup: None,

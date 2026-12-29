@@ -13,7 +13,7 @@ async function loadImage(page: Page, id: string) {
   await blockMenuTrigger(page, "插入块").click();
   const menu = page.getByRole("menu", { name: "块菜单" });
   await menu.getByRole("menuitem", { name: "图片", exact: true }).click();
-  await menu.locator('input[type="file"]').setInputFiles({ name: "ocr-test.png", mimeType: "image/png", buffer: testImage });
+  await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({ name: "ocr-test.png", mimeType: "image/png", buffer: testImage });
   await expect(page.locator(".block-image img")).toBeVisible();
   await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
   await page.locator(".block-image").click();

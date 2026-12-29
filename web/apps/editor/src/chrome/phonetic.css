@@ -1,0 +1,129 @@
+/* Preserve native ruby line layout without inserting selectable annotation text. */
+ruby[data-phonetic] {
+  ruby-align: center;
+  ruby-position: over;
+  ruby-overhang: none;
+}
+ruby[data-phonetic]::after {
+  display: ruby-text;
+  content: attr(data-phonetic);
+  padding-inline: 0.17em;
+  font:
+    normal 0.56em/1.15 system-ui,
+    sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+  user-select: none;
+  pointer-events: none;
+}
+.doc-phonetic {
+  width: min(584px, 94vw);
+  max-height: 90vh;
+  padding: 0;
+  background: var(--oo-surface, #fff);
+  color: var(--oo-text, #202733);
+  border: none;
+  box-shadow: 0 12px 48px #17203338;
+  border-radius: 12px;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+.doc-phonetic::backdrop {
+  background: rgba(23, 32, 51, 0.32);
+}
+.doc-phonetic form {
+  padding: 18px 22px;
+  display: grid;
+  gap: 16px;
+}
+.doc-phonetic :is(header, footer, .doc-phonetic__tools) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.doc-phonetic h2 {
+  font: 600 17px/1.5 system-ui;
+  margin: 0;
+}
+.doc-phonetic :is(select, input, button) {
+  font: inherit;
+  border: 1px solid #929db24d;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 6px 12px;
+}
+.doc-phonetic button:enabled {
+  cursor: pointer;
+}
+.doc-phonetic button:disabled {
+  opacity: 0.45;
+}
+.doc-phonetic button:enabled:hover {
+  background: #829abc1f;
+}
+.doc-phonetic :is(input, button, select):focus-visible {
+  outline: 2px solid #2b70ef;
+  outline-offset: 1px;
+}
+.doc-phonetic header button {
+  font-size: 22px;
+  line-height: 1;
+  border: 0;
+  padding: 4px 7px;
+}
+.doc-phonetic select {
+  margin-left: 10px;
+}
+.doc-phonetic__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  max-height: 42vh;
+  overflow: auto;
+  gap: 16px 6px;
+  background: #8495b00d;
+  padding: 14px;
+  border: 1px solid #929db236;
+  border-radius: 8px;
+}
+.doc-phonetic__grid label {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  min-width: 0;
+}
+.doc-phonetic__grid span {
+  font-size: 24px;
+}
+.doc-phonetic__grid input {
+  width: 100%;
+  max-width: 110px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px;
+  text-align: center;
+  background: var(--oo-surface, #fff);
+}
+.doc-phonetic input[aria-invalid="true"] {
+  border-color: #c73a3a;
+}
+.doc-phonetic p {
+  margin: 0;
+  color: inherit;
+  opacity: 0.8;
+  font-size: 13px;
+}
+.doc-phonetic footer button:first-child {
+  margin-right: auto;
+}
+.doc-phonetic footer button[type="submit"] {
+  background: #2468df;
+  color: white;
+  padding-inline: 22px;
+}
+.doc-phonetic footer button[type="submit"]:enabled:hover {
+  background: #1557c7;
+}

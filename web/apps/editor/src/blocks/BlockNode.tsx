@@ -1,22 +1,26 @@
+import { useParagraphTabs } from "./paragraphTabs.js";
+import {paragraphGapCss,lineHeightCss,mixedSpacing,OMIT_BEFORE,OMIT_AFTER} from "./paragraphLayout.js";
 import { ReferenceAdornment } from "../interaction/documentReferences.js";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
+import { DocumentContextMenuContext } from "../interaction/DocumentContextMenuContext.js";
 
 import type { BlockSessionApi } from "../hooks/useBlockSession.js";
-import { useBlockProjection } from "../store/blockProjectionStore.js";
+import { listLabel, markerStyle } from "./listMarkers.js";
+import { useBlockProjection, useListOrdinal, useGapMask } from "../store/blockProjectionStore.js";
 import type { BlockProjectionStore } from "../store/blockProjectionStore.js";
 import { BlockContextMenu } from "./BlockContextMenu.js";
 import { BlockGutter } from "./BlockGutter.js";
 import { LinkBlockControls } from "./LinkBlockControls.js";
 import type { InteractionStore } from "../interaction/interactionStore.js";
 import { useEditorSelection } from "../interaction/interactionStore.js";
-import { richTextEquals, richTextFromHtml, richTextToDom } from "./richText.js";
+import { useTextSurface } from "./useTextSurface.js";
+import { continueAfterBlock } from "./behaviors/blockContinuation.js";
 import { createContentBehavior } from "./behaviors/contentBehavior.js";
 import { createGutterActions } from "./behaviors/gutterActions.js";
 import { useBlockContextMenu } from "./behaviors/useBlockContextMenu.js";
 import type { TableSelection } from "./table/model.js";
 import { readDomTextSelection } from "../interaction/domSelection.js";
-import { replaceChildrenPreservingSelection } from "../utils/blockSelection.js";
 import {
   contentClassName,
   contentPlaceholder,
@@ -32,19 +36,7 @@ interface BlockNodeProps {
   interaction: InteractionStore;
   activeBlockId: string | null;
   depth: number;
-  listOrdinal: number;
-}
-
-/** Returns the zero-based number within the current contiguous ordered list. */
-export function listOrdinalFor(ids: readonly string[], index: number, store: BlockProjectionStore): number {
-  const current = store.getBlock(ids[index]);
-  if (current?.presentation.list?.kind !== "ordered") return 0;
-  let ordinal = 0;
-  for (let cursor = index; cursor >= 0; cursor -= 1) {
-    if (store.getBlock(ids[cursor])?.presentation.list?.kind !== "ordered") break;
-    ordinal += 1;
-  }
-  return Math.max(0, ordinal - 1);
+  markdownEnabled?: boolean;
 }
 
 /**
@@ -60,11 +52,16 @@ function BlockNodeImpl({
   interaction,
   activeBlockId,
   depth,
-  listOrdinal,
+  markdownEnabled = true,
 }: BlockNodeProps) {
+  const documentMenus = useContext(DocumentContextMenuContext);
   const block = useBlockProjection(store, blockId);
+  const ordinal = useListOrdinal(store, blockId);
+  const gaps = useGapMask(store, blockId);
   const contentRef = useRef<HTMLDivElement>(null!);
+  const composingRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dropPosition, setDropPosition] = useState<"before" | "after" | null>(null);
   const interactionSelection = useEditorSelection(interaction);
   const focused = activeBlockId === blockId;
   const activeListType = block?.presentation.list?.kind === "ordered" || block?.presentation.list?.kind === "bullet"
@@ -72,27 +69,17 @@ function BlockNodeImpl({
     : null;
   const { contextMenu, setContextMenu, openContextMenu, copySelection, cutSelection, pasteSelection, clearFormat, insertLink, openSettings } = useBlockContextMenu({ blockId, session, contentRef });
 
-  useEffect(() => {
-    const element = contentRef.current;
-    if (!block || !element || registry.resolve(block).key !== "content") return;
-    // Text entry is browser/IME-owned and must not be rebuilt on every
-    // character. A plain text input command produces the same RichText as
-    // the active DOM, while a semantic inline-format command changes runs
-    // without changing text. Comparing runs lets us preserve the former and
-    // visibly apply the latter even while the editor remains focused.
-    if (richTextEquals(richTextFromHtml(element), block.content)) return;
-    // Rebuilding wipes the text nodes, which also wipes the range the toolbar
-    // command was aimed at. Re-apply it so a second command still has a target.
-    replaceChildrenPreservingSelection(element, () => element.replaceChildren(richTextToDom(block.content)));
-  }, [block?.content, block?.kind.type, registry]);
+  useTextSurface(contentRef, composingRef,
+    block && registry.resolve(block).key === "content" ? block.content : undefined, blockId, undefined, undefined, mixedSpacing(block?.presentation), block?.presentation.textAlignment);
 
+  useParagraphTabs(contentRef, composingRef, block);
   const contentBehavior = useMemo(
-    () => block ? createContentBehavior({ block, blockId, depth, session }) : null,
-    [block, blockId, depth, session],
+    () => block ? createContentBehavior({ block, blockId, depth, session, markdownEnabled: markdownEnabled && !session.state.editingLocked }) : null,
+    [block, blockId, depth, markdownEnabled, session],
   );
 
-  const onInput = useCallback(() => {
-    contentBehavior?.onInput(contentRef.current);
+  const onInput = useCallback((typed: boolean) => {
+    contentBehavior?.onInput(contentRef.current, typed && !composingRef.current);
     const selection = contentRef.current ? readDomTextSelection(contentRef.current, blockId) : null;
     if (selection) interaction.select(selection);
   }, [blockId, contentBehavior, interaction]);
@@ -112,7 +99,7 @@ function BlockNodeImpl({
 
   const onSelectObject = useCallback(() => {
     const objectType = block?.kind.type;
-    if (objectType !== "image" && objectType !== "attachment" && objectType !== "code") return;
+    if (objectType !== "image" && objectType !== "attachment" && objectType !== "code" && objectType !== "extension") return;
     interaction.select({ kind: "object", blockId, objectType });
     session.setActiveBlock(blockId);
   }, [blockId, block?.kind.type, interaction, session]);
@@ -145,7 +132,7 @@ function BlockNodeImpl({
     ? block.presentation.align
     : undefined;
   const indentLevel = typeof block.presentation.indentStart === "number" && Number.isFinite(block.presentation.indentStart)
-    ? Math.max(0, Math.min(20, block.presentation.indentStart))
+    ? Math.max(-20, Math.min(20, block.presentation.indentStart))
     : 0;
   // First-line and hanging indents are CSS `em` units applied as `text-indent`.
   // Both may coexist: the renderer sums them so a hanging indent inside an
@@ -157,15 +144,8 @@ function BlockNodeImpl({
     ? Math.max(0, block.presentation.hangingIndent)
     : 0;
   const textIndent = firstLineIndent - hangingIndent;
-  const lineHeight = typeof block.presentation.lineHeight === "number" && Number.isFinite(block.presentation.lineHeight)
-    ? block.presentation.lineHeight
-    : undefined;
-  const spacingBefore = typeof block.presentation.spacingBefore === "number" && Number.isFinite(block.presentation.spacingBefore)
-    ? Math.max(0, block.presentation.spacingBefore)
-    : 0;
-  const spacingAfter = typeof block.presentation.spacingAfter === "number" && Number.isFinite(block.presentation.spacingAfter)
-    ? Math.max(0, block.presentation.spacingAfter)
-    : 0;
+  const lineHeight = block.presentation.lineHeight;
+  const {spacingBefore,spacingAfter} = block.presentation;
   // Break-before / break-inside mirror the schema's pagination toggles so the
   // editor's paged print projection reads the same intent the user picked in
   // the paragraph dialog.
@@ -176,11 +156,12 @@ function BlockNodeImpl({
     ? {
         ...(pageBreakBefore ? { breakBefore: "page" as const } : {}),
         ...(keepLines ? { breakInside: "avoid" as const } : {}),
-        ...(wordBreak ? { wordBreak: "break-all" as const, lineBreak: "anywhere" as const } : {}),
+        ...(wordBreak ? { wordBreak: "break-all" as const, lineBreak: "anywhere" as const, ...(align === "justify" ? { textAlignLast: "justify" as const } : {}) } : {}),
       }
     : undefined;
   const listType = activeListType;
-  const marker = listType === "bullet" ? "•" : listType === "ordered" ? `${listOrdinal + 1}.` : null;
+  const def = block.presentation.list?.levels?.[block.presentation.list.level];
+  const marker = block.presentation.list ? listLabel(block.presentation.list, ordinal) : null;
   const Renderer = definition.renderer;
   const selected = definition.behavior?.selection === "object"
     ? interactionSelection.kind === "object" && interactionSelection.blockId === block.id
@@ -188,33 +169,73 @@ function BlockNodeImpl({
 
   return (
     <section
-      className={`block-row block-row--${kindClass}${block.kind.type === "todo" && block.data.type === "todo" && block.data.data.checked ? " is-todo-done" : ""}${focused ? " is-focused" : ""}${menuOpen ? " is-menu-open" : ""}`}
+      className={`block-row block-row--${kindClass}${block.kind.type === "todo" && block.data.type === "todo" && block.data.data.checked ? " is-todo-done" : ""}${focused ? " is-focused" : ""}${menuOpen ? " is-menu-open" : ""}${dropPosition === "before" ? " is-drop-before" : dropPosition === "after" ? " is-drop-after" : ""}`}
       data-block-id={block.id}
       data-block-menu-open={menuOpen ? "true" : undefined}
       style={blockStyle}
       onContextMenu={openContextMenu}
+      onCompositionStart={() => { composingRef.current = true; }}
+      onCompositionEnd={() => { composingRef.current = false; }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("application/x-oo-block-id")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        const rect = event.currentTarget.getBoundingClientRect();
+        setDropPosition(event.clientY < rect.top + rect.height / 2 ? "before" : "after");
+      }}
+      onDragLeave={() => setDropPosition(null)}
+      onDrop={(event) => {
+        const draggedId = event.dataTransfer.getData("application/x-oo-block-id");
+        const position = dropPosition;
+        setDropPosition(null);
+        if (!draggedId || draggedId === block.id) return;
+        event.preventDefault();
+        const targetLocation = store.findLocation(block.id);
+        const sourceLocation = store.findLocation(draggedId);
+        if (!targetLocation || !sourceLocation) return;
+        let nextIndex = targetLocation.index + (position === "after" ? 1 : 0);
+        if (sourceLocation.parentId === targetLocation.parentId && sourceLocation.index < nextIndex) {
+          nextIndex -= 1;
+        }
+        if (sourceLocation.parentId === targetLocation.parentId && sourceLocation.index === nextIndex) return;
+        session.moveBlock(draggedId, targetLocation.parentId ?? null, nextIndex);
+      }}
     >
+      {pageBreakBefore && (
+        <div className="block-page-break-banner" role="separator" aria-label="分页符">
+          <span>分页符</span>
+          <button
+            type="button"
+            className="block-page-break-banner__remove"
+            onClick={() => session.setBlockPresentation(block.id, { pageBreakBefore: false })}
+          >
+            移除分页符
+          </button>
+        </div>
+      )}
       <BlockGutter
         block={block}
         emptyTextBlock={emptyTextBlock}
         menuOpen={menuOpen}
+        spacingBefore={gaps & OMIT_BEFORE ? 0 : paragraphGapCss(spacingBefore)}
         session={session}
-        align={align}
+        align={align === "justify" && wordBreak ? undefined : align}
         listType={listType}
         onMenuOpenChange={setMenuOpen}
-        {...createGutterActions({ block, listType, session, closeMenu: () => setMenuOpen(false) })}
+        {...createGutterActions({ block, listType, session, closeMenu: () => setMenuOpen(false), openLinkBlock: documentMenus?.openLinkBlock })}
       />
       <div
         className="block-row__body"
         style={{
-          marginLeft: depth * 20 + indentLevel * 24,
+          lineHeight: typeof spacingBefore === "object" || typeof spacingAfter === "object" ? lineHeightCss(lineHeight) : undefined,
+          marginLeft: def ? `min(65%, ${depth*20+def.indent/15}px)` : depth * 20 + indentLevel * 24,
           marginRight: typeof block.presentation.indentEnd === "number" ? block.presentation.indentEnd * 24 : undefined,
-          paddingTop: spacingBefore || undefined,
-          paddingBottom: spacingAfter || undefined,
+          paddingTop: gaps & OMIT_BEFORE ? 0 : spacingBefore ? paragraphGapCss(spacingBefore) : undefined,
+          paddingBottom: gaps & OMIT_AFTER ? 0 : spacingAfter ? paragraphGapCss(spacingAfter) : undefined,
         }}
       >
-        <div className={`block-row__content-shell${marker ? " block-row__content-shell--list" : ""}${menuOpen ? " is-menu-open" : ""}`}>
-          {marker && <span className="block-row__list-marker" aria-hidden="true">{marker}</span>}
+        <div className={`block-row__content-shell${marker || def ? " block-row__content-shell--list" : ""}${menuOpen ? " is-menu-open" : ""}`}>
+          {(marker || def) && <span style={def ? markerStyle(def) : undefined} className="block-row__list-marker" aria-hidden="true">{marker}</span>}
           <div
             className="block-row__content-frame"
             style={textIndent ? { textIndent: `${textIndent}em` } : undefined}
@@ -240,7 +261,7 @@ function BlockNodeImpl({
           {block.data.type === "link" && <LinkBlockControls blockId={block.id} url={block.data.data.url} session={session} />}
           </div>
         </div>
-        {block.children.map((childId, childIndex) => store.getBlock(childId) ? (
+        {block.children.map((childId) => store.getBlock(childId) ? (
           <BlockNode
             key={childId}
             blockId={childId}
@@ -251,10 +272,18 @@ function BlockNodeImpl({
             interaction={interaction}
             activeBlockId={activeBlockId}
             depth={depth + 1}
-            listOrdinal={listOrdinalFor(block.children, childIndex, store)}
+            markdownEnabled={markdownEnabled}
           />
         ) : null)}
       </div>
+      {!session.state.editingLocked && definition.key !== "code" && (definition.key !== "content" || block.kind.type !== "paragraph" || listType || block.presentation.namedStyle) && (
+        <button className="block-row__continue" type="button"
+          aria-label="在此块下方继续正文" title="在此块下方继续正文"
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => continueAfterBlock(session, block.id)}>
+          <span aria-hidden="true">↵</span>
+        </button>
+      )}
       {contextMenu && <BlockContextMenu target={contextMenu} onDismiss={() => setContextMenu(null)} onCut={cutSelection} onCopy={() => void copySelection()} onPaste={(plainOnly) => void pasteSelection(plainOnly)} onClearFormat={clearFormat} onLink={insertLink} onSettings={openSettings} />}
     </section>
   );
@@ -268,7 +297,8 @@ export const BlockNode = memo(BlockNodeImpl, (previous, next) => (
   && previous.sessionKey === next.sessionKey
   && previous.interaction === next.interaction
   && previous.activeBlockId === next.activeBlockId
+  && previous.session.editableBlocks === next.session.editableBlocks
   && previous.session.state.editingLocked === next.session.state.editingLocked
   && previous.depth === next.depth
-  && previous.listOrdinal === next.listOrdinal
+  && previous.markdownEnabled === next.markdownEnabled
 ));

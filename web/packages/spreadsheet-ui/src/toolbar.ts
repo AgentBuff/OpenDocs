@@ -313,6 +313,8 @@ export function formatDisplayValue(value: unknown, numberFormat: string | null |
       return `${(finite * 100).toFixed(0)}%`;
     case "0.00%":
       return `${(finite * 100).toFixed(2)}%`;
+    case "¥#,##0":
+      return `¥${finite.toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
     case "¥#,##0.00":
       return `¥${finite.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     default:

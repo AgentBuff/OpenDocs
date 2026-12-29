@@ -1,4 +1,7 @@
+import { bodyFontSizePt } from "../typography/documentSizes.js";
+import { selectedFontPoints } from "../blocks/fontPoints.js";
 import { readMixedTextRange } from "../interaction/mixedDocumentSelection.js";
+import { isUnderlineStyle } from "@open-office/schema/artifact";
 import type { InlineStyle, TableBlock, VerticalAlign } from "@open-office/schema/artifact";
 import { documentSelectionRoot, readBlockTextSelection, type TableCellTextSelection } from "../utils/blockSelection.js";
 import { readTypingCaret } from "../utils/typingCaret.js";
@@ -12,9 +15,22 @@ export interface ToolbarSelectionMarks {
   strikethrough: boolean;
 }
 
-export interface ToolbarSelectionState {
+type CharacterMetrics = Pick<InlineStyle, "westernFontFamily" | "underlineStyle" | "doubleStrike" | "fontCaps" | "underlineColor" | "letterSpacing" | "charScale" | "snapToGrid" | "shading">;
+
+type FontEffect = "bold" | "italic" | "underline" | "singleStrike" | "doubleStrike" | "allCaps" | "smallCaps" | "superscript" | "subscript";
+
+export interface ToolbarSelectionState extends CharacterMetrics {
+  /** Effects present on some, but not all, selected characters. */
+  partialEffects?: Partial<Record<FontEffect, boolean>>;
+  mixedGrid?: boolean;
+  mixedWesternFont?: boolean;
+  mixedUnderlineColor?: boolean;
   /** A non-empty text range or a stable table scope that accepts canonical inline formatting. */
   hasTextSelection: boolean;
+  /** True when at least one selected run can be reset in review mode. */
+  canSuggestClear?: boolean;
+  /** Undefined outside text paragraphs, null for mixed paragraph alignments. */
+  reviewAlignment?: import("@open-office/schema/api").ReviewAlignment | null;
   hasTextCaret: boolean;
   marks: ToolbarSelectionMarks;
   fontFamily: string | null;
@@ -61,6 +77,7 @@ export function readToolbarSelectionState(
     const style = pendingStyle ?? readDomStyle(element);
     return {
       ...style,
+      fontSize: style.fontSize ?? bodyFontSizePt,
       hasTextSelection: false,
       hasTextCaret: true,
       marks: { bold: style.bold, italic: style.italic, underline: style.underline, strikethrough: style.strikethrough },
@@ -79,9 +96,25 @@ export function readTableToolbarSelectionState(table: TableBlock, selection: Tab
   return selectionStylesState(tableInlineStyles(table, { selection, textRange }));
 }
 
-function selectionStylesState(styles: readonly SelectedStyle[]): ToolbarSelectionState {
+export function selectionStylesState(styles: readonly SelectedStyle[]): ToolbarSelectionState {
   if (styles.length === 0) return EMPTY_TOOLBAR_SELECTION;
+  const partial = (has: (s: SelectedStyle) => boolean) => styles.some(has) && !styles.every(has);
+  const lineColors = styles.map(style => normaliseColor(style.underlineColor ?? ""));
   return {
+    partialEffects: {
+      bold: partial(s => s.bold),
+      italic: partial(s => s.italic),
+      underline: partial(s => s.underline),
+      singleStrike: partial(s => s.strikethrough && !s.doubleStrike),
+      doubleStrike: partial(s => !!s.doubleStrike),
+      allCaps: partial(s => s.fontCaps === "allCaps"),
+      smallCaps: partial(s => s.fontCaps === "smallCaps"),
+      superscript: partial(s => s.verticalAlign === "superscript"),
+      subscript: partial(s => s.verticalAlign === "subscript"),
+    },
+    mixedWesternFont: styles.some(style => (style.westernFontFamily ?? null) !== (styles[0]?.westernFontFamily ?? null)),
+    westernFontFamily: commonValue(styles.map(style => style.westernFontFamily ?? null)),
+    mixedUnderlineColor: lineColors.some(color => color !== lineColors[0]),
     hasTextSelection: true,
     hasTextCaret: false,
     marks: {
@@ -91,14 +124,23 @@ function selectionStylesState(styles: readonly SelectedStyle[]): ToolbarSelectio
       strikethrough: styles.every((style) => style.strikethrough),
     },
     fontFamily: commonValue(styles.map((style) => style.fontFamily)),
-    fontSize: commonValue(styles.map((style) => style.fontSize)),
+    doubleStrike: styles.every(style => style.doubleStrike === true),
+    fontCaps: commonValue(styles.map(style => style.fontCaps ?? null)),
+    underlineColor: commonValue(lineColors),
+    underlineStyle: commonValue(styles.map(style => style.underline ? style.underlineStyle ?? "solid" : null)),
+    letterSpacing: commonValue(styles.map(style => style.letterSpacing ?? 0)),
+    mixedGrid: partial(style => style.snapToGrid === false),
+    snapToGrid: styles.every(style => style.snapToGrid !== false),
+    charScale: commonValue(styles.map(style => style.charScale ?? 100)),
+    fontSize: commonValue(styles.map((style) => style.fontSize ?? bodyFontSizePt)),
     color: commonValue(styles.map((style) => normaliseColor(style.color ?? ""))),
+    shading: commonValue(styles.map((style) => normaliseColor(style.shading ?? ""))),
     highlight: commonValue(styles.map((style) => normaliseColor(style.highlight ?? ""))),
     verticalAlign: commonValue(styles.map((style) => style.verticalAlign)),
   };
 }
 
-interface SelectedStyle {
+interface SelectedStyle extends CharacterMetrics {
   bold: boolean;
   italic: boolean;
   underline: boolean;
@@ -118,6 +160,10 @@ function collectSelectedStyles(page: HTMLElement, range: Range): SelectedStyle[]
     let node: Node | null;
     while ((node = walker.nextNode())) {
       if (!node.textContent || !intersects(range, node)) continue;
+      // A restored boundary may sit at the end of the preceding run. Chromium
+      // reports that node as intersecting even though it contributes no text.
+      if ((node === range.startContainer && range.startOffset === node.textContent.length)
+        || (node === range.endContainer && range.endOffset === 0)) continue;
       const element = node.parentElement;
       if (element) styles.push(readDomStyle(element));
     }
@@ -126,19 +172,38 @@ function collectSelectedStyles(page: HTMLElement, range: Range): SelectedStyle[]
 }
 
 function readDomStyle(element: HTMLElement): SelectedStyle {
+  const parent = element.closest<HTMLElement>("[data-western-font]");
+  if (parent) element = parent;
   const computed = window.getComputedStyle(element);
   const decoration = computed.textDecorationLine;
+  const underline = element.closest("u");
+  const line = underline?.dataset.underlineStyle ?? underline?.style.textDecorationStyle;
+  const width = element.closest<HTMLElement>("[data-char-scale]")?.dataset.charScale;
   const weight = Number.parseInt(computed.fontWeight, 10);
-  const background = normaliseColor(computed.backgroundColor);
+  // Selection overlays, page backgrounds and tab leaders are not run marks.
+  // Only the inline token distinguishes explicit transparent black from none.
+  const background = normaliseColor(element.closest<HTMLElement>("[data-run-start]")?.style.backgroundColor ?? "");
   return {
+    doubleStrike: element.closest("s,strike")?.getAttribute("data-double-strike") === "true",
+    fontCaps: computed.fontVariantCaps === "small-caps" ? "smallCaps" : computed.textTransform === "uppercase" ? "allCaps" : null,
+    underlineColor: normaliseColor(underline?.style.textDecorationColor ?? ""),
+    underlineStyle: isUnderlineStyle(line) ? line : null,
+    snapToGrid: element.closest<HTMLElement>("[data-snap-to-grid]")?.dataset.snapToGrid !== "false",
+    letterSpacing: element.closest("[data-character-grid]")
+      ? Number(element.closest<HTMLElement>("[data-letter-spacing]")?.dataset.letterSpacing) || 0
+      : Number.parseFloat(computed.letterSpacing) || 0,
+    charScale: Number(width) || 100,
     bold: weight >= 600 || element.closest("strong,b") !== null,
     italic: computed.fontStyle === "italic" || element.closest("em,i") !== null,
     underline: decoration.includes("underline") || element.closest("u") !== null,
     strikethrough: decoration.includes("line-through") || element.closest("s,strike") !== null,
+    westernFontFamily: parent?.dataset.westernFont ?? null,
     fontFamily: computed.fontFamily || null,
-    fontSize: Number.isFinite(Number.parseFloat(computed.fontSize)) ? Number.parseFloat(computed.fontSize) : null,
-    color: normaliseColor(computed.color),
-    highlight: background === "transparent" ? null : background,
+    fontSize: selectedFontPoints(element, computed),
+    // The inherited page color is the default, not an explicit run color.
+    color: normaliseColor(element.closest<HTMLElement>("[data-run-start]")?.style.color ?? element.style.color),
+    shading: normaliseColor(element.closest<HTMLElement>('[data-shading="true"]')?.style.backgroundColor ?? ""),
+    highlight: element.dataset.shading === "true" ? null : background,
     verticalAlign: readVerticalAlign(element),
   };
 }
@@ -176,7 +241,7 @@ function intersects(range: Range, node: Node): boolean {
 }
 
 function normaliseColor(value: string): string | null {
-  if (!value || value === "transparent" || value === "rgba(0, 0, 0, 0)") return null;
+  if (!value || value === "transparent") return null;
   if (/^#[\da-f]{3,4}$/i.test(value)) return normaliseColor(`#${[...value.slice(1)].map((part) => part + part).join("")}`);
   if (/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value)) return value.length === 9 && value.slice(-2).toLowerCase() === "ff" ? value.slice(0, -2).toLowerCase() : value.toLowerCase();
   const match = value.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/);

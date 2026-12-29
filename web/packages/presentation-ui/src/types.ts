@@ -55,6 +55,7 @@ export type PresentationNodeRenderModel =
   | { kind: "media"; mediaType: "video" | "audio"; assetId: string; posterAssetId: string | null }
   | { kind: "table"; rows: number; columns: number }
   | { kind: "chart"; spec: Readonly<PresentationV5ChartSpec> }
+  | { kind: "embed"; source: string }
   | { kind: "group"; childNodeIds: readonly string[] }
   | { kind: "extension"; namespace: string; version: string; typeId: string; unsupported: boolean; label?: string; summary?: string; reason?: string }
   | { kind: "unsupported"; nodeType: PresentationNodeType; reason: string };

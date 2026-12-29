@@ -8,15 +8,11 @@ security advisory / 维护者私下渠道提交，并提供影响范围、复现
 
 ## 安全边界
 
-- 当前版本未实现认证。授权（owner / editor / viewer 的角色矩阵）已实现，但它的信任锚点
-  是请求所声明的身份，所以**部署必须放在可信网络和反向代理之后**，不能把本地服务直接
-  暴露到公网。
-- 身份声明头 `X-OO-User` **默认不被信任**。只有显式设置 `OO_TRUST_USER_HEADER=1` 时才
-  会决定 Principal；未设置时携带该头的请求会被 400 拒绝，而不是静默降级成开发用户——
-  静默降级会让 ACL 演练得出错误结论。该开关仅用于本地演练协作权限，服务启动时会打 warn。
-  接入真实认证（JWT 校验）时只需替换 `crates/oo-server/src/auth.rs` 的 `authenticate`
-  一处，处理器不用改。
-- 不要在业务代码中伪造安全判断。所有取用户身份的路径都必须走 `auth::authenticate`。
+- 当前源码使用 AgentBuff Core OIDC。服务器在 `require_oidc_auth` 核对 Bearer 令牌、应用授权及租户，通过配置的 Core 发行方 `/api/v1/directory/me` 复核账号、活动租户和应用权限。权限变更时拒绝请求并关闭事件流。目录不可用时停止提供受保护数据。仅在可信本机回环或受保护的 HTTPS 环境中配置身份服务。
+- 所有受保护接口都必须经过认证中间件和各自的资源权限检查。Core 不信任 `X-OO-User` 或 `X-Studio-User`。用户 ID 只在对应租户内有效。未绑定租户的旧记录保持不可见，迁移须用已核实的账号和租户清单，在离线副本上演练。
+- 请勿公开转发本机 Vite 和剪贴板服务。共享主机、代理和隧道场景启动 Vite 前设置 `OO_WPS_PASTE=0`。
+- 使用翻译时，正文可能发往 Google 翻译或 MyMemory。不要提交敏感信息。备用服务的查询内容可能被服务方或代理写入请求日志。服务端使用标准输入向 curl 传递原文，禁用用户配置并限制子进程继承的环境变量。启用仅目录成员模式时，非成员的翻译请求返回 403。撤销账号不能收回已发出的内容。
+- 冻结包的 Studio 模式需要已认证的可信网关。通过环境变量 OO_STUDIO_SECRET 配置至少 32 个非空白可打印 ASCII 字符的随机密钥。网关必须移除客户端传入的身份头，验证登录后设置 Authorization Bearer 凭据和唯一的正整数 X-Studio-User。只允许网关通过受保护连接访问后端。健康检查不要求凭据。禁止同时使用 OO_TRUST_USER_HEADER。
 - API 使用 `If-Match` revision 和 `x-transaction-id` 幂等键；服务端必须校验 artifact kind、
   schema、大小限制和事务边界。
 - 导入 DOCX/XLSX/PPTX 时限制 ZIP/XML 解压大小、路径穿越和外部关系；未知能力必须进入结构化

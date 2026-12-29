@@ -7,6 +7,9 @@ description = "open-office API 服务"
 default-run = "oo-server"
 
 [dependencies]
+lopdf.workspace = true
+url = "2"
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 oo-document = { workspace = true }
 oo-spreadsheet = { workspace = true }
 oo-presentation = { workspace = true }
@@ -16,20 +19,24 @@ oo-docx = { workspace = true }
 oo-xlsx = { workspace = true }
 oo-pptx = { workspace = true }
 oo-mindmap = { workspace = true, features = ["pdf-export"] }
-oo-whiteboard = { workspace = true }
+oo-whiteboard = { workspace = true, features = ["pdf-export"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-sha2 = { workspace = true }
+sha2.workspace = true
 hex = { workspace = true }
 base64 = { workspace = true }
 
 axum = { version = "0.8", features = ["multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "fs", "sync", "process", "time", "io-util"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "chrono", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "chrono", "migrate"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
+aws-lc-rs = "1.20"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+argon2 = "0.5.3"
+rand_core = { version = "0.6", features = ["getrandom"] }
 async-trait = "0.1"
 async-stream = "0.3"
 futures-core = "0.3"
@@ -40,4 +47,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

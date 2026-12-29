@@ -1,3 +1,4 @@
+import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
 import { createDocumentFixture, deleteFixture, openDocument } from "../support/fixtures.js";
@@ -15,7 +16,7 @@ async function image(page: Page, id: string, text: string) {
   }, text);
   await blockMenuTrigger(page, "插入块").click(); const menu = page.getByRole("menu", { name: "块菜单" });
   await menu.getByRole("menuitem", { name: "图片", exact: true }).click();
-  await menu.locator('input[type="file"]').setInputFiles({ name: "ocr-real.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64") });
+  await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({ name: "ocr-real.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64") });
   await expect(page.locator(".block-image img")).toBeVisible(); await expect(page.locator(".editor__status")).toHaveText("所有更改已保存"); await page.locator(".block-image").click();
 }
 for (const text of ["OPEN OFFICE 2026", "中文识别测试", "中文识别测试 OPEN OFFICE 2026", "OPEN OFFICE 2026 中文识别测试"]) {
@@ -32,6 +33,7 @@ for (const text of ["OPEN OFFICE 2026", "中文识别测试", "中文识别测�
       expect(modelRequests.some(url => /\/core\/tesseract-core(?:-simd|-relaxedsimd)?\.wasm\.js$/.test(url))).toBe(true);
       await expect(page.locator(".block-image img")).toBeVisible(); await page.getByRole("button", { name: "撤销", exact: true }).click();
       await expect.poll(async () => (await snapshot(request, fixture.artifactId)).artifact.payload).toEqual(before.artifact.payload);
+      checkedControl("文档", "图片选中浮栏", "提取图片文字");
     } finally { await deleteFixture(request, fixture); }
   });
 }
@@ -39,19 +41,27 @@ test("local OCR resource failure and cancellation preserve the image snapshot", 
   const fixture = await createDocumentFixture(request, "E2E local OCR failure");
   try {
     await image(page, fixture.artifactId, "CANCEL OCR"); const before = await snapshot(request, fixture.artifactId);
-    let failedRequests = 0;
-    await context.route("**/ocr/v7/worker.min.js", route => { failedRequests += 1; return route.fulfill({ status: 503, body: "unavailable" }); });
+    // Keep one route across both attempts. Reconfiguring interception while
+    // Chromium destroys the failed nested worker can leave unroute pending.
+    let fail = true, failedRequests = 0, blockedRequests = 0;
+    await context.route("**/ocr/v7/worker.min.js", async route => {
+      if (fail) {
+        failedRequests += 1;
+        await route.fulfill({ status: 503, body: "unavailable" });
+      } else {
+        // A loaded worker that never replies leaves recognition pending until cancellation.
+        await route.fulfill({ contentType: "application/javascript", body: "self.onmessage = () => {};" });
+        blockedRequests += 1;
+      }
+    });
     await page.getByRole("button", { name: "提取图片文字", exact: true }).click();
     await expect.poll(() => failedRequests).toBeGreaterThan(0);
     await expect(page.getByRole("alert")).toContainText("本地文字识别失败");
     expect((await snapshot(request, fixture.artifactId)).artifact).toEqual(before.artifact);
-    await context.unroute("**/ocr/v7/worker.min.js");
-    let release = () => {}; const gate = new Promise<void>(resolve => { release = resolve; });
-    let blockedRequests = 0;
-    await context.route("**/ocr/v7/worker.min.js", async route => { blockedRequests += 1; await gate; await route.continue().catch(() => undefined); });
+    fail = false;
     await page.getByRole("button", { name: "提取图片文字", exact: true }).click();
     await expect.poll(() => blockedRequests).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "取消识别", exact: true }).click(); release();
+    await page.getByRole("button", { name: "取消识别", exact: true }).click();
     await expect(page.getByRole("button", { name: "提取图片文字", exact: true })).toBeEnabled();
     expect((await snapshot(request, fixture.artifactId)).artifact).toEqual(before.artifact);
     await expect(page.locator(".block-image img")).toBeVisible();

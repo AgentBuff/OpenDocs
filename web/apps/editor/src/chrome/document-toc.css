@@ -1,0 +1,12 @@
+.toc-dialog { padding: 0; color: var(--oo-color-text); max-height: 90dvh; overflow: auto; }
+.toc-dialog::backdrop { background: rgb(15 23 42 / 28%); }
+.toc-dialog select { margin-left: auto; background: var(--oo-color-surface); color: inherit; border: 1px solid var(--oo-color-border); border-radius: 6px; padding: 6px; }
+.toc-dialog__preview { padding: 12px; border: 1px solid var(--oo-color-border); border-radius: 8px; max-height: 174px; min-height: 80px; overflow: auto; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+.toc-dialog__style, .toc-dialog__style label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.toc-dialog__preview > div { display: flex; align-items: baseline; }
+.toc-dialog__preview i { flex: 1; border-bottom-width: 1px; margin-left: 8px; opacity: .6; }
+.toc-dialog__preview header { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.toc-dialog__preview span { color: var(--oo-color-text-muted); flex-shrink: 0; }
+.toc-dialog [role=alert] { color: var(--oo-color-danger, #b42318); font-size: 13px; }
+.block-toc__title { overflow-wrap: anywhere; }
+.block-toc__count { flex-shrink: 0; }

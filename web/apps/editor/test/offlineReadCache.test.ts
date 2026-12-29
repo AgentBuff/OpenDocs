@@ -28,6 +28,12 @@ describe("validated offline reads", () => {
     await expect(cachedRead("meta:a", async () => { throw error; }, parse)).rejects.toBe(error);
     expect(values.size).toBe(0);
   });
+  it("discards cached names when an expired directory suspends access", async () => {
+    cacheRead("meta:a", { title: "Saved" });
+    const error = { status: 503, code: "directory_expired" };
+    await expect(cachedRead("meta:a", async () => { throw error; }, parse)).rejects.toBe(error);
+    expect(values.size).toBe(0);
+  });
   it("does not disguise a bad request as an offline success", async () => {
     cacheRead("meta:a", { title: "Saved" });
     vi.stubGlobal("navigator", { onLine: false });

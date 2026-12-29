@@ -1,0 +1,55 @@
+.ss-media-progress {
+  position: fixed; top: 68px; left: 50%; transform: translateX(-50%); z-index: 60;
+  padding: 8px 16px; color: var(--oo-color-text-inverse); background: var(--oo-color-accent-fill, var(--oo-color-accent)); border-radius: 8px; font-size: 13px;
+}
+.ss-inline-media, .ss-floating {
+  position: absolute; display: flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; background: transparent; cursor: pointer; box-sizing: border-box;
+}
+.ss-inline-media {
+  inset: 1px 3px; gap: 3px; color: var(--oo-color-accent); font-size: 12px;
+}
+.ss-inline-media:hover { background: var(--oo-color-accent-soft); }
+.ss-inline-media svg { flex: none; }
+.ss-inline-media span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-inline-media.is-small { width: 20px; }
+.ss-inline-media img, .ss-floating img { width: 100%; height: 100%; object-fit: contain; }
+.ss-floating { z-index: 6; }
+.ss-floating:has([data-resize]) { cursor: move; touch-action: none; }
+.ss-floating:is(:focus, :hover) { outline: 2px solid var(--oo-color-accent); outline-offset: -1px; }
+.ss-floating [data-resize] {
+  position: absolute; bottom: -3px; right: -3px; width: 12px; height: 12px; box-sizing: border-box;
+  border: 2px solid var(--oo-color-surface); border-radius: 50%; background: var(--oo-color-accent); cursor: nwse-resize; opacity: 0;
+}
+.ss-floating:is(:focus, :hover) [data-resize] { opacity: 1; }
+.ss-media-dialog {
+  box-sizing: border-box; padding: 20px; width: min(600px,94vw); max-height: 90dvh; overflow: auto;
+  border: 1px solid var(--oo-color-border); border-radius: 12px; background: var(--oo-color-surface-raised, var(--oo-color-surface));
+  color: var(--oo-color-text); font-size: 14px; box-shadow: var(--oo-shadow-popover);
+}
+.ss-media-dialog::backdrop { background: var(--oo-color-overlay, rgba(0, 0, 0, 0.36)); }
+.ss-media-dialog :is(header,form,footer) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ss-media-dialog header { justify-content: space-between; margin-bottom: 16px; }
+.ss-media-dialog strong { overflow-wrap: anywhere; flex: 1; font-size: 16px; }
+.ss-media-dialog img { display: block; width: 100%; height: min(44vh,420px); object-fit: contain; background: var(--oo-color-surface-soft); }
+.ss-media-dialog p { color: var(--oo-color-text-secondary); font-size: 13px; }
+.ss-media-dialog :is(input,button,a) {
+  font: inherit; color: inherit; border: 1px solid var(--oo-color-border); background: transparent;
+  border-radius: 6px; padding: 6px 12px;
+}
+.ss-media-dialog input { width: 80px; background: var(--oo-color-surface-soft); }
+.ss-media-dialog button { cursor: pointer; }
+.ss-media-dialog button:disabled { opacity: .5; cursor: default; }
+.ss-media-dialog button:enabled:hover { background: var(--oo-color-surface-hover); }
+.ss-media-dialog header button { font-size: 20px; line-height: 1; padding: 6px; border: 0; }
+.ss-media-dialog footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--oo-color-border); }
+.ss-media-dialog footer button, .ss-media-dialog [role=alert] { color: var(--oo-color-danger, #c43d4b); }
+.ss-media-dialog footer a { margin-left: auto; text-decoration: none; background: var(--oo-color-accent-fill, var(--oo-color-accent)); border-color: var(--oo-color-accent-fill, var(--oo-color-accent)); color: var(--oo-color-text-inverse); }
+.ss-media-dialog footer a:hover { background: var(--oo-color-accent-hover); border-color: var(--oo-color-accent-hover); }
+.ss-media-menu { max-width: min(240px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto; }
+.ss-media-menu > * { flex: none; }
+.ss-media-menu :is(button,a,[role=alert]) { padding: 6px 16px; font: inherit; font-size: 13px; line-height: 20px; }
+.ss-media-menu a { color: var(--oo-color-text); text-decoration: none; }
+.ss-media-menu :is(a:hover,a:focus,button:focus) { background: var(--oo-color-surface-hover); }
+.ss-media-menu :is(.ss-media-delete,[role=alert]) { color: var(--oo-color-danger, #c43d4b); }
+.ss-media-menu .ss-media-delete { margin-top: 4px; border-top: 1px solid var(--oo-color-border); }

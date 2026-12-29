@@ -125,7 +125,8 @@ export function usePresentationGestures({
     setEditingNodeId(null);
     setSlideInspectorOpen(false);
     setDeckInspectorOpen(false);
-    setInspectorOpen(true);
+    // Opening the inspector resizes the stage between the two clicks of a double-click.
+    if (node.kind.type !== "text") setInspectorOpen(true);
     const canTransform = Boolean(slide && revision !== null && presentationNodeUiRegistry.resolve(createNodeContext({
       artifactId,
       revision,

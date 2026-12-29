@@ -6,11 +6,16 @@ license.workspace = true
 description = "open-office 稀疏 Spreadsheet Artifact engine"
 
 [dependencies]
+base64 = { workspace = true }
+imagesize = "0.13"
 oo-schema = { workspace = true }
 oo-protocol = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3.103", default-features = false }
 
 [[bench]]
 name = "engine"

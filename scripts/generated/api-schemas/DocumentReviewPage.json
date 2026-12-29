@@ -13,6 +13,22 @@
       "type": "integer",
       "minimum": 0
     },
+    "viewer": {
+      "type": "object",
+      "required": [
+        "userId",
+        "canComment"
+      ],
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "canComment": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "threads": {
       "type": "array",
       "items": {
@@ -25,6 +41,16 @@
           "kind"
         ],
         "properties": {
+          "anchor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReviewAnchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "threadId": {
             "type": "string"
           },

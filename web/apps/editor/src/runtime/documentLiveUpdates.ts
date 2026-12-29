@@ -1,3 +1,4 @@
+import { openArtifactEvents } from "./fileAccessUpdates.js";
 import { parseDocumentPresencePage, type DocumentPresencePage } from "@open-office/schema/api";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
 
@@ -10,8 +11,11 @@ interface LiveDocument<T extends { snapshot: SnapshotEnvelope }> {
 }
 
 /** An SSE notice only invalidates the view. Document state always comes from the canonical read API. */
-export function subscribeDocumentRevisions<T extends { snapshot: SnapshotEnvelope }>(id: string, document: LiveDocument<T>): () => void {
-  const source = new EventSource(`/api/artifacts/${encodeURIComponent(id)}/event-stream?sinceRevision=${document.currentRevision()}`);
+export function subscribeDocumentRevisions<T extends { snapshot: SnapshotEnvelope }>(
+  id: string,
+  document: LiveDocument<T>,
+): () => void {
+  const source = openArtifactEvents(id, document.currentRevision());
   let wanted = document.currentRevision();
   let changed = new Set<string>();
   let structureChanged = false;

@@ -1,0 +1,434 @@
+.shape-gallery.oo-menu-panel {
+  width: min(328px, calc(100vw - 20px));
+  display: flex;
+  flex-direction: column;
+  max-height: min(720px, 72dvh);
+  padding: 0;
+  overflow: hidden;
+}
+.shape-gallery__heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  padding: 11px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--oo-color-border);
+}
+.shape-gallery__heading span,
+.shape-group-title {
+  color: var(--oo-color-text-secondary);
+  font-size: 12px;
+}
+.shape-gallery__body {
+  padding: 0 10px 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.shape-group-title {
+  padding: 12px 5px 4px;
+}
+.shape-grid {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+}
+.shape-tile {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  height: 32px;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.shape-tile:is(:focus-visible, :hover) {
+  color: var(--oo-color-accent);
+  background: var(--oo-color-accent-soft);
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+.block-shape-card {
+  position: relative;
+  padding: 7px 0;
+  outline: none;
+  break-inside: avoid;
+}
+.shape-frame {
+  max-width: 100%;
+  position: relative;
+  cursor: pointer;
+}
+.block-shape-card:is(:focus-within, .is-selected) .shape-frame {
+  outline: 1px solid var(--oo-color-accent);
+  outline-offset: 2px;
+}
+.shape-resize {
+  position: absolute;
+  bottom: -7px;
+  right: -7px;
+  width: 12px;
+  height: 12px;
+  touch-action: none;
+  cursor: nwse-resize;
+  border: 2px solid var(--oo-color-accent);
+  background: var(--oo-color-surface);
+  border-radius: 3px;
+  padding: 0;
+  opacity: 0;
+}
+.block-shape-card:is(:focus-within, .is-selected, :hover) .shape-resize {
+  opacity: 1;
+}
+.shape-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 13px;
+  line-height: 1.4;
+  background: var(--oo-color-surface-raised);
+  border: 1px solid var(--oo-color-border);
+  border-radius: 8px;
+  padding: 7px;
+  font-size: 12px;
+  color: var(--oo-color-text);
+}
+.block-shape-card:is(.is-selected, :focus-within) .shape-bar {
+  display: flex;
+}
+.shape-bar strong {
+  padding: 0 5px;
+}
+.shape-bar :is(button, select, input) {
+  font: inherit;
+  color: inherit;
+  background: var(--oo-color-surface);
+  height: 26px;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 5px;
+  padding: 0 5px;
+  box-sizing: border-box;
+}
+.shape-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.shape-bar input[type="text"] {
+  flex: 1;
+  min-width: 94px;
+  width: 132px;
+}
+.shape-bar input[type="number"] {
+  width: 58px;
+}
+.shape-bar input[type="color"] {
+  width: 26px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.shape-bar button {
+  cursor: pointer;
+}
+.shape-bar button:is(:hover, [aria-pressed="true"]) {
+  background: var(--oo-color-accent-soft);
+  color: var(--oo-color-accent);
+}
+@media print {
+  .block-shape-card .shape-bar,
+  .block-shape-card .shape-resize {
+    display: none !important;
+  }
+  .block-shape-card .shape-frame {
+    outline: none !important;
+  }
+}
+.shape-frame {
+  container-type: inline-size;
+}
+.shape-move {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  top: -10px;
+  transform: translateX(-50%);
+  height: 18px;
+  width: 34px;
+  color: var(--oo-color-accent);
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  background: var(--oo-color-surface);
+  touch-action: none;
+  cursor: grab;
+  opacity: 0;
+}
+.shape-move:active {
+  cursor: grabbing;
+}
+.block-shape-card:is(:focus-within, .is-selected, :hover) .shape-move {
+  opacity: 1;
+}
+.shape-text-editor {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.shape-text-editor:not(:focus, :placeholder-shown) {
+  opacity: 0;
+}
+.shape-frame:has(.shape-text-editor:focus) .document-shape g {
+  visibility: hidden;
+}
+.shape-resize {
+  z-index: 1;
+}
+.shape-bar [role="status"] {
+  color: var(--oo-color-text-secondary);
+}
+@media print {
+  .shape-text-editor,
+  .shape-move {
+    display: none !important;
+  }
+  .shape-frame:has(.shape-text-editor:focus) .document-shape g {
+    visibility: visible;
+  }
+}
+
+/* The paragraph stays editable across its complete width below the drawing. */
+[data-beside-frame]
+  > .block-row
+  > .block-row__body
+  > .block-row__content-shell
+  > .block-row__content-frame::before {
+  content: "";
+  float: var(--frame-side);
+  width: var(--frame-gap);
+  height: var(--frame-remaining);
+  pointer-events: none;
+}
+[data-beside-frame="left"] {
+  --frame-side: left;
+}
+[data-beside-frame="right"] {
+  --frame-side: right;
+}
+.block-editor__virtual-slot:has([data-frame-wrap]) {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+}
+[data-frame-wrap] :is(.shape-frame, .shape-bar),
+.block-editor__virtual-slot:has([data-frame-wrap].is-selected)
+  .block-row__gutter {
+  pointer-events: auto;
+}
+[data-frame-wrap] .shape-bar {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  box-shadow: 0 3px 12px #0f172a19;
+}
+[data-frame-drop="before"] {
+  box-shadow: inset 0 2px var(--oo-color-accent);
+}
+[data-frame-drop="after"] {
+  box-shadow: inset 0 -2px var(--oo-color-accent);
+}
+.block-editor__virtual-slot:has(.shape-move:active) {
+  position: relative;
+  z-index: 4;
+}
+.shape-frame:has(.shape-move:active) {
+  opacity: 0.74;
+}
+.word-art-gallery.oo-menu-panel {
+  width: min(294px, calc(100vw - 20px));
+  max-height: min(570px, 72dvh);
+}
+.word-art-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+.word-art-reset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--oo-color-border);
+}
+.word-art-gallery .shape-tile {
+  width: 100%;
+  height: 44px;
+}
+.word-art-gallery .shape-tile span {
+  width: 100%;
+  min-width: 0;
+}
+.word-art-reset .shape-tile {
+  width: 25%;
+}
+.word-art-gallery .shape-tile[aria-current] {
+  color: var(--oo-color-accent);
+  background: var(--oo-color-accent-soft);
+}
+
+.shape-action-link {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--oo-color-primary, #245fc4);
+  text-underline-offset: 3px;
+}
+.shape-bar input[type="url"] { max-width: 100%; min-width: 0; width: 205px; }
+.shape-bar [role="alert"] { font-size: 12px; color: #b52a20; }
+
+.shape-connections {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke-linejoin: round;
+  stroke-width: 2px;
+}
+.shape-link-tools {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 0;
+  border-block: 1px solid var(--oo-color-border);
+}
+.shape-link-tools :is(select,button) {
+  max-width: min(100%, 240px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.shape-ports { display: none; }
+.block-shape-card:is(:focus-within,.is-selected) .shape-ports { display: block; }
+.shape-frame:has(.shape-ports) .shape-move { visibility: hidden; }
+.shape-ports button {
+  position: absolute;
+  z-index: 2;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--oo-color-accent);
+  border-radius: 50%;
+  padding: 0;
+  background: var(--oo-color-surface);
+  cursor: crosshair;
+  touch-action: none;
+}
+.shape-ports button:is(:hover,[aria-pressed="true"]) { background: var(--oo-color-accent); }
+.shape-ports [data-port="top"] { top: 0; left: 50%; }
+.shape-ports [data-port="bottom"] { top: 100%; left: 50%; }
+.shape-ports [data-port="left"] { top: 50%; left: 0; }
+.shape-ports [data-port="right"] { top: 50%; left: 100%; }
+@media print {
+  .block-shape-card .shape-ports { display: none !important; }
+}
+
+/* A connector can cross the space temporarily occupied by the format bar. */
+.block-editor__virtual-slot:has(.block-shape-card:is(:focus-within,.is-selected)) {
+  position: relative;
+  z-index: 4;
+}
+
+/* The anchor stays in the reading order but never pushes the next paragraph
+   down. Contain negative layers inside the paper, above the paper background. */
+.block-editor__page-body:has([data-floating-layer]) { isolation: isolate; }
+.block-editor__virtual-slot:has(.block-shape-card[data-floating-layer]) {
+  height: 0;
+  min-height: 0;
+  position: relative;
+  contain: style;
+  z-index: auto;
+  pointer-events: none;
+}
+.block-shape-card[data-floating-layer] {
+  padding: 0;
+  pointer-events: none;
+}
+.block-shape-card[data-floating-layer] .shape-frame {
+  left: var(--shape-x,0px);
+  top: var(--shape-y,0px);
+  z-index: var(--shape-z,5);
+}
+.block-shape-card[data-floating-layer] :is(.shape-frame,.shape-bar,.shape-action-link),
+.block-editor__virtual-slot:has([data-floating-layer]) .block-row__gutter {
+  pointer-events: auto;
+}
+.block-shape-card[data-floating-layer] .shape-bar {
+  position: absolute;
+  z-index: 2147483646;
+  top: calc(100% + clamp(0px, var(--shape-y,0px), 180px));
+  left: 0;
+  right: 0;
+  box-shadow: 0 6px 24px #0f172a1a;
+}
+.shape-floating-tools {
+  display: flex;
+  align-items: center;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 0;
+  border-block: 1px solid var(--oo-color-border);
+}
+.shape-floating-tools select { max-width: min(220px, 100%); }
+.shape-layer-grip { display: none; }
+@media screen {
+  /* Keep the anchor reachable even if the drawing is obscured or off-paper.
+     Only lift the drawing while directly editing it, never on a layer command. */
+  .shape-layer-grip {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    z-index: 6;
+    top: 1px;
+    left: -42px;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 4px;
+    color: var(--oo-color-text-secondary);
+    background: var(--oo-color-surface-raised);
+    pointer-events: auto;
+    cursor: pointer;
+    padding: 0;
+  }
+  .shape-layer-grip:is(:focus-visible,:hover) { color: var(--oo-color-accent); }
+  .block-shape-card[data-floating-layer]:focus > .shape-frame,
+  .block-shape-card[data-floating-layer] .shape-frame:focus-within {
+    z-index: 2147483645;
+  }
+}

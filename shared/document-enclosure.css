@@ -1,0 +1,117 @@
+/* Shared by the editor, paginated output and standalone HTML. The outline
+   follows the current text colour without adding a selectable symbol. */
+.ab-enclosure[data-enclosure] {
+  --ab-ring: 1.12em;
+  display: inline-block;
+  vertical-align: middle;
+  position: relative;
+  width: var(--ab-ring);
+  height: var(--ab-ring);
+  line-height: var(--ab-ring);
+  margin-inline: 0.04em;
+  white-space: nowrap;
+  text-indent: 0;
+  text-align: center;
+  letter-spacing: 0;
+  word-spacing: 0;
+}
+.ab-enclosure[data-enclosure-size="enlarge"] {
+  --ab-ring: 1.66em;
+}
+.ab-enclosure[data-enclosure]::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: max(1px, 0.055em) solid currentColor;
+}
+.ab-enclosure[data-enclosure="circle"]::before {
+  border-radius: 50%;
+}
+.ab-enclosure[data-enclosure="diamond"]::before {
+  inset: 14.645%;
+  transform: rotate(45deg);
+}
+.ab-enclosure[data-enclosure="triangle"]::before {
+  border: 0;
+  background: currentColor;
+  print-color-adjust: exact;
+  clip-path: polygon(
+    evenodd,
+    50% 0,
+    100% 96%,
+    0 96%,
+    50% 0,
+    50% 13%,
+    10% 90%,
+    90% 90%,
+    50% 13%
+  );
+}
+.ab-enclosure[data-enclosure] > .ab-enclosure-text {
+  display: inline-block;
+  line-height: 1;
+  vertical-align: middle;
+  position: relative;
+  top: -0.045em;
+  font-size: 0.65em;
+}
+.ab-enclosure[data-enclosure-size="enlarge"] > .ab-enclosure-text {
+  font-size: 1em;
+}
+.ab-enclosure[data-enclosure="triangle"] > .ab-enclosure-text {
+  top: 0.19em;
+  transform: scale(0.74);
+}
+.ab-enclosure[data-enclosure="diamond"] > .ab-enclosure-text {
+  transform: scale(0.82);
+}
+.ab-enclosure[data-enclosure] > .ab-enclosure-text[data-pair] {
+  scale: 0.74 1;
+}
+
+/* Chromium paints positioned or transformed labels after the rest of the
+   line in PDFs. Keep the text in flow and transform only the empty outline. */
+@media print {
+  .ab-enclosure[data-enclosure] {
+    display: inline-grid;
+    position: static;
+    place-items: center;
+    grid-template: 100% / 100%;
+    --ab-glyph-size: 0.65em;
+    --ab-shape-factor: 1;
+  }
+  .ab-enclosure[data-enclosure-size="enlarge"] {
+    --ab-glyph-size: 1em;
+  }
+  .ab-enclosure[data-enclosure]::before {
+    position: static;
+    grid-area: 1 / 1;
+    width: 100%;
+    height: 100%;
+  }
+  .ab-enclosure[data-enclosure="diamond"]::before {
+    width: 70.71%;
+    height: 70.71%;
+  }
+  .ab-enclosure[data-enclosure="diamond"] {
+    --ab-shape-factor: 0.82;
+  }
+  .ab-enclosure[data-enclosure="triangle"] {
+    --ab-shape-factor: 0.74;
+  }
+  .ab-enclosure[data-enclosure="triangle"] > .ab-enclosure-text {
+    padding-top: 0.36em;
+  }
+  .ab-enclosure[data-enclosure] > .ab-enclosure-text[data-pair] {
+    scale: none;
+    --ab-pair-factor: 0.82;
+  }
+  .ab-enclosure[data-enclosure] > .ab-enclosure-text {
+    grid-area: 1 / 1;
+    position: static;
+    transform: none;
+    font-size: calc(var(--ab-glyph-size) * var(--ab-shape-factor) * var(--ab-pair-factor, 1));
+  }
+}

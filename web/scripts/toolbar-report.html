@@ -1,0 +1,1338 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgentBuff Office · 功能与操作栏对照</title>
+<style>
+:root{--ink:#172644;--muted:#53647f;--line:#dce3ef;--blue:#403fbd;--accent:#00745e;--paper:#f4f7fc}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:14px/1.6 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1540px;padding:0 clamp(16px,4vw,72px) 24px;margin:auto}
+header,nav,form,.summary,#sheets,.foot{display:flex;align-items:center;gap:12px}
+header{height:62px;border-bottom:1px solid var(--line);font-size:16px;font-weight:650}
+header svg{width:26px;color:var(--blue)}
+a{color:var(--blue);text-decoration:none;font-size:13px;margin-left:auto}
+a:hover{text-decoration:underline}
+h1{font-size:clamp(22px,2.3vw,36px);font-weight:680;line-height:1.25;margin:24px 0 9px;letter-spacing:-.025em}
+p{margin:0;color:var(--muted);max-width:80ch}
+button,input,select{font:inherit;color:inherit;height:36px;background:white;border:1px solid var(--line);border-radius:7px;padding:0 12px;min-width:0}
+button,select{cursor:pointer}
+:focus-visible{outline:3px solid #8c9cee;outline-offset:1px}
+button:hover{color:var(--blue);background:var(--paper)}
+nav{flex-wrap:wrap;gap:26px;margin-top:15px;border-bottom:1px solid var(--line)}
+nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;font-size:15px;font-weight:600;color:var(--muted);height:46px;padding:0}
+nav button[aria-pressed=true]{border-color:var(--blue);color:var(--blue)}
+nav small{font-weight:500;margin-left:8px}
+#sheets{margin:16px 0;gap:8px;overflow:auto;padding:3px}
+#sheets button{flex:1;min-width:110px;display:grid;grid-template-columns:auto 1fr;gap:8px;height:64px;padding:8px 12px;text-align:left}
+#sheets b{font-size:14px;font-weight:600}
+#sheets small{text-align:right;font-size:12px;color:var(--muted)}
+#sheets button[aria-pressed=true]{border-color:var(--blue);background:#f3f3ff;color:var(--blue)}
+.track{grid-column:1/-1;height:10px;display:flex;background:#dce3ef;gap:1px;overflow:hidden}
+.track i{flex:1;min-width:0}
+.track i.hit{background:var(--accent)}
+.summary{justify-content:space-between;margin-bottom:14px;font-size:13px;flex-wrap:wrap;color:var(--muted)}
+.summary span:before{content:"";display:inline-block;width:11px;height:11px;background:var(--accent);vertical-align:-1px;margin-right:7px}
+#topics{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#topics button{font-size:13px;color:var(--blue)}
+#topics button[aria-pressed=true]{background:#f3f3ff;border-color:var(--blue)}
+form{margin:14px 0 12px;gap:8px;flex-wrap:wrap}
+input{flex:1;min-width:185px;max-width:440px}
+select{max-width:245px;font-size:13px}
+#export{margin-left:auto;background:var(--blue);color:#fff;border:0}
+#export:disabled{opacity:.5}
+#grid{height:max(315px,calc(100dvh - 438px));overflow:auto;border:1px solid var(--line);border-radius:8px;scrollbar-gutter:stable}
+body.tasks #grid{height:max(315px,calc(100dvh - 388px))}
+@media(max-width:760px){body.tasks #grid{height:52dvh}}
+table{width:100%;border-collapse:separate;border-spacing:0;text-align:left;font-size:13px;min-width:970px}
+td,th{padding:10px 13px;vertical-align:top;border-bottom:1px solid #e9edf5}
+thead th{background:var(--paper);color:var(--muted);font-weight:550;position:sticky;top:0;z-index:1;white-space:nowrap}
+td{overflow-wrap:anywhere}
+td:first-child{font-weight:600}
+td:nth-child(2){max-width:240px}
+td:nth-child(3){font-weight:600;min-width:120px}
+td:nth-child(4),td:nth-child(5),td:nth-child(7){white-space:nowrap}
+td:nth-child(6){max-width:270px;font-size:12px;color:var(--muted)}
+td small{display:block;color:var(--muted);font-weight:400}
+td.verified{color:var(--accent);font-weight:600}
+td.missing,td:last-child{color:var(--muted)}
+td.off{color:#934e08}
+body.tasks td{white-space:normal;max-width:none;font-size:14px;font-weight:400;line-height:1.75;padding:14px}
+body.tasks td:first-child{font-weight:600;width:20%}
+body.tasks td:nth-child(2){width:28%}
+body.tasks.insert td:nth-child(2){width:14%}
+body.tasks.insert td:nth-child(3){width:36%}
+details{margin-top:6px;font-size:12px;color:var(--muted);font-weight:400}
+summary{cursor:pointer;color:var(--blue)}
+.related{display:block;margin-top:4px;height:auto;font-size:12px;color:var(--blue);font-weight:400;padding:1px 6px}
+tr[data-target]{background:#e9efff;scroll-margin-top:50px}
+details.entry[open]{max-height:300px;overflow:auto;scrollbar-gutter:stable}
+details .jump{display:block;margin:6px 0;height:28px;font-size:12px;padding:0 8px;color:var(--blue)}
+.sample-steps{font-size:13px;line-height:1.6}
+.sample-steps pre{white-space:pre-wrap;margin:8px 0;background:#f1f6fb;color:#233950;padding:8px 12px;border-left:3px solid var(--blue)}
+.sample-steps section{padding:8px 0;border-bottom:1px solid #e6e9ef}
+.sample-steps section.difference{border-left:3px solid #b26a00;padding-left:10px;background:#fffaed}
+.sample-steps b{display:block;color:#203346;margin-bottom:4px}
+details a{display:block;margin:5px 0;line-height:1.5}
+body.tasks td:last-child{width:auto;color:var(--ink)}
+tbody tr:hover{background:#f4f7ff}
+.foot{justify-content:space-between;color:var(--muted);font-size:12px;margin-top:9px}
+[hidden]{display:none!important}
+@media(max-width:760px){header{height:50px;font-size:14px}header a{font-size:12px}h1{margin-top:18px}nav{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}nav button{height:38px;font-size:14px}input{min-width:100%}select{max-width:48%}.summary{gap:4px}.foot{flex-wrap:wrap;gap:4px}#grid{height:54vh}form{margin:10px 0}#sheets{margin:8px 0}#sheets button{height:60px}}
+@media(max-width:600px){
+  #sheets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:1px}
+  #sheets button{min-width:0;height:54px;gap:4px;padding:6px}
+  #sheets b{font-size:13px}
+  #sheets small{font-size:11px}
+  #grid{height:54dvh}table{min-width:0}thead{display:none}
+  tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:12px;border-bottom:1px solid var(--line)}
+  td,body.tasks td{padding:2px 4px;border:0;min-width:0!important;width:auto!important;max-width:none;font-size:13px}
+  td:nth-child(2){grid-column:span 2;text-align:right}
+  td small{display:inline;margin-left:8px}
+  td:nth-child(3){grid-row:2;grid-column:1/-1;font-size:16px}
+  td:nth-child(4){grid-row:3}
+  td:nth-child(5){grid-row:3;text-align:center}
+  td:nth-child(6){grid-column:1/-1}
+  td:nth-child(7){grid-row:3;text-align:right}
+  td:nth-child(7)::before{content:"腾讯端"}
+  body.tasks td{grid-column:1/-1;grid-row:auto;text-align:left}
+  body.tasks td:first-child{font-size:12px;color:var(--blue)}
+  body.tasks td:nth-child(2){font-size:16px;font-weight:600}
+}
+body.areas th:nth-child(n+3):nth-child(-n+6),body.areas td:nth-child(n+3):nth-child(-n+6){text-align:right}
+body.areas td:nth-child(3){font-weight:400;min-width:0}
+body.areas td:nth-child(5){color:#934e08}
+body.areas td:nth-child(6){font-size:13px}
+body.areas td:last-child{text-align:right}
+body.areas .related{display:inline-block;margin:0 0 0 6px;padding:3px 9px}
+body.areas td:nth-child(2){width:30%}
+@media(max-width:600px){
+  nav{gap:12px}nav button{font-size:13px}nav small{font-size:11px;margin-left:4px}
+  body.areas tr{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  body.areas td:nth-child(2){grid-column:2/-1;width:auto}
+  body.areas td:nth-child(n+3):nth-child(-n+6){grid-column:auto;grid-row:2;text-align:left;font-size:14px}
+  body.areas td:nth-child(n+3):nth-child(-n+6):before{display:block;content:attr(data-label);font-size:11px;color:var(--muted)}
+  body.areas td:last-child{grid-column:1/-1;grid-row:3}
+  body.areas td:last-child:before{content:none}
+}
+@media(min-width:761px){body.ribbon #grid{height:max(315px,calc(100dvh - 346px))}}
+body.ribbon td{white-space:normal}
+body.ribbon td:nth-child(3){min-width:98px}
+body.ribbon td:last-child{width:40%;color:var(--ink)}
+body.ribbon .subtools[open]{max-height:340px;overflow:auto;overscroll-behavior:contain;margin-top:8px}
+body.ribbon .shape-entry{display:grid;grid-template-columns:38px minmax(0,1fr);align-items:center;gap:1px 10px;padding:6px 0;border-bottom:1px solid var(--line)}
+body.ribbon .shape-entry svg{width:34px;height:34px;grid-row:1/3}
+body.ribbon .shape-entry button{justify-self:start}
+body.ribbon .subtools button{margin:6px 0 2px;font-size:13px}
+body.ribbon .plugin-item{padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+body.ribbon .plugin-item button{font-size:13px;padding:2px 6px}
+body.ribbon td .related{margin:0;padding:3px 7px;font-size:14px}
+@media(max-width:600px){
+  body.ribbon tr{grid-template-columns:1fr 1fr;gap:8px}
+  body.ribbon td:nth-child(n){grid-column:auto;grid-row:auto;text-align:left;width:auto}
+  body.ribbon td:nth-child(3){grid-column:1/-1;font-size:13px}
+  body.ribbon td:last-child{grid-column:1/-1}
+  body.ribbon td small{display:block;margin:4px 0 0}
+}
+</style>
+<main>
+<header><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M2 23 11 4h6l9 19h-6l-6-13-6 13Z" fill="currentColor"/><path d="m11 22 3-6 3 6Z" fill="#00745e"/></svg>AgentBuff Office
+<a href="https://cloud.tencent.com/document/product/1663/103166" target="_blank" rel="noreferrer">腾讯文档企业版指南 ↗</a></header>
+<h1>功能与操作栏对照</h1>
+<p>对照腾讯桌面文档和企业版指南。选择“同样本实测”可查看两端已核对的具体结果。</p>
+<nav aria-label="报告视图"><button id="inventory">操作栏清单<small></small></button><button id="compare">功能对照<small></small></button><button id="regions">区域核验<small></small></button><button id="ribbon">腾讯工具栏<small></small></button><button id="gaps">重点差异<small></small></button></nav>
+<div id="sheets" aria-label="按编辑器筛选"></div>
+<div class="summary" id="summary"><span>色条按清单顺序排列，绿色越深，关联断言越多</span><strong id="counts"></strong></div>
+<div id="topics" aria-label="重点操作对照" hidden></div>
+<form onsubmit="return false">
+<input type="search" id="search" aria-label="搜索记录" placeholder="搜索控件、菜单或用例">
+<select id="gapFilter" aria-label="优先级与差异" hidden>
+<option value="">全部差异</option><option value="P1">P1 优先处理</option><option value="P2">P2 后续排期</option>
+<option>缺失</option><option>部分</option><option>差异</option><option>待验</option></select>
+<select id="area" aria-label="区域"></select>
+<select id="match" aria-label="入口对照" hidden><option value="">所有入口</option><option>状态不同</option><option>缺少入口</option><option>不同名称</option><option>同名入口</option><option>不适用</option></select>
+<select id="level" aria-label="验证状态"><option value="">全部验证状态</option><option value="sample">同样本实测</option><option value="menu">仅核对菜单</option><option value="pass">已关联断言</option><option value="pending">未关联断言</option><option value="guard">仅验证禁用拦截</option><option value="both">操作和拦截均已验证</option><option value="off">采集时禁用</option></select>
+<select id="taskEvidence" aria-label="任务核验状态" hidden>
+<option value="">全部核验状态</option>
+<optgroup label="腾讯与本地对照">
+<option value="paired">有同样本实测</option><option value="unpaired">待同样本实测</option>
+</optgroup>
+<optgroup label="本地入口">
+<option value="unmapped">未对应具体控件</option>
+<option value="pending">已对应，仍缺断言</option><option value="linked">对应控件均有断言</option>
+</optgroup>
+</select>
+<select id="coverage" aria-label="区域核验状态" hidden><option value="">所有区域</option><option value="some">待补证区域</option><option value="none">尚无关联断言</option><option value="all">全部已关联</option></select>
+<button type="button" id="reset">清空筛选</button>
+<button type="button" id="export">导出当前结果</button>
+</form>
+<div id="grid" role="region" aria-label="查询结果" tabindex="0"><table><thead></thead><tbody></tbody></table><p id="empty" hidden>没有匹配记录，请清空筛选后重试。</p></div>
+<div class="foot"><strong id="total" role="status"></strong><span id="hint"></span></div>
+</main>
+<script>
+const {controls,headers,sections,ribbon,gaps,plugins,quickInsert,fontSizes,shapeGroups,wordArt,findSample,adjustmentSample,painterSample,characterSample,paragraphSample,listSample,gallerySample,quickStyleSample}=/* REPORT_DATA */;
+const $=id=>document.getElementById(id);
+const node=(tag,text)=>{const e=document.createElement(tag);e.textContent=text??"";return e};
+const tasks=sections.flatMap(s=>s.rows.map(row=>[s.title,...row]));
+const editors=[...new Set(controls.map(r=>r[0]))];
+let view="inventory",editor="",results=[],columns=[];
+const number=n=>n.toLocaleString("zh-CN");
+const rowsForEditor=()=>controls.filter(r=>!editor||r[0]===editor);
+const regionGroups=new Map();
+for(const row of controls){
+  const key=JSON.stringify(row.slice(0,2));
+  if(!regionGroups.has(key))regionGroups.set(key,[]);
+  regionGroups.get(key).push(row);
+}
+const regions=Array.from(regionGroups.values(),list=>{
+  const passed=list.filter(row=>row[6]).length;
+  return [list[0][0],list[0][1],list.length,passed,list.length-passed,list.filter(row=>row[4]==="是").length];
+}).sort((a,b)=>b[4]-a[4]||b[2]-a[2]);
+const views={inventory:controls,compare:tasks,regions,ribbon,gaps};
+for(const [id,records] of Object.entries(views)){
+  $(id).querySelector("small").textContent=number(records.length);
+  $(id).onclick=()=>{view=id;reset()};
+}
+for(const name of ["",...editors]){
+  const group=controls.filter(r=>!name||r[0]===name);
+  const btn=node("button");btn.dataset.name=name;
+  btn.append(node("b",name||"全部"),node("small",number(group.length)));
+  const track=node("span");track.className="track";track.setAttribute("aria-hidden","true");
+  // One mark per bin in a compact strip. Darkness reflects the verified share of that bin.
+  const bins=Math.min(80,group.length);
+  for(let i=0;i<bins;i++){
+    const part=group.slice(Math.floor(i*group.length/bins),Math.floor((i+1)*group.length/bins));
+    const bar=node("i");bar.className="hit";bar.style.opacity=part.filter(r=>r[6]).length/part.length;track.append(bar);
+  }
+  btn.append(track);btn.onclick=()=>{editor=name;areas();render()};$("sheets").append(btn);
+}
+// These are related local entry points. A passed control assertion only
+// covers the local action, not the full Tencent task in the adjacent cells.
+const whiteboardAreas={
+  "分区尺寸":["分区尺寸"],
+  "分区填充、描边、线宽":["分区 · 填充颜色","分区 · 边框/线条样式"],
+  "图形切换":["图形 · 切换图形"],
+  "图形填充、描边、线宽、线型及文字颜色":["图形 · 填充颜色","图形 · 边框/线条样式","图形 · 文字颜色"],
+  "便签颜色和贴纸":["便签颜色","贴纸库"]
+};
+const sheetHomeMenus=Object.fromEntries([
+  "字体","字号","边框","表格样式","字体颜色","填充颜色","条件格式","合并选项","数字格式","排序","冻结","插入","快捷工具"
+].map(label=>[label,"开始 · "+label]));
+const compactMenus={
+  "菜单":"简约菜单","插入内容":"简约插入","行距":"简约 · 行距","块样式":"简约 · 块样式",
+  "字体":"简约 · 字体","字号":"简约 · 字号","底纹颜色更多选项":"简约 · 底纹颜色",
+  "字体颜色更多选项":"简约 · 字体颜色","文字高亮更多选项":"简约 · 文字高亮"
+};
+const homeMenus={
+  "插入菜单":"快捷插入",
+  "PDF转换":"PDF 转换",
+  "插件":"插件",
+  "字体":"开始 · 字体",
+  "字号":"开始 · 字号",
+  "拼音指南":["开始 · 拼音指南","拼音指南 · 带圈字符","拼音指南 · 空选区","拼音指南 · 上方注音","拼音指南 · 声调"],
+  "字体设置":["开始 · 字体设置","字体设置 · 字形","字体设置 · 西文字体","字体设置 · 预设字号","字体设置 · 下划线线型","字体设置 · 下划线颜色","字体设置 · 高级","字体设置 · 间距方式","字体设置 · 间距单位"],
+  "底纹颜色更多选项":"开始 · 底纹颜色",
+  "字体颜色更多选项":"开始 · 字体颜色",
+  "高亮文本更多选项":"开始 · 文字高亮",
+  "项目符号更多选项":["开始 · 项目符号库","开始 · 自定义符号列表"],
+  "数字编号更多选项":["开始 · 数字编号库","开始 · 自定义编号列表"],
+  "调整行距":"开始 · 行距",
+  "段落设置":["开始 · 段落设置","开始 · 换行和分页","开始 · 中文版式","段落设置 · 制表位","制表位 · 位置单位","制表位 · 默认单位","制表位 · 编辑位置"],
+  "更多样式":"开始 · 更多段落样式",
+  "样式窗格":"开始 · 样式窗格",
+  "下划线更多选项":"开始 · 下划线样式",
+  "上标下标":"开始 · 上标下标",
+  "字符间距":"开始 · 字符间距",
+  "字符缩放":"开始 · 字符缩放"
+};
+const inArea=(area,...labels)=>labels.map(label=>[area,label]);
+const insertMenu=kind=>(entry,...menus)=>[["插入",entry],...controls
+  .filter(r=>r[0]===kind && menus.includes(r[1]))
+  .map(r=>[r[1],r[3]])];
+const slideInsert=insertMenu("幻灯片");
+const boxAreas=["插入文本框","快捷插入 · 文本框","文本框格式"].flatMap(name=>[name,name+" · 艺术字形状"]);
+const docInsert=insertMenu("文档");
+const reviewAreas=["审阅 · 显示标记","审阅 · 接受修订","审阅 · 拒绝修订","审阅 · 标记选项","审阅 · 修订预览","审阅 · 正文修订","审阅 · 行内标记","审阅 · 格式修订","审阅 · 修订卡片","审阅 · 批注与建议"];
+const protectionControls=[
+  ["审阅","限制编辑"],["插入","文档控件"],["文档控件","格式文本控件"],
+  ...inArea("审阅 · 限制编辑","整篇只读","仅填写格式文本控件","保护密码","确认密码","仅本窗口只读","取消","启动保护"),
+  ...inArea("审阅 · 解除保护","保护密码","取消","解除保护")
+];
+const fiveEditors=["文档","表格","幻灯片","思维导图","白板"];
+const sharedEntries=(...entries)=>fiveEditors.flatMap(kind=>entries.map(([area,label])=>[area,label,kind]));
+const viewAreas=["历史版本 · 浏览记录","历史版本 · 浏览明细","历史版本 · 清空浏览记录"];
+const restoreAreas=["历史版本 · 旧版","历史版本 · 确认恢复"];
+const viewEntries=sharedEntries(["历史版本 · 筛选","浏览记录"],
+  ...inArea(viewAreas[0],"返回修订记录","刷新记录","开启记录"),
+  ...inArea(viewAreas[1],"关闭记录","清空记录","加载更多"),...inArea(viewAreas[2],"取消","确认清空"));
+const restoreEntries=sharedEntries([restoreAreas[0],"恢复此版"],...inArea(restoreAreas[1],"取消","确认恢复"));
+const cellShifts=(action,direction)=>[
+  ...inArea("开始 · 插入",action+"，"+direction),...inArea("插入 · 行列",action+"，"+direction),
+  ...inArea("右键"+action,direction)
+];
+const right=cellShifts("插入单元格","现有单元格右移");
+const down=cellShifts("插入单元格","现有单元格下移");
+const left=cellShifts("删除单元格","右侧单元格左移");
+const up=cellShifts("删除单元格","下方单元格上移");
+const sheetInsert=label=>[...inArea("插入",label),...inArea("右键插入",label),...inArea("右键插入（已链接）",label)];
+const sheetImage=label=>[...inArea("插入 · 图片",label),...inArea("右键插入",label),...inArea("右键插入（已链接）",label)];
+const attachment=[...sheetInsert("本地文件"),...inArea("附件详情","下载原文件")];
+const webLink=[["插入","链接"],["右键插入","链接"],["右键插入（已链接）","编辑链接"],...inArea("插入链接","网页","链接地址","插入")];
+const batchLinkAreas=(...areas)=>controls.filter(r=>r[0]==="表格"&&areas.includes(r[1])).map(r=>[r[1],r[3]]);
+const artifactLink=[...sheetInsert("在线文档"),...inArea("插入在线文档","搜索在线文档","显示文字","插入")];
+const sheetCollection=[["在线文档","收集表","工作台"],["协作","收集表"],...controls.filter(r=>r[0]==="表格"&&r[1].startsWith("收集表")).map(r=>[r[1],r[3]])];
+const sheetPrivacy=[["协作","隐私填写"],["列头","A 列操作"],["列操作","隐私填写"],...inArea("隐私填写","取消","开启隐私填写")];
+const sheetDiscussion=[...sheetInsert("批注"),...inArea("协作","插入批注","批注列表"),...inArea("新建批注","批注内容","发送批注"),...inArea("批注讨论","回复内容","发送回复")];
+const sheetContext=inArea("单元格右键菜单","在上方插入行","在下方插入行","在左侧插入列","在右侧插入列","删除行","删除列","升序排序","降序排序","合并相同单元格","插入/切换复选框","创建图表");
+// Link to tested controls only. Offline, file round trips and permission races
+// require their own evidence and must not inherit a nearby button by name.
+const sheetWorkflows=[
+  ["在线表格",["表格",{
+    "简约、经典、隐藏及恢复":inArea("公式栏","工具栏切换"),
+    "在网格内操作图表":inArea("图表面板","定位到工作表中的图表"),
+    "图表保存、多人修改、撤销与副本":[...inArea("图表面板","图表标题","数据范围","删除图表"),["文件菜单","生成副本"]],
+    "图表导出及再导入":[...inArea("图表面板","导出 SVG","导出 PNG"),["文件菜单","导出 Excel (.xlsx)"]],
+    "复制、剪切、粘贴":[...inArea("开始","复制","剪切","粘贴"),...inArea("单元格右键菜单","复制","剪切","粘贴")],
+    "保存期间切换选区":[["公式栏","公式栏"],["开始","加粗"],["插入","本地文件"]],
+    "字体、边框、填色、合并、表格样式":inArea("开始","字体","边框","填充颜色","合并","表格样式"),
+    "冻结行列":[...inArea("开始","冻结"),...inArea("视图","冻结窗格"),...inArea("视图 · 冻结窗格","冻结首行","冻结首列","冻结至当前单元格","取消冻结")],
+    "行列、筛选、排序、条件格式、验证、查重、分列":[["插入","行列"],...inArea("开始","筛选","排序","条件格式"),...inArea("数据","验证类型","应用验证","删除重复项","分列")],
+    "选区插入图表、设置类型和数据范围":[["插入","图表"],["开始 · 快捷工具","插入图表"],["单元格右键菜单","创建图表"]],
+    "暂时隐藏图表以编辑单元格":["视图","显示图表"],
+    "插入图片":[...sheetImage("单元格图片"),...sheetImage("浮动图片")],
+    "插入网页链接":webLink,"关联在线文档":artifactLink,"插入本地附件":attachment,
+    "插入空白单元格":[["单元格右键菜单","插入单元格"],...right,...down],
+    "删除单元格并补位":[["单元格右键菜单","删除单元格"],...left,...up],
+    "数据透视表":[["插入","透视表"],["数据","透视表"],["开始 · 快捷工具","数据透视表"]],
+    "分类函数、公式栏、查找替换":[["插入","函数公式"],["开始","查找"],...inArea("公式","插入函数","数学与三角","统计","文本","逻辑","查找与引用","日期与时间","财务","信息")],
+    "在表格中提及成员":[...inArea("新建批注","批注内容","发送批注"),...inArea("批注讨论","回复内容","发送回复"),
+      ["通知入口","协作通知","工作台"],["通知中心","未读通知","工作台"]],
+    "隐私填写":sheetPrivacy,
+    "关联或新建收集表":sheetCollection,
+    "分享、选区和整张工作表保护":[...inArea("协作","分享","表格保护"),...inArea("表格保护","当前选区 A1","整张工作表","保存保护")],
+    "单元格右键菜单":sheetContext,"单元格批注与讨论":sheetDiscussion
+  },"表格任务总览"]],
+  ["表格图片与本地附件",["表格",{
+    "在单元格中插入图片":[...sheetImage("单元格图片"),["图片预览","下载原文件"]],
+    "放置和移动浮动图片":sheetImage("浮动图片"),
+    "切换图片所在位置和模式":[...inArea("图片预览","位置","移动","转为浮动图片"),["视图","显示浮动图片"]],
+    "右键复制图片":[["单元格图片右键","复制图片"],["浮动图片右键","复制图片"],["文件菜单","导出 Excel (.xlsx)"]],
+    "对带图片和文件的记录排序":[["开始","排序"],...inArea("开始 · 排序","升序","降序"),...inArea("数据","升序","降序"),["附件右键","下载原文件"]],
+    "插入和下载本地文件":[...attachment,...inArea("附件右键","附件详情","下载原文件","单元格操作","删除附件")],
+    "受限成员查看和下载":["单元格图片右键","浮动图片右键","附件右键"].map(area=>[area,"下载原文件"]),
+    "处理失败与并发变更":[["插入 · 图片","单元格图片"],["插入","本地文件"],["浮动图片右键","转为单元格图片"]],
+    "下载再导入 XLSX":[["工作表操作","复制工作表"],["文件菜单","导出 Excel (.xlsx)"],["附件详情","下载原文件"]]
+  },"表格图片与附件"]],
+  ["局部插入和删除单元格",["表格",{
+    "在 B2:C3 右移插入":right,"在 B2:C3 下移插入":down,
+    "删除 B2:C3，右侧左移":left,"删除 B2:C3，下方上移":up,
+    "月度销量 XLSX 样表":[["单元格右键菜单","插入单元格"],["右键插入单元格","现有单元格右移"],["文件菜单","导出 Excel (.xlsx)"]],
+    "键盘和小窗口":inArea("单元格右键菜单","插入单元格","删除单元格"),
+    "保存期间断网":[["单元格右键菜单","插入单元格"],["右键插入单元格","现有单元格下移"]],
+    "跨表公式、命名区域和图表":[["插入 · 行列","插入单元格，现有单元格下移"],["开始 · 插入","删除单元格，下方单元格上移"]],
+    "会拆开合并格、挤出数据或触及保护的移动":inArea("单元格右键菜单","插入单元格","删除单元格"),
+    "从两个工具栏增删整行和整列":["开始 · 插入","插入 · 行列"].flatMap(area=>inArea(area,"在上方插入行","在下方插入行","在左侧插入列","在右侧插入列","删除所选行","删除所选列"))
+  },"单元格移动"]],
+  ["表格链接和文档权限",["表格",{
+    "设置和编辑链接提示":["插入链接","编辑链接","插入表内链接","编辑表内链接","批量插入链接","批量编辑链接","批量插入表内链接","批量编辑表内链接"].map(area=>[area,"链接提示"]),
+    "改动带链接公式的上游数值":[["工作台新建","导入文件","工作台"],["公式栏","公式栏"],...inArea("文件菜单","导出网页 (.html)","导出 Excel (.xlsx)")],
+    "从第三方工具生成 XLSX":[["工作区设置 · 导入","导入策略","工作台"],["工作台新建","导入文件","工作台"],...inArea("导入报告","下载原始文件","下载导入报告","关闭报告"),["导入报告 · 已收起","查看导入报告"],["文件菜单","导出 Excel (.xlsx)"]],
+    "从插入栏、右键或键盘设置链接":webLink,
+    "打开网页":["已链接单元格","打开链接 A1"],
+    "在同一工作簿中跳转":[...inArea("插入表内链接","单元格 / 工作表","目标工作表","单元格或区域","插入"),["表内链接单元格","跳转表内链接 A1"]],
+    "改名、插删与撤销":inArea("工作表操作","重命名工作表","删除工作表"),
+    "表内目标受限":inArea("批量插入表内链接","目标工作表","单元格或区域","插入"),
+    "表内链接导出":[["文件菜单","导出 Excel (.xlsx)"],...inArea("批量插入表内链接","单元格或区域","插入")],
+    "给数字和公式加链接":batchLinkAreas("批量插入链接","批量插入表内链接","批量编辑链接","批量编辑表内链接"),
+    "选择在线文档":[...artifactLink,...batchLinkAreas("批量插入在线文档")],
+    "编辑期间他人修改或限制访问":[...inArea("插入链接","链接地址","插入"),...inArea("批量插入链接","链接地址","插入")],
+    "导出和再导入":[["文件菜单","导出 Excel (.xlsx)"],...inArea("批量插入链接","链接地址","插入")],
+    "修改内容和复制整张表":[["插入","下拉选项"],["工作表操作","复制工作表"]]
+  },"表格链接与权限"]],
+  ["表格保护的跨账号验证",["表格",{
+    "同一批次同时写入开放区和受保护区":inArea("开始","剪切","加粗"),
+    "受限编辑者请求不可见区域的数据":inArea("文件菜单","导出当前表 CSV (.csv)","导出当前表 TSV (.tsv)","导出网页 (.html)","导出 Excel (.xlsx)","导出 Excel（仅保留值）"),
+    "所有者分享给只读和可编辑成员，保护 A1":[...inArea("协作","分享","表格保护"),...inArea("分享与授权","用户 ID","权限","保存权限"),...inArea("表格保护","当前选区 A1","其他协作者","保存保护")],
+    "编辑者写入 B1，所有者修改 A1 权限":[["协作","表格保护"],...inArea("表格保护","当前选区 A1","保存保护")],
+    "重叠保护、解除保护、重新邀请成员":[...inArea("表格保护","当前选区 A1","整张工作表","保存保护"),...inArea("分享与授权","移除成员","保存权限")],
+    "部门编辑、全员查看和区域保护":[...inArea("分享与授权","成员范围","按范围授权","保存范围权限"),...inArea("表格保护","当前选区 A1","其他协作者","保存保护")]
+  },"表格跨账号保护"]],
+  ["表格批注和右键操作",["表格",{
+    "单击单元格预览多条讨论":inArea("单元格批注预览","上一条批注","下一条批注","关闭批注预览","打开讨论"),
+    "等待工作簿同步时发送批注":inArea("新建批注","批注内容","发送批注"),
+    "服务端保存后模拟响应丢失，再切换单元格":[["插入","批注"],...inArea("新建批注","批注内容","关闭批注","发送批注"),...inArea("批注讨论","回复内容","关闭批注","发送回复")],
+    "只读成员查看，编辑者在开放区回复":inArea("批注讨论","回复内容","发送回复"),
+    "合并 A1:B1 后只保护 B1":[["协作","插入批注"],["单元格批注预览","打开讨论"]],
+    "在 B3 插入批注，回复并刷新":sheetDiscussion,
+    "在第二张表创建讨论，从第一张表定位":[["协作","批注列表"],["批注讨论","定位单元格"]],
+    "右键剪切含公式的三个单元格，跨表转置":inArea("单元格右键菜单","剪切","转置粘贴"),
+    "右键执行行列和数据操作":sheetContext
+  },"表格批注与右键"]]
+];
+const entriesIn=kind=>(...areas)=>controls.filter(r=>r[0]===kind&&areas.includes(r[1])).map(r=>[r[1],r[3]]);
+const workspaceEntries=entriesIn("工作台");
+const boardEntries=entriesIn("白板");
+const editorArea=(kind,area,...labels)=>labels.map(label=>[area,label,kind]);
+const formArea = (name,...labels) => sheetCollection.filter(([area,label])=>area.startsWith("收集表"+name)&&(!labels.length||labels.includes(label)));
+const smartArea=(area,...labels)=>controls.filter(r=>r[0]==="表格"&&r[1]==="智能表 · "+area&&(!labels.length||labels.includes(r[3]))).map(r=>[r[1],r[3]]);
+const rangeFunction = ["公式 · 查找与引用","IMPORTRANGE"];
+const excelDownloads = label => [["文件菜单", label], ["效率工具 · 导出表格", label]];
+const formulaDownloads = excelDownloads("导出 Excel (.xlsx)");
+const valueDownloads = excelDownloads("导出 Excel（仅保留值）");
+const rangeTools = (...names) => inArea("跨文件引用",...names);
+const rangeTasks = {
+  "用链接或文件 ID 引用":[["公式","查找与引用"],rangeFunction,["公式栏","公式栏"]],
+  "选择源表格和工作表":rangeTools("选择源表格","源表格","源工作表"),
+  "填写区域与取消":rangeTools("引用区域","取消","填入公式"),
+  "区域展开和冲突":[rangeFunction,...rangeTools("引用区域","填入公式")],
+  "自动更新与重新打开":[rangeFunction],
+  "作为函数参数":[rangeFunction,...inArea("公式 · 查找与引用","INDEX","HLOOKUP","ROWS","COLUMNS"),...inArea("公式 · 求和与常用","SUM","VLOOKUP")],
+  "成员授权与撤权":[rangeFunction,...rangeTools("源表格")],
+  "导出与断网":[rangeFunction]
+};
+const pdfTasks={
+  "导入与原件":[["工作台新建","导入文件","工作台"],...inArea("阅读与文件","返回文件列表","下载原件","替换原文")],
+  "翻页与缩放":inArea("工具栏","上一页","下一页","页码","缩放比例"),
+  "高亮、下划线与删除线":inArea("工具栏","跨页选取","框选区域","高亮","下划线","删除线"),
+  "标记颜色":inArea("工具栏","黄色","红色","蓝色","绿色"),
+  "文字和位置批注":[["工具栏","添加批注"],...inArea("批注","批注内容","取消批注","发布批注")],
+  "批注定位与讨论":[["阅读与文件","批注列表"],...inArea("批注","查看原文","回复内容","回复")],
+  "解决、重开与删除":inArea("批注","解决批注","重新打开","删除批注","取消删除","确认删除批注"),
+  "分享与权限":[["阅读与文件","分享"]],
+  "转换范围和清晰度":[["阅读与文件","PDF 转图片"],...inArea("转图片","转换范围","指定页码","清晰度")],
+  "格式和主题":inArea("转图片","图片格式","图片主题","取消","导出图片"),
+  "二维码、水印和标记":inArea("转图片","添加文件二维码","文字水印","包含标记"),
+  "PDF 转 Office":[["阅读与文件","PDF 转 Office"],...inArea("转 Office","目标格式","转换范围","指定页码","输出方式","识别扫描页文字（中英文 OCR）","取消","转换并下载")]
+};
+const diagramBar=(...labels)=>inArea("流程图工具栏",...labels);
+const diagramTasks={
+  "新建流程图":[["在线文档","流程图","工作台"],["画布工具","流程图工具"]],
+  "收起与展开工具栏":inArea("画布工具","收起绘制工具栏","展开绘制工具栏"),
+  "分类与搜索":inArea("图形库","图形分类","搜索图形"),
+  "添加和替换图形":[...boardEntries("图形库","图形 · 切换图形").filter(([,name])=>!["图形分类","搜索图形"].includes(name)),["图形属性","切换图形"]],
+  "文字边距":[["图形属性","文字边距"]],
+  "连线样式":boardEntries("连线类型"),
+  "页面尺寸与背景":[...diagramBar("新建页面","页面设置"),...boardEntries("流程图 · 页面设置")],
+  "切换和定位页面":diagramBar("流程图分区","定位分区"),
+  "泳池与泳道":[...diagramBar("插入泳池","编辑泳道"),...boardEntries("流程图 · 泳池设置")],
+  "单页 PNG 与 SVG":diagramBar("本页 PNG","本页 SVG"),
+  "单页与多页 PDF":diagramBar("本页 PDF","全部页面 PDF")
+};
+const smartTasks={
+  "新建空白智能表":[["在线文档","智能表","工作台"],...smartArea("工作表","新建智能表")],
+  "从选区和整表生成":[["单元格右键菜单","用所选数据新建智能表"],["透视表右键","用所选数据新建智能表"],...smartArea("工作表菜单")],
+  "设置列类型":[...smartArea("列"),...smartArea("列设置")],
+  "新增和删除记录":[...smartArea("工具栏","＋ 新增记录"),...smartArea("新增记录"),...smartArea("删除记录"),...smartArea("删除记录确认")],
+  "单元格编辑":smartArea("单元格","事项","状态","负责人","开始日期","截止日期","工时","复核","附件","移除图片","取消编辑","保存单元格"),
+  "多格粘贴":[...smartArea("单元格","粘贴多格"),...smartArea("多格粘贴")],
+  "表格视图":[...smartArea("视图"),...smartArea("新建视图","表格视图"),...smartArea("工具栏","返回工作表"),...smartArea("工作表","打开智能表")],
+  "看板视图":[...smartArea("新建视图","看板视图"),...smartArea("视图设置","分组依据")],
+  "甘特视图":[...smartArea("新建视图","甘特视图"),...smartArea("甘特设置")],
+  "画册视图":smartArea("新建视图","画册视图"),
+  "日历视图":[...smartArea("新建视图","日历视图"),...smartArea("日历")],
+  "表单视图":[...smartArea("新建视图","表单视图"),...smartArea("表单")],
+  "分组筛选与排序":[...smartArea("工具栏","视图设置","搜索记录"),...smartArea("视图设置","分组依据","排序列","顺序","筛选列","筛选值")],
+  "数据统计":smartArea("工具栏","数据统计"),
+  "表格公告":[...smartArea("工具栏","表格公告"),...smartArea("公告")],
+  "视图管理":[...smartArea("工具栏","新建视图"),...smartArea("视图设置","视图名称"),...smartArea("删除视图"),...smartArea("删除视图确认")],
+  "自动化流程":[...smartArea("工具栏","自动化流程"),...smartArea("自动化流程"),...smartArea("流程设置")],
+  "仪表盘":[...smartArea("工具栏","仪表盘"),...smartArea("仪表盘"),...smartArea("图表设置")]
+};
+const offlineControls=kind=>[
+  ...editorArea(kind,"离线同步","重试同步","下载本地草稿","收起同步提示"),
+  ...editorArea(kind,"离线同步 · 已收起","展开同步提示")
+];
+const pivotExtras=(name,action)=>[
+  ["创建透视表","添加"+name],["编辑透视表","添加"+name],
+  ...inArea("透视表多字段",name+" 2字段",name+" 2"+action,name+" 2名称","上移"+name+" 2","移除"+name+" 2")
+];
+const topicMenus=new Map([
+  ["Excel 公式与仅值导出",["表格",{
+    "保留单元格公式":formulaDownloads,
+    "仅保留计算结果":valueDownloads,
+    "数值与文本类型":[...formulaDownloads,...valueDownloads],
+    "外部文件的过期缓存":[...formulaDownloads,...valueDownloads],
+    "跨文件公式与展开区域":[rangeFunction,...formulaDownloads,...valueDownloads],
+    "受限账号下载结果":[rangeFunction,...valueDownloads],
+    "工作表改名、删除与撤销":[...inArea("工作表操作","重命名工作表","删除工作表","导出本表 CSV"),...formulaDownloads]
+  },"Excel 公式与仅值导出"]],
+  ["跨文件引用与计算",["表格",rangeTasks,"跨文件引用与计算"]],
+  ["在线 PDF",["PDF",pdfTasks,"在线 PDF"]],
+  ["在线流程图",["白板",diagramTasks,"在线流程图"]],
+  ["智能表",["表格",smartTasks,"智能表"]],
+  ["在线收集表",["表格",{
+    "模板和题目大纲":formArea("出题","出题","活动报名","每日打卡","意见反馈","＋ 添加题目","删除题目","保存草稿"),
+    "常用题库和题型":[...formArea("出题","常用题库","题型"),...formArea("出题 · 常用题库")],
+    "封面和填写说明":formArea("出题","收集表标题","填写说明","添加封面","更换封面","移除封面","封面说明"),
+    "题图和网页链接":formArea("出题","添加题目图片","更换题目图片","移除题目图片","题目图片说明","添加题目链接","题目链接文字","题目链接地址","移除题目链接"),
+    "引用在线文档":[...formArea("出题","插入在线文档","更换在线文档","移除在线文档"),...formArea("出题 · 在线文档")],
+    "显示条件和多选限制":[...formArea("出题","活动报名","预览"),...formArea("填写","提交答卷")],
+    "人员范围和提交限制":[...formArea("设置","填写人员名单","截止时间","每个账号限填一次"),...formArea("统计","暂停收集")],
+    "结束页图片和跳转":[...formArea("设置","结束语","添加结束页图片","添加跳转链接"),...formArea("设置 · 插入后"),...formArea("填写","提交答卷")],
+    "发布及答卷统计":[...formArea("出题","发布收集表","发布与统计"),...formArea("统计"),...formArea("出题 · 常用题库","插入满意度评分")],
+    "关联结果工作表":[...sheetCollection.slice(0,2),...formArea("出题","从表头生成"),...formArea("统计","查看结果工作表")],
+    "提醒时间和周期":formArea("设置","填写人员名单","截止时间","提醒未填写人员","首次提醒时间","提醒周期"),
+    "提交后允许改答":[...formArea("设置","每个账号限填一次","允许填写者提交后修改答卷"),...formArea("填写 · 回执"),...formArea("填写 · 改答")],
+    "通知收集人":[...formArea("设置","收到或修改答卷时通知我"),...formArea("统计","刷新统计")]
+  },"在线收集表"]],
+  ["幻灯片、思维导图、白板",["幻灯片",{
+    "创建首张幻灯片、撤销与重做":inArea("开始","创建首张幻灯片","撤销","重做"),
+    "幻灯片文本、形状、图片、表格、链接和文件":inArea("插入","文本框","形状","图片","表格","链接","在线文档","本地文件"),
+    "特效、切换、动画、协作锁定":[["开始 · 页面工具","文本框"],...inArea("切换","淡化","推进","擦除","切换时长","应用到全部"),...inArea("动画","出现","淡入","飞入","擦除","动画窗格","播放预览")],
+    "放映、激光笔、演讲者备注、保存版本":[...inArea("放映","从头播放","从当前页播放","演讲者视图"),["视图","演讲者备注栏"],["文件菜单","保存版本"]],
+    "脑图折叠工具栏、切换大纲、主题与格式":editorArea("思维导图","主工具栏","收起工具栏","大纲模式","新建中心主题","主题风格","格式"),
+    "脑图关联线、概要、外框、备注、图片、图标及链接":editorArea("思维导图","插入","添加关联线","添加概要","添加外框","备注说明","节点配图","图标 / 优先级标记","超链接"),
+    "白板分区、文本、便签、图形、连线":editorArea("白板","主工具栏","分区 (F)","文本 (T)","便签 (N)","图形 (S)","连线 (L)"),
+    "白板笔、橡皮、贴纸、图片、评论":editorArea("白板","主工具栏","马克笔 (P)","橡皮擦 (E)","贴纸与图标","插入图片 (I)","添加评论 (C)"),
+    "白板内脑图":[["主工具栏","脑图","白板"],...editorArea("白板","脑图节点属性","子节点 Tab","同级节点 Enter","编辑文字")],
+    "白板更多工具":[["主工具栏","更多工具","白板"],...editorArea("白板","更多工具","链接卡片⌘ / Ctrl K","在线文档","上传本地文件")],
+    "流程图建页、PDF 批注与转图片、智能表建表":[
+      ["在线文档","流程图","工作台"],...editorArea("白板","流程图工具栏","新建页面","全部页面 PDF"),
+      ...editorArea("PDF","工具栏","添加批注"),...editorArea("PDF","阅读与文件","PDF 转图片"),...editorArea("PDF","转图片","导出图片"),
+      ["在线文档","智能表","工作台"],["智能表 · 工作表","新建智能表","表格"]
+    ]
+  },"幻灯片、脑图与白板"]],
+  ["工作台和协作",["工作台",{
+    "创建、模板、导入、保留原件":workspaceEntries("工作台新建","创建类型","在线文档","模板新建"),
+    "幻灯片和导图评论":[
+      ...editorArea("幻灯片","审阅","添加评论","评论列表"),
+      ...editorArea("思维导图","主工具栏","添加评论"),
+      ...editorArea("思维导图","主题右键","添加评论"),
+      ...["幻灯片","思维导图"].flatMap(kind=>[
+        ["顶栏",kind+"评论列表",kind],
+        ...entriesIn(kind)("评论列表","新建评论","评论讨论","已解决评论").map(([area,label])=>[area,label,kind])
+      ])
+    ],
+    "文件安全设置":fiveEditors.flatMap(kind=>[
+      ["分享与授权","安全设置",kind],...entriesIn(kind)("安全设置").map(([area,label])=>[area,label,kind])
+    ]),
+    "文件所有权转交":fiveEditors.flatMap(kind=>[
+      ["分享与授权","转交所有权",kind],...entriesIn(kind)("转交所有权").map(([area,label])=>[area,label,kind])
+    ]),
+    "成员选择、部门和全体成员权限":fiveEditors.flatMap(kind=>
+      editorArea(kind,"分享与授权","选择成员","成员范围","搜索成员","选择成员条目","按范围授权","保存范围权限")),
+    "成员权限、链接、二维码":fiveEditors.flatMap(kind=>[
+      [kind==="表格"?"协作":"顶栏","分享",kind],...entriesIn(kind)("分享与授权").map(([area,label])=>[area,label,kind])
+    ]),
+    "提及、通知、浏览及修订记录":[...workspaceEntries("通知入口","通知中心"),
+      ...sharedEntries(...inArea("历史版本 · 筛选","修订人","版本操作")),...viewEntries],
+    "共享空间、空间成员、目录权限、转让":[["视图范围","共享空间"],
+      ...workspaceEntries("空间导航","新建共享空间","空间管理","空间操作","空间条目","空间成员","空间成员视图","重命名空间","新建空间文件","新建空间文件夹","添加已有文件","导入空间文件","管理空间文件夹","移动空间文件")],
+    "个人文件夹与整夹导入":[["视图范围","文件夹"],["在线文档","新建文件夹"],
+      ...workspaceEntries("个人文件夹","文件夹条目","文件夹操作","新建文件夹","移动文件夹","重命名文件夹","删除文件夹","文件表格","文件卡片","移动文件","导入文件夹","文件夹导入结果")],
+    "最近、收藏、改名、下载、删除":[...inArea("文件筛选栏","卡片","表格","排序方式"),...workspaceEntries("视图范围","排序方式").filter(([,label])=>label!=="文件夹"&&label!=="共享空间")],
+    "搜索文件名、类型、正文及高级组合":[...inArea("文件筛选栏","搜索文件","按类型筛选","按修改时间筛选","高级搜索"),...workspaceEntries("按类型筛选","按修改时间筛选"),...controls.filter(r=>r[0]==="工作台"&&r[1].startsWith("高级搜索")).map(r=>[r[1],r[3]])]
+  },"工作台和协作"]],
+  ...sheetWorkflows,
+  ["五类编辑器的离线恢复",["文档",{
+    "文档断网编辑与关页重开":["离线同步","下载本地草稿"],
+    "表格输入与两人同时修改":offlineControls("表格"),
+    "幻灯片文本框":offlineControls("幻灯片"),
+    "思维导图中心主题":offlineControls("思维导图"),
+    "白板文本框":offlineControls("白板")
+  },"五类文件离线恢复"]],
+  ["五类编辑器的历史版本",["文档",{
+    "文件 → 保存版本":sharedEntries(["文件菜单","保存版本"],["历史版本 · 命名","版本名称"],["历史版本 · 命名","保存名称"]),
+    "历史版本 → 选择版本":sharedEntries(["文件菜单","历史版本"],...inArea("历史版本 · 筛选","全部版本","已命名版本","修订人","版本操作","搜索版本","重置筛选","刷新列表")),
+    "预览历史内容":fiveEditors.map(kind=>["历史版本 · 预览",kind==="文档"?"下载文本":"放大预览",kind]),
+    "生成副本":sharedEntries(["历史版本 · 当前版","生成副本"]),
+    "下载此版":sharedEntries(["历史版本 · 当前版","下载此版"]),
+    "确认恢复":restoreEntries,
+    "浏览记录":viewEntries
+  },"五类文件历史"]],
+  ["在线文档",["文档",{
+    "专业、简约、隐藏工具栏，重新展开":[["开始","工具栏切换"],["简约","工具栏切换"],["插入","工具栏切换"]],
+    "开始栏的跨段格式和列表":inArea("开始","加粗","清除格式","项目符号","编号列表","待办事项"),
+    "单元格和矩形选区":inArea("两格选区浮栏","单元格填充颜色","边框和框线","水平对齐方式","垂直对齐方式","合并单元格"),
+    "右键粘贴、链接块、段落设置、字体及批注":inArea("空段落右键","粘贴⌘V","仅文本粘贴⌘⇧V","段落设置","字体设置","批注⌘⌥M","插入链接⌘K"),
+    "字体设置与延迟加载":inArea("开始","字体","字体设置"),
+    "字符间距、缩放、下划线样式、编号样式":inArea("开始","字符间距","字符缩放","下划线更多选项","数字编号更多选项"),
+    "插入图片、表格、形状、公式、符号、模板和本地文件":[
+      ...inArea("插入","图片","表格","形状","符号","内容块模板","本地文件"),...docInsert("公式","插入公式")],
+    "视频、链接卡片和嵌入网页":[...inArea("插入","视频","在线视频","链接卡片","嵌入网页"),["快捷插入","视频"],["简约插入","视频"]],
+    "文本框、艺术字和更多插入":[...docInsert("文本框",...boxAreas),["快捷插入","文本框"],...docInsert("更多插入","更多插入"),["开始","生成图片"],["PDF 转换","导出 Word (.docx)"],["PDF 转换","导出网页 (.html)"],["分页预览","导出 OFD"]],
+    "电子签名":inArea("插入","电子签名"),
+    "倒计时":inArea("插入","倒计时"),
+    "流程图和思维导图关联":[...docInsert("流程图","插入流程图"), ...docInsert("思维导图","插入思维导图"),
+      ...inArea("快捷插入","流程图","思维导图")],
+    "Markdown 快捷输入":[["插件","Markdown（已启用）"],["效率工具","Markdown"],["简约菜单","Markdown 快捷输入：已开启"]],
+    "页边距、方向、纸型、页眉页脚、分页":[
+      ...inArea("页面","页边距","页面方向","页面大小","页眉页脚","分隔符","页面设置"),
+      ...inArea("页面设置 · 批量入口","批量设置"),...inArea("页面设置 · 批量操作","确认全部设置","取消全部设置"),
+      ...controls.filter(r=>r[0]==="文档" && ["页面 · 文档网格","页面设置 · 网格类型"].includes(r[1])).map(r=>[r[1],r[3]]),
+    ],
+    "可编辑分页与标尺":[...inArea("视图","Web版式","连页视图","分页视图","分页预览"),["页面","标尺"],
+      ...controls.filter(r=>r[0]==="文档" && ["页面 · 标尺","标尺 · 制表位类型"].includes(r[1])).map(r=>[r[1],r[3]])],
+    "多栏分页预览、翻页和打印":[["视图","分页预览"],...inArea("分页预览","上一页","下一页","打印 / 另存 PDF","导出 OFD","关闭")],
+    "分栏、页面底纹、水印":[
+      ...inArea("页面","分栏","页面底纹","水印"),
+      ...controls.filter(r=>r[0]==="文档" && ["页面 · 分栏","页面 · 底纹","页面 · 水印"].includes(r[1])).map(r=>[r[1],r[3]]),
+    ],
+    "分节、首页与奇偶页页眉页脚":[...inArea("页面","页眉页脚","页码"),
+      ...controls.filter(r=>r[0]==="文档" && ["页眉页脚设置","页面 · 页眉页脚","页面 · 页码"].includes(r[1])).map(r=>[r[1],r[3]])],
+    "目录设置、标题联动与跨节页码":[...inArea("引用","目录","自定义目录","更新目录","设置目录"),
+      ...inArea("引用 · 设置目录","关闭","目录标题","显示级别","按级别缩进","分页和打印时显示页码","目录字体","前导符","取消","插入目录","应用"),
+      ["视图","分页预览"],["分页预览","打印 / 另存 PDF"]],
+    "目录、大纲、书签、题注、脚注、尾注":[...inArea("引用","目录","题注","插入脚注","插入尾注"),...inArea("页面","大纲","书签"),
+      ...inArea("大纲侧栏","智能大纲","关闭目录","收起 第一章 走访安排","第一章 走访安排","展开 第一章 走访安排"),
+      ...inArea("智能大纲","取消","应用大纲","第 1 项大纲级别")],
+    "查找、上下匹配、替换、全部替换":[["开始","查找"],["简约","查找"],["插入","查找"],...entriesIn("文档")("查找和替换")],
+    "底栏四种字数统计":[...inArea("状态栏","字数统计"),...entriesIn("文档")("状态栏 · 字数统计")],
+    "新建批注、回复、建议及接受拒绝":[
+      ...inArea("审阅","新建批注","显示标记","标记选项","修订模式","接受","拒绝","上一条","下一条"),
+      ...inArea("审阅 · 标记选项","显示标记的最终状态","原始状态","最终状态（隐藏批注）","并排对照","显示原始历史版本"),
+      ...inArea("审阅 · 行内标记","显示文字修订","显示格式修订"),
+      ...inArea("审阅 · 正文修订","直接输入修订","提交修订","取消修订"),
+      ...inArea("开始","字体","字号","增大字号","减小字号","字体颜色","字体颜色更多选项","文字高亮","高亮文本更多选项","底纹颜色更多选项","字符间距","字符缩放","上标下标","下划线更多选项"),
+      ...inArea("简约","加粗","斜体","下划线","删除线","上标","下标","增大字号","减小字号","字体","字号","字体颜色更多选项","文字高亮更多选项","底纹颜色更多选项"),
+      ...inArea("简约 · 修订模式","退出修订模式"),
+      ...inArea("审阅 · 修订卡片","上一条修订","下一条修订","接受","拒绝","定位引用","回复修订","回复"),
+      ...inArea("审阅 · 格式修订","建议加粗","建议斜体","建议下划线","建议删除线","建议清除格式"),
+      ...inArea("开始","清除格式","左对齐","居中对齐","右对齐","两端对齐","分散对齐"),
+      ...inArea("简约","清除格式","左对齐","居中对齐","右对齐","两端对齐","分散对齐"),
+      ...inArea("审阅 · 批注与建议","关闭","使用当前选区","评论内容","建议替换为","添加评论","提出建议"),
+      ...inArea("审阅 · 修订预览","显示标记","原始状态","最终状态","并排对照","上一处修订","下一处修订","接受建议","拒绝建议","关闭预览")
+    ],
+    "限制编辑、受保护区域":protectionControls,
+    "查看旧版、生成副本、下载、恢复":[["文件菜单","历史版本"],...inArea("历史版本 · 当前版","生成副本","下载此版")],
+    "全屏、宽屏、连页、缩放、演示、切换主题":[...inArea("视图","全屏模式","Web版式","连页视图","显示比例","开始演示"),["顶栏","选择配色（当前为纯净白）"],["视图","主题外观：纯净白"],...inArea("顶栏 · 主题外观","纯净白","深邃黑","柔光暖")],
+    "公文版头、分隔线、机关、版记和排版":inArea("公文助手","版头","分隔线","单个发文机关","联合发文机关","单行版记","抄送机关 + 印发机关与日期","一键国标排版"),
+    "翻译、纠错、OCR、PDF 和长图":inArea("效率工具","智能翻译","智能纠错","图片转文档","PDF转换","生成图片")
+  },"文档任务总览"]],
+  ["文档修订逐项核对",["文档",{
+    "进入与退出修订":[...inArea("审阅","修订模式"),...inArea("简约 · 修订模式","退出修订模式")],
+    "插入、替换与粘贴":[...inArea("审阅 · 正文修订","直接输入修订","提交修订")],
+    "删除、撤销与取消":[...inArea("审阅 · 正文修订","直接输入修订","取消修订","提交修订")],
+    "修订数量、作者与时间":[...inArea("审阅","修订模式"),...inArea("审阅 · 修订卡片","定位引用")],
+    "前后定位与回到原文":[...inArea("审阅 · 修订卡片","上一条修订","下一条修订","定位引用")],
+    "回复修订":[...inArea("审阅 · 修订卡片","回复修订","回复")],
+    "接受与拒绝":[...inArea("审阅 · 修订卡片","接受","拒绝")],
+    "原文与最终状态":[...inArea("审阅 · 修订预览","显示标记","原始状态","最终状态","并排对照")],
+    "文字与格式标记":inArea("审阅 · 行内标记","显示文字修订","显示格式修订"),
+    "点击标记与卡片定位":[...inArea("审阅 · 行内标记","显示文字修订"),...inArea("审阅 · 修订卡片","定位引用")],
+    "复制与打印原文":inArea("审阅 · 行内标记","显示文字修订","显示格式修订"),
+    "同段连续接受":inArea("审阅 · 修订卡片","接受","定位引用"),
+    "字体与混合字号":[...inArea("开始","字体","字号","增大字号","减小字号"),...inArea("简约","字体","字号","增大字号","减小字号")],
+    "字色、高亮和底纹":[...inArea("开始","字体颜色更多选项","高亮文本更多选项","底纹颜色更多选项"),...inArea("简约","字体颜色更多选项","文字高亮更多选项","底纹颜色更多选项")],
+    "清除字符格式":[...inArea("开始","清除格式"),...inArea("简约","清除格式"),...inArea("审阅 · 格式修订","建议清除格式")],
+    "段落对齐修订":[...inArea("开始","左对齐","居中对齐","右对齐","两端对齐","分散对齐"),...inArea("简约","左对齐","居中对齐","右对齐","两端对齐","分散对齐")],
+    "字形和线型":[...inArea("审阅 · 格式修订","建议加粗","建议斜体","建议下划线","建议删除线"),...inArea("开始","下划线更多选项")],
+    "上下标、间距与缩放":[...inArea("开始","上标下标","字符间距","字符缩放"),...inArea("简约","上标","下标")],
+    "并发修改与冲突":[...inArea("审阅 · 修订预览","下一处修订","接受建议","拒绝建议")],
+    "双端同步和重试":[...inArea("审阅 · 修订卡片","接受","拒绝"),...inArea("审阅 · 正文修订","提交修订")]
+  },"修订操作"]],
+  ["文档页面、引用与审阅等工具栏",["文档",{},"文档专业工具栏"]],
+  ["幻灯片放映与其他工具栏",["幻灯片",{},"幻灯片放映与工具"]],
+  ["文档文件与顶栏",["文档",{},"文档文件与顶栏"]],
+  ["思维导图编辑与文件操作",["思维导图",{},"导图编辑与文件"]],
+  ["幻灯片开始栏",["幻灯片",{},"幻灯片开始栏"]],
+  ["文档块菜单",["文档",{},"文档块菜单"]],
+  ["文档右键、表格与图片操作",["文档",{},"右键、表格与图片"]],
+  ["白板内脑图与分区",["白板",{
+    "创建与继续编辑脑图":[["主工具栏","脑图"],...inArea("脑图节点属性","子节点 Tab","同级节点 Enter","编辑文字")],
+    "分支结构与锁定":inArea("脑图节点属性","锁定","删除"),
+    "查看、导出与恢复":[["文件菜单","导出矢量图 (.svg)"],["文件菜单","历史版本"],["历史版本 · 当前版","生成副本"]],
+    "自定义分区":[["主工具栏","分区 (F)"],["分区尺寸","自定义尺寸…"],...boardEntries("自定义分区")],
+    "生成分区图片":[["分区属性","生成分区图片"],["分区右键","生成分区图片"]],
+    "分区随动":[["三对象多选","顶端对齐"],...inArea("视图与历史","撤销","重做")],
+    "分区复制、剪切与删除":[...inArea("分区右键","复制 ⌘C","复制副本 ⌘D","剪切 ⌘X","粘贴 ⌘V","删除 Del"),["分区属性","删除"]],
+    "分区管理":boardEntries("分区管理（空白）","分区管理（单分区）","分区管理（双分区）"),
+    "分区演示":[["顶栏","分区演示"],["分区属性","从本分区演示"],["分区管理（双分区）","▶ 分区演示"],
+      ...boardEntries("演示控制栏（单分区）","演示控制栏（首页）","演示控制栏（末页轮播）")]
+  },"白板脑图与分区"]],
+  ["白板讨论、分享和便签",["白板",{
+    "分享面板":[["顶栏","分享"],...boardEntries("分享与授权")],
+    "撤销访问":["分享与授权","移除成员"],
+    "新增、回复与解决":[["顶栏","白板评论列表"],["主工具栏","添加评论 (C)"],...boardEntries("评论列表","添加评论","回复评论","已解决的评论")],
+    "失败恢复":inArea("添加评论","评论内容","发送评论"),
+    "版本与导出":inArea("文件菜单","导出矢量图 (.svg)","导出网页讲义 (.html)","导出白板数据 (.json)"),
+    "作者与格式":[["主工具栏","便签 (N)"],...inArea("便签属性","隐藏作者","字号","加粗","斜体","下划线","删除线","文字颜色","切换对齐")]
+  },"白板讨论与便签"]],
+  ["白板操作明细",["白板",{},"白板操作明细"]],
+  ["表格操作明细",["表格",{},"表格操作明细"]],
+  ["表格开始栏",["表格",{},"表格开始栏"]],
+  ["文档简约工具栏",["文档",{},"简约工具栏"]],
+  ["文档开始栏的字体和颜色",["文档",{},"字体与颜色"]],
+  ["文档开始栏的历史、插入和工具",["文档",{},"历史与工具"]],
+  ["文档开始栏的列表和段落",["文档",{},"列表与段落"]],
+  ["文档开始栏的字符格式",["文档",{},"字符格式"]],
+  ["白板逐选项验证",["白板",{},"白板选项"]],
+  ["公式栏与函数菜单",["表格",{},"函数菜单"]],
+  ["表格功能区逐栏核对",["表格",{},"表格功能区"]],
+  ["白板操作栏逐项核对",["白板",{
+    "选择与移动":[["主工具栏","指针选择 (V)"],["主工具栏","抓手拖动 (H)"]],
+    "锁定与混合选区":[["附件属性","锁定"],["图形右键","锁定对象 ⌘⇧L"]],
+    "复制与粘贴样式":[["图形右键","复制样式 ⌘⌥C"],["图形右键","粘贴样式 ⌘⌥V"]],
+    "分区":["主工具栏","分区 (F)"],
+    "文字与便签":[["主工具栏","文本 (T)"],["主工具栏","便签 (N)"]],
+    "图形":["主工具栏","图形 (S)"],"连线":["主工具栏","连线 (L)"],
+    "马克笔与橡皮":[["主工具栏","马克笔 (P)"],["主工具栏","橡皮擦 (E)"]],
+    "评论":["主工具栏","添加评论 (C)"],"贴纸":["主工具栏","贴纸与图标"],
+    "图片":["主工具栏","插入图片 (I)"],"脑图":["主工具栏","脑图"],
+    "链接卡片":["更多工具","链接卡片⌘ / Ctrl K"],
+    "在线文档":["更多工具","在线文档"],"本地文件":["更多工具","上传本地文件"]
+  },"白板操作栏"]],
+  ["幻灯片插入操作逐项核验",["幻灯片",{
+    "模板页面":slideInsert("模板页面","插入 · 模板页面","模板库单页"),
+    "整套模板":slideInsert("整套模板","整套模板"),
+    "形状":slideInsert("形状","插入 · 形状"),
+    "图片":slideInsert("图片","图片操作栏","图片设置"),
+    "图表":slideInsert("图表","插入 · 图表","图表数据"),
+    "表格":slideInsert("表格","插入 · 表格"),
+    "连接线":[["插入","连接线"],["插入 · 形状","连接线"]],
+    "链接":slideInsert("链接","网页链接","文字链接"),
+    "在线文档":slideInsert("在线文档","插入在线文档"),
+    "页脚页码":slideInsert("页脚页码","插入 · 页脚页码"),
+  }]],
+  ["思维导图插入操作逐项核验",["思维导图",{},"脑图插入"]],
+  ["腾讯在线文档插入菜单逐项映射",["文档",{
+    "形状":[...docInsert("形状","插入形状","形状格式"), ["开始","生成图片"],
+      ...inArea("PDF 转换","导出 Word (.docx)","导出网页 (.html)"),
+      ...inArea("分页预览","打印 / 另存 PDF","导出 OFD")],
+    "内容块":docInsert("内容块模板","内容块模板"),"控件":docInsert("文档控件","文档控件"),
+    "分隔线":docInsert("分隔线","分隔线样式"),"分隔符":docInsert("分隔符","分隔符"),
+    "批注":[["插入","批注"],["审阅","新建批注"]],"题注":["引用","题注"],
+    "页眉页脚及页码":docInsert("页码","页码设置"),"尾注及脚注":docInsert("脚注","脚注尾注"),
+    "腾讯文档":docInsert("在线文档","插入在线文档"),
+    "微云文件":docInsert("云文件","插入云文件")
+  }]],
+  ["腾讯表格插入菜单逐项映射",["表格",{
+    "单元格图片":["插入 · 图片","单元格图片"],"浮动图片":["插入 · 图片","浮动图片"],
+    "数据透视表":["插入","透视表"],"插入行列":["插入","行列"],
+    "插入单元格":["插入","行列"],"腾讯文档":["插入","在线文档"]
+  }]],
+  ["数据透视表的创建与更新",["表格",{
+    "创建新工作表":["新表透视表","生成到新工作表"],"指定当前表位置":["创建透视表","选择起始单元格"],
+    "逐层行列分组":[...pivotExtras("行分组","排序"),...pivotExtras("列分组","排序"),["创建透视表","交换行列"]],
+    "并排汇总指标":pivotExtras("汇总指标","方式"),
+    "行列分组小计":[...inArea("透视表多字段","显示行小计","显示列小计"),["创建透视表","交换行列"]],
+    "多选筛选值":[["透视表结果区","筛选透视表"],["创建透视表","多选筛选值"],["编辑透视表","多选筛选值"],
+      ...inArea("透视表多选筛选","搜索筛选值","勾选搜索结果","清空勾选","勾选筛选项","上一页","下一页","取消多选","应用筛选")],
+    "调整数据范围":["创建透视表","选择数据范围"],"调整字段":["创建透视表","交换行列"],
+    "汇总与筛选":["创建透视表","筛选取值"],"字段名称与排序":["创建透视表","行字段排序"],
+    "刷新与重开":["编辑透视表","刷新并应用"],"编辑与转换":["编辑透视表","转为普通区域"],
+    "权限与异常":[["插入","透视表"],["数据","透视表"],["常用工具","数据透视表"]],"XLSX 往返":["编辑透视表","来源工作表"]
+  },"数据透视表"]],
+  ["表格图表、模板与插入工具",["表格",{
+    "七种图表":["插入","图表"],"更多图表入口":["开始 · 快捷工具","插入图表"],
+    "销售业绩统计表":["免费模板库","销售业绩统计表"],"项目进度跟踪表":["免费模板库","项目进度跟踪表"],
+    "个人收支记账表":["免费模板库","个人收支记账表"],"团队排班与任务表":["免费模板库","团队排班与任务表"]
+  },"图表与插入工具"]]
+]);
+for(const {title,rows} of sections){
+  if(!topicMenus.has(title))continue;
+  const [kind,,shortcut]=topicMenus.get(title);
+  const button=node("button",(shortcut??kind+"插入")+" · "+rows.length+" 项");
+  button.value=title;
+  button.onclick=()=>{$("search").value="";$("area").value=title;render()};
+  $("topics").append(button);
+}
+// Link only explicitly mapped operations. A control can have several related tasks.
+const keyFor=([kind,area,,label])=>JSON.stringify([kind,area,label]);
+const byEntry=new Map(),byTask=new Map();
+for(const row of tasks){
+  const [title,task]=row;
+  const menu=title==="需要按权限分别核对的操作"&&task==="文档限制编辑"
+    ? ["文档",{[task]:protectionControls}]
+    : title==="需要按权限分别核对的操作"&&task==="幻灯片同页编辑"
+    ? ["幻灯片",{[task]:[["开始 · 页面工具","文本框"]]}]
+    : title==="需要按权限分别核对的操作"&&task==="操作记录"
+    ? ["文档",{[task]:[...sharedEntries(...inArea("历史版本 · 筛选","修订人","版本操作")),...viewEntries,...restoreEntries]}]
+    : title==="需要按权限分别核对的操作"&&task==="跨文件动态引用"
+    ? ["表格",{[task]:[rangeFunction,...rangeTasks["选择源表格和工作表"],...rangeTasks["填写区域与取消"]]}]
+    : title==="需要按权限分别核对的操作"&&task==="表格隐私填写"
+    ? ["表格",{[task]:sheetPrivacy}]
+    : title==="需要按权限分别核对的操作"&&task==="表格区域与工作表保护"
+    ? ["表格",{[task]:[["协作","表格保护"],...inArea("表格保护","当前选区 A1","整张工作表","其他协作者","保存保护")]}]
+    : title==="五类编辑器以外的功能"&&task==="PDF 批注和转图片"
+    ? ["PDF",{[task]:Object.values(pdfTasks).flat()}]
+    : title==="五类编辑器以外的功能"&&task==="流程图搜索图形、泳道和页面设置"
+    ? ["白板",{[task]:[...diagramTasks["新建流程图"],...diagramTasks["分类与搜索"],...diagramBar("插入泳池","编辑泳道","页面设置","全部页面 PDF")]}]
+    : title==="五类编辑器以外的功能"&&task==="智能表建表、列类型与视图"
+    ? ["表格",{[task]:[...smartTasks["新建空白智能表"],...smartTasks["从选区和整表生成"],...smartTasks["设置列类型"],...smartArea("新建视图")]}]
+    : title==="五类编辑器以外的功能"&&task==="收集表出题、发布与回收"
+    ? ["表格",{[task]:sheetCollection}]
+    : title==="五类编辑器以外的功能"&&task==="团队空间和安全管理"
+    ? ["工作台",{[task]:[["空间管理","预览水印"],...fiveEditors.map(kind=>["分享与授权","安全设置",kind])]}]
+    : topicMenus.get(title);
+  if(!menu)continue;
+  const [kind,overrides]=menu;
+  if(overrides[task]===null || ((title==="工作台和协作" || sheetWorkflows.some(([section])=>section===title)) && !Object.hasOwn(overrides,task)))continue;
+  const areas=task==="历史版本 · 筛选"?[task,...viewAreas]:
+    task==="历史版本 · 预览"?[task,...restoreAreas]:
+    title==="文档页面、引用与审阅等工具栏"&&task==="效率工具"?[task,"效率工具 · 全文调整","效率工具 · 全文调整 · 一键删除","效率工具 · 全文调整 · 段落处理","效率工具 · 插件"]:
+    title==="文档页面、引用与审阅等工具栏"&&task==="转换与图片"?[task,"开始 · 批量处理图片","效率工具 · 批量处理图片","转换与图片 · 全部背景","个性装扮"]:
+    title==="文档页面、引用与审阅等工具栏"&&task==="审阅"?["审阅",...reviewAreas,"审阅 · 限制编辑","审阅 · 解除保护"]:
+    title==="文档页面、引用与审阅等工具栏"&&task==="视图"?["视图","视图 · 主题外观","偏好设置 · 主题外观","偏好设置"]:
+    title==="思维导图编辑与文件操作"&&task==="主题风格"?[task,"画布背景"]:
+    task==="顶栏"&&["思维导图编辑与文件操作","文档文件与顶栏","幻灯片放映与其他工具栏"].includes(title)?["顶栏","顶栏 · 主题外观"]:
+    title==="幻灯片开始栏"&&["幻灯片操作","页面工具","插入"].includes(task)?["开始 · "+task]:
+    title==="表格操作明细"||title==="白板操作明细"?[...new Set(controls.filter(r=>r[0]===kind&&r[1].split(" · ")[0]===task).map(r=>r[1]))]:
+    ["文档右键、表格与图片操作","思维导图编辑与文件操作","文档文件与顶栏","文档页面、引用与审阅等工具栏","幻灯片放映与其他工具栏"].includes(title)?[task]:
+    title==="表格功能区逐栏核对"?[task.replace(/（[0-9]+）$/,"")]:
+    title==="公式栏与函数菜单"?["公式 · "+task]:
+    title==="白板逐选项验证"?whiteboardAreas[task]:null;
+  const selected=areas?controls.filter(r=>r[0]===kind&&areas.includes(r[1])&&
+    !(title==="白板逐选项验证"&&r[1]==="分区尺寸"&&r[3]==="自定义尺寸…")).map(r=>[r[1],r[3]]):overrides[task]??[title==="文档块菜单"?"插入块菜单":"插入",task];
+  const toolbar=title==="幻灯片开始栏"&&!areas?["开始",{
+    "字号":"开始 · 字号","文字颜色":"开始 · 文字颜色","填充颜色":"开始 · 填充颜色",
+    "边框颜色":"开始 · 边框颜色","排列":"开始 · 排列"
+  }]:
+    title==="表格开始栏"?["开始",sheetHomeMenus]:
+    title==="文档简约工具栏"?["简约",compactMenus]:
+    title.startsWith("文档开始栏的")?["开始",homeMenus]:null;
+  const locations=toolbar?
+    [[toolbar[0],task],...controls.filter(r=>r[0]===kind&&(
+      task==="插入菜单"&&toolbar[0]==="开始"?r[1]==="快捷插入"||r[1].startsWith("快捷插入 · "):
+      task==="全文调整"&&toolbar[0]==="开始"?r[1].startsWith("开始 · 全文调整"):
+      Array.isArray(toolbar[1][task])?toolbar[1][task].includes(r[1]):r[1]===toolbar[1][task]
+    )).map(r=>[r[1],r[3]])]:
+    Array.isArray(selected[0])?selected:[selected];
+  byTask.set(row,locations.map(([area,label,editor=kind])=>{
+    const matches=controls.filter(r=>r[0]===editor&&r[1]===area&&r[3]===label);
+    const control=matches.length===1?matches[0]:null;
+    if(control){
+      const key=keyFor(control);
+      if(!byEntry.has(key))byEntry.set(key,[]);
+      byEntry.get(key).push(row);
+    }
+    return {control,area,label};
+  }));
+}
+// This checks only the explicitly listed controls, never the entire user task.
+function taskEvidence(row){
+  const entries=byTask.get(row);
+  if(!entries?.length||entries.some(e=>!e.control))return "unmapped";
+  return entries.every(e=>e.control[6])?"linked":"pending";
+}
+function jumpTo(row,compare){
+  view=compare?"compare":"inventory";
+  reset(compare?"":row[0],compare?row[0]:row[1]);
+  const tr=document.querySelector("tbody").rows[results.indexOf(row)];
+  if(!tr)return;
+  tr.dataset.target="";
+  tr.tabIndex=-1;
+  tr.focus({preventScroll:true});
+  tr.scrollIntoView({block:"center"});
+}
+function localEntry(row,cell){
+  const entries=byTask.get(row);
+  if(!entries?.length){
+    cell.append(node("small","未对应具体控件"));
+    return;
+  }
+  const details=node("details");
+  details.className="entry";
+  const hits=entries.filter(e=>e.control?.[6]).length;
+  const caption=entries.some(e=>!e.control)?"本地入口待定位":
+    entries.length>1?"本地入口 · "+hits+" / "+entries.length+" 有断言":
+    hits?"查看本地入口断言":"本地入口未关联断言";
+  details.append(node("summary",caption));
+  for(const {control,area,label} of entries){
+    if(!control){details.append(node("div",area+" → "+label));continue}
+    const evidence=control[6];
+    if(control[5].includes("拦截"))details.append(node("strong",control[5]));
+    details.append(node("div",control[0]+" → "+area+" → "+label));
+    for(const path of evidence.split("、").filter(Boolean))details.append(node("div",path));
+    if(!evidence)details.append(node("div","未关联逐项断言"));
+    const go=node("button","查看该区域控件");
+    go.className="jump";
+    go.onclick=()=>jumpTo(control,false);
+    details.append(go);
+  }
+  cell.append(details);
+}
+function areas(){
+  if(view==="gaps"){
+    $("area").replaceChildren(new Option("全部模块",""));
+    for(const name of new Set(gaps.map(row=>row[2])))$("area").add(new Option(name,name));
+    return;
+  }
+  if(view==="ribbon"){
+    $("area").replaceChildren(new Option("全部腾讯标签",""));
+    for(const name of new Set(ribbon.map(r=>r[1]))){
+      $("area").add(new Option(name+" · "+ribbon.filter(r=>r[1]===name).length,name));
+    }
+    return;
+  }
+  const compare=view==="compare";
+  $("area").replaceChildren(new Option(compare?"全部主题":"全部区域",""));
+  const groups=new Map();
+  for(const row of compare?tasks:rowsForEditor()){
+    const key=row[compare?0:1];
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(row);
+  }
+  for(const [name,list] of groups){
+    const pending=list.filter(r=>!r[6]).length;
+    const count=compare?list.length+" 项":list.length+" 条，待补 "+pending;
+    $("area").add(new Option(name+" · "+count,name));
+  }
+  for(const btn of $("sheets").children)btn.setAttribute("aria-pressed",String(editor===btn.dataset.name));
+}
+function reset(kind="",region=""){
+  const compare=view==="compare";
+  const review=view==="gaps";
+  document.body.classList.toggle("tasks",compare||review);
+  document.body.classList.toggle("insert",false);
+  $("gapFilter").hidden=!review;$("gapFilter").value="";
+  $("search").value="";$("level").value="";editor=kind;
+  $("search").placeholder=compare?"搜索功能、差距或验证结果":"搜索控件、菜单或用例";
+  for(const id of Object.keys(views))$(id).setAttribute("aria-pressed",String(view===id));
+  for(const id of ["summary","sheets","level"])$(id).hidden=compare;
+  const grouped=view==="regions";
+  document.body.classList.toggle("areas",grouped);
+  $("coverage").hidden=!grouped;$("coverage").value="";
+  $("area").hidden=grouped;
+  $("level").hidden=compare||grouped;
+  if(grouped)$("search").placeholder="搜索编辑器或操作区域";
+  $("taskEvidence").hidden=!compare;$("taskEvidence").value="";
+  $("topics").hidden=!compare;
+  const desktop=view==="ribbon";
+  document.body.classList.toggle("ribbon",desktop);
+  $("match").hidden=!desktop;$("match").value="";
+  if(desktop){
+    $("summary").hidden=$("sheets").hidden=$("level").hidden=true;
+    $("search").placeholder="搜索腾讯按钮、本地名称或差异";
+  }
+  if(review){
+    $("summary").hidden=$("sheets").hidden=$("level").hidden=true;
+    $("search").placeholder="搜索差异、任务或验收步骤";
+  }
+  areas();$("area").value=region;render();
+}
+function renderRegions(){
+  const terms=$("search").value.trim().toLowerCase().split(/\s+/);
+  const status=$("coverage").value;
+  const group=regions.filter(r=>!editor||r[0]===editor);
+  results=group.filter(r=>terms.every(t=>r.slice(0,2).join(" ").toLowerCase().includes(t))&&
+    (!status||(status==="some"?r[4]>0:status==="all"?r[4]===0:r[3]===0)));
+  columns=["编辑器","操作区域","记录数","有关联","待补证","采集时禁用"];
+  const head=node("tr");
+  for(const title of [...columns,"查看明细"])head.append(node("th",title));
+  document.querySelector("thead").replaceChildren(head);
+  const fragment=document.createDocumentFragment();
+  for(const row of results){
+    const tr=node("tr");
+    row.forEach((value,index)=>{
+      const td=node("td",value);
+      td.dataset.label=columns[index];
+      if(index===3)td.className="verified";
+      tr.append(td);
+    });
+    const actions=node("td");
+    for(const [label,level] of [["全部控件",""],["只看待补","pending"]]){
+      if(level&&!row[4])continue;
+      const btn=node("button",label);
+      btn.className="related";
+      btn.onclick=()=>{
+        view="inventory";reset(row[0],row[1]);
+        $("level").value=level;render();$("grid").focus({preventScroll:true});
+      };
+      actions.append(btn);
+    }
+    tr.append(actions);
+    fragment.append(tr);
+  }
+  document.querySelector("tbody").replaceChildren(fragment);
+  const sum=i=>results.reduce((n,r)=>n+r[i],0);
+  $("counts").textContent=number(sum(2))+" 条控件，"+number(sum(3))+" 条有关联断言，"+number(sum(4))+" 条待补证";
+  $("total").textContent="显示 "+number(results.length)+" / "+number(group.length)+" 个区域";
+  $("hint").textContent="按待补证数量排序。已关联仅指本地测试，禁用状态单独统计。";
+  $("empty").hidden=!!results.length;$("export").disabled=!results.length;$("grid").scrollTo(0,0);
+}
+const shapeSamples=new Map(shapeGroups.flatMap(g=>g.items.map((item,i)=>[item.name,{...item,position:g.title+" · "+(i+1)}])));
+function sampleFor(row){
+  return row[1]==="插入形状"||row[1]==="快捷插入 · 形状"?shapeSamples.get(row[3]):null;
+}
+function shapeIcon(item){
+  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
+  svg.setAttribute("viewBox","-7 -7 114 114");
+  svg.setAttribute("aria-hidden","true");
+  for(const [d,fill] of [[item.path,"#e6efff"],[item.detail,"none"]]){
+    if(!d)continue;
+    const path=document.createElementNS(ns,"path");
+    for(const [k,v] of Object.entries({d,fill,stroke:"#275ac5","stroke-width":"4","stroke-linejoin":"round","stroke-linecap":"round","fill-rule":"evenodd"}))path.setAttribute(k,v);
+    svg.append(path);
+  }
+  return svg;
+}
+function subtoolHint(r){
+  if(galleryAreas.has(r[1])&&r[7].startsWith("同样本 · ")){
+    const item=gallerySample.steps.find(([, , ,name])=>name===r[3]);
+    if(!item)return r[7];
+    const [group,pos,preview]=item;
+    return "腾讯"+group+"第"+pos.replace(" 行 ","行第").replace(" 列","列")+" · "+preview+" · "+r[7];
+  }
+  if(r[1]==="开始 · 字体颜色" && r[3]==="Hex")return "六位色值逐字输入 · 字体初值 333333";
+  if(r[1]==="开始 · 底纹颜色" && r[3]==="不透明度 A")return "半透明底纹保留原选区 · DOCX 直接回读";
+  if(r[1]==="开始 · 文字高亮" && r[3]==="扩展色板")return "十五色之外的自定义高亮";
+  if(r[1]==="字体设置 · 下划线颜色" && r[3]==="饱和度和明度")return "方向键调节线色 · 双波浪线透明度";
+  if(r[1]==="开始 · 换行和分页" && r[3]==="与下段同页")return "连续标题随正文换栏 · 保留表格首组合并行 · 手动分页优先";
+  if(r[1]==="开始 · 换行和分页" && r[3]==="孤行控制")return "不等宽栏保护首尾两行 · 分栏预览和打印";
+  if(r[1]==="拼音指南 · 带圈字符" && r[3]==="21")return "双字符共用一个菱形圈 · 打印与 DOCX 回导";
+  if(r[1]==="拼音指南 · 带圈字符" && r[3]==="缩小文字")return "默认圆圈缩小原字 · 切换方框、三角和菱形";
+  if(r[1]==="拼音指南 · 空选区" && r[3]==="取消")return "未选基准文字时取消提示";
+  if(r[1]==="开始 · 拼音指南" && r[3]==="拼音指南")return "重庆银行 · 按上下文识别多音字 · 查找与复制原文 · DOCX 重新导入";
+  if(r[1]==="拼音指南 · 上方注音" && r[3]==="逐字读音")return "可手动改音或留空 · 单元格内选取行字";
+  if(r[1]==="拼音指南 · 上方注音" && r[3]==="下一组")return "长选区每组 24 字 · 跨组校对后一次撤销";
+  if(r[1]==="标尺 · 制表位类型" && r[3]==="小数点对齐式制表位")return "拖出标尺删除 · 方向键微调";
+  if(r[1]==="页面 · 标尺" && r[3]==="调整上页边距")return "纵尺随分页滚动 · 拖动改变页边距";
+  if(r[1]==="页面设置 · 网格类型" && r[3]==="指定行和字符网格")return "整篇文档应用双网格 · 单独关闭段落或字符对齐";
+  if(r[1]==="段落设置 · 制表位" && r[3]==="小数点对齐")return "对齐金额小数点 · 保留原文制表符 · 网页复制与长图引导线";
+  if(r[3].endsWith("定义文档网格时对齐网格"))return r[1]==="开始 · 段落设置"?"退出行网格 · 保留原行距":"所选字符退出网格 · 不改原字距";
+  if(r[1]==="字体设置 · 西文字体" && r[3]==="使用中文字体")return "取消西文独立字体 · 跟随中文字体变化";
+  if(r[1]==="字体设置 · 西文字体" && r[3]==="Arial")return "中文字体单独更换后保留 Arial · 系统字体";
+  if(r[1]==="字体设置 · 字形")return "与加粗和斜体开关联动 · 混排预览";
+  if(r[1]==="字体设置 · 下划线线型" && r[3].startsWith("双波浪线"))return "腾讯字体设置第九种线型 · 独立颜色 · DOCX 往返";
+  if(r[1]==="开始 · 字体设置" && r[3]==="双删除线")return "与单删除线互斥 · 可叠加大小写和上下标";
+  if(r[1]==="开始 · 字体设置" && ["全部大写字母","小型大写字母"].includes(r[3]))return "两种字母效果互斥 · 原文大小写不变";
+  if(r[1]==="字体设置 · 间距单位" && r[3]==="毫米")return "腾讯试选 1 磅显示 0.35 毫米 · 本地切换单位不改原值";
+  if(r[1]==="字体设置 · 间距方式" && r[3]==="加宽")return "腾讯和本地从标准切换到加宽均为 1 磅";
+  if(r[1]==="字体设置 · 高级" && r[3]==="字符缩放")return "腾讯初始 100% · 本地输入 1 到 600 的整数";
+  if(r[1]==="开始 · 字体设置" && r[3]==="字号")return "正文默认 11 磅 · 标题与正文字号分开核对";
+  if(r[1]==="开始 · 字号" || r[1]==="字体设置 · 预设字号"){
+    const entry=fontSizes.find(row=>row[2]===r[3]);
+    if(!entry)return "";
+    const [index,,,points,display]=entry;
+    if(display==="默认字号")return "恢复继承字号 · 本地额外入口";
+    const at=index==="额外入口"?"本地额外入口":"腾讯字号第 "+index+" 项";
+    return at+" · "+points+" 磅 · 回显 "+display;
+  }
+  if(r[1].endsWith(" · 艺术字形状")){
+    const i=wordArt.findIndex(p=>p.name===r[3]);
+    if(i<0)return "";
+    const position=i?"弯曲 "+(1+Math.floor((i-1)/4))+" 行 "+(1+(i-1)%4)+" 列":"无转换";
+    return position+" · "+wordArt[i].id+" · 按缩略图对应";
+  }
+  if (r[1]!=="文本框格式" && r[1]!=="形状格式") return "";
+  if (r[3].endsWith("文字环绕")) return "上下型环绕 · 对象居左，文字在右 · 对象居右，文字在左";
+  if (r[3].startsWith("移动")) return "拖动顶部手柄跨段移动 · Esc 取消 · Alt + ↑↓ 移到相邻位置";
+  return "";
+}
+// Reuse the same area names as the task view. Scope identical labels
+// (e.g. 分隔线, 页码) to the tab that actually owns the menu.
+function ribbonAreas(tab, label) {
+  if (label==="全文调整") return [""," · 一键删除"," · 段落处理"].map(s=>tab+" · 全文调整"+s);
+  if (label==="快捷工具") return [tab+" · 批量处理图片"];
+  if (label==="PDF转换") return ["PDF 转换"];
+  if (tab==="开始" && !["插入菜单","插件"].includes(label)) {
+    const group=homeMenus[label];
+    if(group) return [group].flat();
+  }
+  const menus={
+    插入:{公式:["插入公式"],云文件:["插入云文件"],在线文档:["插入在线文档"],
+      内容块模板:["内容块模板"],文档控件:["文档控件"],分隔线:["分隔线样式"],
+      分隔符:["分隔符"],页码:["页码设置"],脚注:["脚注尾注"]},
+    页面:{标尺:["页面 · 标尺","标尺 · 制表位类型"],页面设置:["页面 · 文档网格","页面设置 · 网格类型","页面设置 · 批量入口","页面设置 · 批量操作"],分栏:["页面 · 分栏"],水印:["页面 · 水印"],页面底纹:["页面 · 底纹"],
+      页码:["页面 · 页码","页码设置"],页眉页脚:["页面 · 页眉页脚","页眉页脚设置"]},
+    引用:{设置目录:["引用 · 设置目录"]},
+    审阅:{显示标记:["审阅 · 显示标记"],接受:["审阅 · 接受修订"],拒绝:["审阅 · 拒绝修订"],
+      标记选项:["审阅 · 标记选项","审阅 · 修订预览"],修订模式:["审阅 · 正文修订","审阅 · 格式修订","审阅 · 行内标记"],
+      限制编辑:["审阅 · 限制编辑","审阅 · 解除保护"]},
+    视图:{大纲:["大纲侧栏","智能大纲"]},
+  };
+  return menus[tab]?.[label];
+}
+function renderRibbon(){
+  const area=$("area").value,status=$("match").value;
+  // Keep a menu position together so 第 15 项 cannot also match 15 磅.
+  const terms=$("search").value.toLowerCase().replace(/第\s*(\d+)\s*项/g," 第 $1 项 ")
+    .match(/第 \d+ 项|\S+/g) ?? [""];
+  columns=["序号","腾讯标签","腾讯按钮","腾讯空白状态","本地标签","本地按钮","本地空白状态","入口对照","备注","本地操作核验","用例路径","腾讯端同条件验证","菜单差异","菜单断言","本地下级操作与用例"];
+  results=[];
+  const head=node("tr");
+  for(const name of ["腾讯文档","AgentBuff Office","入口对照","已知差异和本地核验"])head.append(node("th",name));
+  document.querySelector("thead").replaceChildren(head);
+  const body=document.createDocumentFragment();
+  for(const row of ribbon){
+    const [index,tab,label,state,localTab,localLabel,localState,match,note]=row;
+    if(area&&area!==tab||status&&status!==match)continue;
+    const control=controls.find(r=>r[0]==="文档"&&r[1]===localTab&&r[3]===localLabel);
+    const quick=tab==="开始"&&label==="插入";
+    const entries=quick?quickInsert:label==="插件"?plugins:[];
+    const items = entries.map(([source,local,action,gap])=>{
+      const menu=quick?"快捷插入":tab==="开始"?"插件":"效率工具 · 插件";
+      const item=controls.find(r=>r[0]==="文档"&&r[1]===menu&&r[3]===local);
+      return {source,local,action,gap,item};
+    });
+    const relatedAreas={
+      个性装扮:["个性装扮","转换与图片 · 全部背景"],
+      偏好设置:["偏好设置","偏好设置 · 主题外观"],
+      形状:["插入形状","快捷插入 · 形状","形状格式"],
+      文本框:boxAreas,
+      流程图:["插入流程图"],
+      思维导图:["插入思维导图"],
+    }[label] ?? ribbonAreas(localTab, localLabel);
+    const subtools=relatedAreas ? controls.filter(r=>r[0]==="文档"&&(
+      relatedAreas.includes(r[1]) ||
+      (label==="个性装扮"&&r[1]==="转换与图片"&&(r[3].startsWith("快捷背景 · ")||r[3]==="全部背景"))
+    )) : [];
+    const values=[...row,control?.[5]??"",control?.[6]??"",match==="不适用"?"不适用":control?.[7]||"待核对",
+      items.map(p=>p.source+" → "+p.local+" · "+p.action+" · "+p.gap).join("\n"),
+      items.map(p=>p.local+" · "+(p.item?.[6]||"待验证")).join("\n"),
+      subtools.map(r=>[r[1],sampleFor(r)?.position,r[3],subtoolHint(r),r[5],r[6]].filter(Boolean).join(" → ")).join("\n")];
+    if(!terms.every(t=>values.join(" ").toLowerCase().includes(t)))continue;
+    results.push(values);
+    const tr=node("tr"),source=node("td",label),target=node("td"),kind=node("td",match),info=node("td",note);
+    source.append(node("small",index+" · "+tab+" · "+state));
+    if(control){
+      const btn=node("button",localLabel);
+      btn.className="related";btn.onclick=()=>jumpTo(control,false);
+      target.append(btn,node("small",localTab+" · "+localState));
+      const detail=node("details");
+      detail.append(node("summary",control[5]||"未验证"),node("div",control[6]||"尚无本地操作断言"));
+      if(items.length){
+        const list=node("details");
+        list.className=quick?"insert-details subtools":"plugin-details";
+        list.open=terms.some(t=>t&&items.some(p=>[p.source,p.local,p.action,p.gap].join(" ").toLowerCase().includes(t)));
+        list.append(node("summary","查看 "+items.length+(quick?" 项快捷插入及差异":" 项插件及差异")));
+        for(const p of items){
+          const line=node("div",p.source+" → ");
+          line.className=quick?"plugin-item insert-item":"plugin-item";
+          const go=node("button",p.local);
+          go.disabled=!p.item;
+          go.onclick=()=>jumpTo(p.item,false);
+          line.append(go,node("div",p.action),node("small",p.gap));
+          list.append(line);
+        }
+        info.append(list);
+      }
+      if(subtools.length){
+        const list=node("details");
+        list.className="subtools";
+        const matches=subtools.filter(r=>terms[0]&&terms.every(t=>[sampleFor(r)?.position,r[3],subtoolHint(r)].join(" ").toLowerCase().includes(t)));
+        list.open=matches.length>0;
+        const shown=matches.length?matches:subtools;
+        list.append(node("summary","本地操作 · "+shown.length+" / "+subtools.length+" 处入口"));
+        for(const r of shown){
+          const line=node("div");
+          const go=node("button",r[3]);
+          go.onclick=()=>jumpTo(r,false);
+          const sample=sampleFor(r);
+          if(sample){
+            line.className="shape-entry";
+            line.append(shapeIcon(sample));
+          }
+          line.append(go,node("small",[sample?.position,r[1],subtoolHint(r),r[5]].filter(Boolean).join(" · ")));
+          list.append(line);
+        }
+        info.append(list);
+      }
+      if(control[7].startsWith("菜单核对 · ")) info.append(node("small",control[7]));
+      if(control[7].startsWith("同样本 · ")){
+        info.append(node("small",control[7]));
+        if(localTab==="开始"&&characterSample.steps.some(([name])=>name===localLabel))
+          info.append(characterSteps());
+        if(localTab==="开始"&&paragraphSample.steps.some(([name])=>name===localLabel))
+          info.append(paragraphSteps());
+        if(localTab==="开始"&&listSample.steps.some(([name])=>name===localLabel))
+          info.append(listSteps());
+        if(localTab==="开始"&&galleryAreas.has(homeMenus[localLabel]?.[0]))
+          info.append(gallerySteps(localLabel));
+        if(localTab==="开始"&&painterSample.steps.some(([name])=>name===localLabel))
+          info.append(sampleSteps(painterSample,"展开格式刷与清除格式的样本和 "+painterSample.steps.length+" 项对照"));
+      }
+      info.append(detail);
+    }else target.textContent=localLabel||"—";
+    if(match==="状态不同"||match==="缺少入口")kind.className="off";
+    tr.append(source,target,kind,info);body.append(tr);
+  }
+  document.querySelector("tbody").replaceChildren(body);
+  $("hint").textContent="2026-12-27 至 28 日空白文档。点击本地按钮查看操作断言。转换与图片工具直接开放，保留文件权限。";
+  $("total").textContent="显示 "+results.length+" / "+ribbon.length+" 次主按钮出现";
+  $("empty").hidden=!!results.length;$("export").disabled=!results.length;$("grid").scrollTo(0,0);
+}
+function sampleSteps(sample = findSample, title = "展开两段原文和六步对照"){
+  const details=node("details");
+  details.className="sample-steps";
+  details.append(node("summary",title),node("pre",sample.text));
+  for(const [action,observed,local] of sample.steps){
+    const section=node("section");
+    if(observed.startsWith("差异 · ")) section.className="difference";
+    section.append(node("b",action),node("div","腾讯文档 · "+observed),node("div","AgentBuff Office · "+local));
+    details.append(section);
+  }
+  return details;
+}
+const galleryAreas=new Set(["开始 · 项目符号库","开始 · 数字编号库"]);
+function gallerySteps(label){
+  const bullet=label==="项目符号更多选项";
+  const steps=gallerySample.steps.filter(([group])=>(group==="项目符号")===bullet)
+    .map(([group,pos,preview,name,observed,expected])=>[name+" · "+group+" "+pos+" · "+preview,observed,expected]);
+  const text=gallerySample.text+"\n\n依次为字数、不计标点字数、字符数、不计空格字符数。"+
+    (bullet?"仅标字数的样式在腾讯端只核对了字数。":"逐级数字先测一级，逐级数字平齐用三级。更换编号格式后从第一级重新排。");
+  return sampleSteps({text,steps},"展开四段原文与 "+steps.length+" 个列表选项的计数");
+}
+function quickStyleSteps(){
+  const {text,steps}=quickStyleSample;
+  return sampleSteps({text:text+"\n\n光标在第二段。只选“项目”点要点，两端都只加粗这两个字。选中整段从要点切回正文仍保留加粗。未选中文字时，七个字符样式只预设输入字形。四种强调和参考样式已核对选区配色，其余配色和字体替代待核对。",steps},
+    "展开三段原文和 "+steps.length+" 项快速样式对照");
+}
+function listSteps(){
+  return sampleSteps(listSample,"展开列表与待办的原文、字数和字符数对照");
+}
+function paragraphSteps(){
+  return sampleSteps(paragraphSample,"展开跨段四字选区和 "+paragraphSample.steps.length+" 项段落格式对照");
+}
+function characterSteps(){
+  return sampleSteps(characterSample,"展开八字原文和 "+characterSample.steps.length+" 项字符格式对照");
+}
+function sampleEvidence(row,entries){
+  // Review and summary tasks also link to direct formatting buttons. Their
+  // workflow has not been exercised just because the formatting button was.
+  const checked=entries.filter(r=>{
+    if(!r[7].startsWith("同样本 · "))return false;
+    if(r[0]!=="文档")return true;
+    if(r[1]==="开始")return row[0].startsWith("文档开始栏的")&&row[1]===r[3];
+    if(["开始 · 字号","开始 · 上标下标","开始 · 下划线样式","开始 · 行距","开始 · 更多段落样式"].includes(r[1]))
+      return row[0].startsWith("文档开始栏的")&&homeMenus[row[1]]===r[1];
+    if(galleryAreas.has(r[1]))return row[0]==="文档开始栏的列表和段落"&&homeMenus[row[1]]?.[0]===r[1];
+    if(r[1].startsWith("划词快捷工具栏"))return row[1]===r[1];
+    return true;
+  });
+  if(!checked.length)return "待核对";
+  return "同样本实测 "+checked.length+"/"+entries.length+" 个入口 · "+[...new Set(checked.map(r=>r[7].slice(6)))].join("。");
+}
+const taskSamples = new Map(tasks.map(row => [
+  row, sampleEvidence(row, (byTask.get(row) ?? []).map(entry => entry.control).filter(Boolean)),
+]));
+function matchesTask(row,status){
+  if (status === "paired") return taskSamples.get(row) !== "待核对";
+  if (status === "unpaired") return taskSamples.get(row) === "待核对";
+  return !status || taskEvidence(row) === status;
+}
+function renderGaps(){
+  const terms=$("search").value.toLowerCase().trim().split(/\s+/);
+  const filter=$("gapFilter").value, area=$("area").value;
+  columns=["优先级","状态","模块","任务号","现状与差异","验收动作"];
+  results=gaps.filter(row=>(!area||row[2]===area)&&(!filter||row[0]===filter||row[1]===filter)
+    &&terms.every(term=>(row.join(" ")+" "+tasks[row[3]-1][1]).toLowerCase().includes(term)));
+  const head=node("tr");
+  for(const title of ["优先级与任务","现状与差异","验收动作"])head.append(node("th",title));
+  document.querySelector("thead").replaceChildren(head);
+  const body=document.createDocumentFragment();
+  for(const [priority,state,kind,id,description,action] of results){
+    const tr=node("tr"), key=node("td",priority+" · "+state+" · "+kind);
+    const jump=node("button","查看任务 "+id);
+    jump.onclick=()=>jumpTo(tasks[id-1],true);
+    key.append(node("small",tasks[id-1][1]),jump);
+    tr.append(key,node("td",description),node("td",action));
+    body.append(tr);
+  }
+  document.querySelector("tbody").replaceChildren(body);
+  $("hint").textContent="按场景归并。P1 优先核对日常编辑与权限，P2 按使用人群排期。待验项尚无充分证据。";
+  $("total").textContent="显示 "+results.length+" / "+gaps.length+" 条重点差异";
+  $("empty").hidden=!!results.length;$("export").disabled=!results.length;$("grid").scrollTo(0,0);
+}
+function render(){
+  if(view==="gaps")return renderGaps();
+  if(view==="ribbon")return renderRibbon();
+  if(view==="regions")return renderRegions();
+  const compare=view==="compare",area=$("area").value,filter=$("level").value;
+  document.body.classList.toggle("insert",compare&&topicMenus.has(area));
+  for(const btn of $("topics").children)btn.setAttribute("aria-pressed",String(btn.value===area));
+  const terms=$("search").value.toLowerCase().trim().split(/\s+/);
+  const rows=compare?tasks:rowsForEditor();
+  const eligible=rows.filter(r=>(!area||r[compare?0:1]===area)&&terms.every(q=>r.join(" ").toLowerCase().includes(q)));
+  const status=$("taskEvidence").value;
+  results=compare?eligible.filter(r=>matchesTask(r,status)):eligible.filter(r=>!filter||(filter==="menu"?r[7].startsWith("菜单核对 · "):filter==="sample"?r[7].startsWith("同样本 · "):filter==="pass"?r[6]:filter==="pending"?!r[6]:
+    filter==="guard"?r[5]==="仅验证禁用拦截":filter==="both"?r[5]==="已验证操作和禁用拦截":r[4]==="是"));
+  const yes=eligible.filter(r=>r[6]).length;
+  const guardOnly=eligible.filter(r=>r[5]==="仅验证禁用拦截").length;
+  $("counts").textContent=number(yes-guardOnly)+" 条已验证操作，"+number(guardOnly)+" 条仅验证禁用，"+number(eligible.length-yes)+" 条待补证";
+  $("total").textContent="显示 "+number(results.length)+" / "+number(rows.length)+" 条记录";
+  $("hint").textContent=filter==="menu"&&!compare?"2026-12-28 查看腾讯文档菜单，仅核对选项和预设值。保存、撤销与刷新仅在本地验证。":filter==="sample"&&!compare?"腾讯端为 2026-12-27 人工实测，本地为同内容的 Chromium 断言。结论限最后一列所列操作，未覆盖其他权限和文档。":compare?"本地断言仅覆盖所列控件。同样本实测表示两端核对过至少一个入口，权限、导出等条件需分别核验。":"采集状态只反映当时的选区和权限。采集时可用的入口也可能在协作时锁定。仅验证禁用的入口不计入成功执行。";
+  const section=sections.find(s=>s.title===area);
+  columns=compare?(section?["主题",...section.headers]:["主题","任务或操作","本地实现与核验","结果及待验项"]):headers;
+  const titles=compare?columns:["编辑器","区域","控件","采集时","本地操作","用例路径","腾讯端"];
+  const head=node("tr");for(const title of titles)head.append(node("th",title));
+  document.querySelector("thead").replaceChildren(head);
+  const fragment=document.createDocumentFragment(), shown=new Set();
+  for(const row of results){
+    const tr=node("tr");
+    if(compare){
+      row.forEach((v,i)=>{const td=node("td",v);if(i===row.length-1)td.colSpan=columns.length-i;tr.append(td)});
+      localEntry(row,tr.firstChild);
+      const sample=taskSamples.get(row);
+      if(sample!=="待核对"){
+        const quickStyle = row[0]==="文档开始栏的列表和段落" && row[1]==="更多样式" && quickStyleSample.steps.length;
+        tr.firstChild.append(node("small",quickStyle ? sample.split(" · ")[0] : sample));
+        if(quickStyle){
+          tr.lastChild.append(quickStyleSteps());
+          const {text,sequences}=quickStyleSample;
+          if(sequences.length)tr.lastChild.append(sampleSteps({
+            text:text+"\n\n前五组使用上述原文。后三组核对四行中英混排文字与 Word 导出，导入回归使用自建文件。",
+            steps:sequences
+          },"展开字符样式的 "+sequences.length+" 组连续操作"));
+        }
+        if(row[0]==="在线文档"&&["底栏四种字数统计","查找、上下匹配、替换、全部替换"].includes(row[1]))
+          tr.lastChild.append(sampleSteps());
+        if((row[0].startsWith("文档开始栏的")&&characterSample.steps.some(([name])=>name===row[1]))||
+            row[1].startsWith("划词快捷工具栏"))
+          tr.lastChild.append(characterSteps());
+        if(row[0].startsWith("文档开始栏的")&&paragraphSample.steps.some(([name])=>name===row[1]))
+          tr.lastChild.append(paragraphSteps());
+        if(row[0].startsWith("文档开始栏的")&&listSample.steps.some(([name])=>name===row[1]))
+          tr.lastChild.append(listSteps());
+        if(row[0]==="文档开始栏的列表和段落"&&galleryAreas.has(homeMenus[row[1]]?.[0]))
+          tr.lastChild.append(gallerySteps(row[1]));
+        if(row[0].startsWith("文档开始栏的")&&painterSample.steps.some(([name])=>name===row[1]))
+          tr.lastChild.append(sampleSteps(painterSample,"展开格式刷与清除格式的样本和 "+painterSample.steps.length+" 项对照"));
+        if(row[1]==="全文调整"||row[1]==="效率工具"){
+          const text=adjustmentSample.text;
+          const tab=row[1]==="全文调整"?"开始":"效率工具";
+          const steps=adjustmentSample.steps.filter(([name])=>name.startsWith(tab+" → "));
+          const differences=steps.filter(([,observed])=>observed.startsWith("差异 · ")).length;
+          tr.lastChild.append(sampleSteps({text,steps},"展开全文调整原文和 "+steps.length+" 项对照"+(differences?" · "+differences+" 项差异":"")));
+        }
+      }
+      const topic=sections.find(s=>s.title===row[0]);
+      if(topic?.sources.length&&!shown.has(topic.title)){
+        shown.add(topic.title);
+        const list=node("details");
+        list.append(node("summary","本主题公开资料 · "+topic.sources.length));
+        for(const {label,href} of topic.sources){
+          const link=node("a",label+" ↗");link.href=href;link.target="_blank";link.rel="noopener noreferrer";list.append(link);
+        }
+        tr.firstChild.append(list);
+      }
+    }else{
+      const [kind,area,pos,label,disabled,verificationType,evidence]=row;
+      const areaCell=node("td",area);areaCell.append(node("small",typeof pos==="number"?"第 "+pos+" 项":pos));
+      const state=node("td",disabled==="未采集"?"未采集":disabled==="是"?"禁用":"未禁用");if(disabled==="是")state.className="off";
+      const verification=node("td",verificationType.includes("拦截")?verificationType:evidence?"有断言":"未标注");verification.className=evidence?"verified":"missing";
+      const control=node("td",label);
+      for(const task of byEntry.get(keyFor(row))??[]){
+        const link=node("button","对照 · "+task[1]);
+        link.className="related";
+        link.type="button";
+        link.onclick=()=>jumpTo(task,true);
+        control.append(link);
+      }
+      tr.append(node("td",kind),areaCell,control,state,verification,node("td",evidence||"—"),node("td",row[7]));
+    }
+    fragment.append(tr);
+  }
+  document.querySelector("tbody").replaceChildren(fragment);
+  $("empty").hidden=!!results.length;$("export").disabled=!results.length;$("grid").scrollTo(0,0);
+}
+$("reset").onclick=()=>reset();
+$("search").oninput=$("gapFilter").onchange=$("match").onchange=$("area").onchange=$("level").onchange=$("coverage").onchange=$("taskEvidence").onchange=render;
+$("export").onclick=()=>{
+  const quote=v=>'"'+(/^\s*[=+@-]/.test(v)?"'":"")+v.replaceAll('"','""')+'"';
+  const exportHeaders=view!=="compare"?columns:[...columns,"对应本地入口","本地入口用例","本地入口核验状态","本主题公开资料","腾讯端同条件验证"];
+  const records=results.map(row=>{
+    if(view!=="compare")return row;
+    const entries=(byTask.get(row)??[]).map(e=>e.control).filter(Boolean);
+    const sources=sections.find(s=>s.title===row[0])?.sources??[];
+    return [...columns.map((_,i)=>row[i]??""),entries.map(c=>[c[0],c[1],c[3]].join(" → ")).join("；"),
+      entries.map(c=>c[5].includes("拦截")?c[5]+" · "+c[6]:c[6]||"未关联逐项断言").join("；"),$("taskEvidence").querySelector('[value="'+taskEvidence(row)+'"]').textContent,
+      sources.map(s=>s.href).join("、"),taskSamples.get(row)];
+  });
+  const csv=[exportHeaders,...records].map(r=>r.map(v=>quote(String(v))).join(",")).join("\r\n");
+  const url=URL.createObjectURL(new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"}));
+  const link=node("a");link.href=url;link.download="agentbuff-"+view+".csv";link.click();setTimeout(()=>URL.revokeObjectURL(url),500);
+};
+reset();
+</script></html>

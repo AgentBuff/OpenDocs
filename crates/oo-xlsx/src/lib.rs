@@ -7,6 +7,13 @@
 //! import report; unsupported model attributes fail export instead of being silently discarded.
 
 mod archive;
+mod charts;
+mod media;
+mod pivots;
+pub use media::XlsxAsset;
+mod hyperlinks;
+mod notes;
+pub use notes::XlsxNote;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -33,6 +40,9 @@ const STYLES: &str = "xl/styles.xml";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct XlsxImportResult {
+    /// Plain text notes are collaboration metadata, never snapshot cells.
+    pub notes: Vec<XlsxNote>,
+    pub assets: BTreeMap<String, XlsxAsset>,
     pub model: SpreadsheetModel,
     /// ZIP parts intentionally not consumed by this minimal adapter (comments, drawings, styles,
     /// charts, external links, and arbitrary vendor extensions). They are never silently claimed
@@ -119,9 +129,9 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<SpreadsheetModel, XlsxError> {
 pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError> {
     let mut archive = ImportArchive::new(Cursor::new(bytes))?;
     let all_parts = archive
-        .file_names()
+        .file_names()?
+        .into_iter()
         .filter(|name| !name.ends_with('/'))
-        .map(str::to_string)
         .collect::<Vec<_>>();
     let mut unique_parts = BTreeSet::new();
     for part in &all_parts {
@@ -163,8 +173,10 @@ pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError
         .map(style_unsupported_parts)
         .unwrap_or_default();
 
+    let mut assets = BTreeMap::new();
     let mut sheets = Vec::with_capacity(workbook.len());
     let mut embedded_unsupported = Vec::new();
+    let mut notes = Vec::new();
     let mut consumed = BTreeSet::from([
         CONTENT_TYPES.to_string(),
         ROOT_RELS.to_string(),
@@ -178,6 +190,30 @@ pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError
         consumed.insert(STYLES.to_string());
     }
 
+    // Native hyperlinks can refer to later sheets.
+    let mut allocated = BTreeSet::new();
+    let mut sheet_ids = HashMap::new();
+    let mut ids_by_position = Vec::new();
+    for (position, sheet) in workbook.iter().enumerate() {
+        let mut id = format!("sheet-{}", sheet.sheet_id);
+        if id == "sheet-" {
+            id = format!("sheet-{}", position + 1);
+        }
+        while !allocated.insert(id.clone()) {
+            id.push_str("-copy");
+        }
+        ids_by_position.push(id.clone());
+        // Preserve imports with duplicate display names but never guess a link target.
+        sheet_ids
+            .entry(sheet.name.clone())
+            .and_modify(|value: &mut String| value.clear())
+            .or_insert(id);
+    }
+    let pivot_ids: Vec<_> = workbook
+        .iter()
+        .zip(&ids_by_position)
+        .map(|(s, id)| (s.sheet_id.clone(), id.clone()))
+        .collect();
     for (position, sheet) in workbook.iter().enumerate() {
         let target = relationships.get(&sheet.relationship_id).ok_or_else(|| {
             XlsxError::InvalidPart(format!(
@@ -194,23 +230,39 @@ pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError
         let target = normalize_target(&target.target)?;
         let xml = read_part(&mut archive, &target)?;
         consumed.insert(target.clone());
-        embedded_unsupported.extend(worksheet_unsupported_parts(&target, &xml));
-        let mut id = format!("sheet-{}", sheet.sheet_id);
-        if id == "sheet-" {
-            id = format!("sheet-{}", position + 1);
-        }
-        while sheets.iter().any(|existing: &SheetModel| existing.id == id) {
-            id.push_str("-copy");
-        }
+        let id = ids_by_position[position].clone();
         let mut metadata = parse_worksheet_metadata(&xml, &differential_styles)?;
         metadata.visibility = sheet.visibility;
         let cells = parse_worksheet(&xml, &shared_strings, &styles)?;
-        sheets.push(SheetModel {
+        let mut parsed = SheetModel {
             id,
             name: sheet.name.clone(),
             cells,
             metadata,
-        });
+        };
+        notes::read(&mut archive, &target, &parsed.id, &mut consumed, &mut notes)?;
+        hyperlinks::read(
+            &mut archive,
+            &target,
+            &xml,
+            &mut parsed,
+            &sheet_ids,
+            &mut consumed,
+            &mut embedded_unsupported,
+        )?;
+        let n = position + 1;
+        let chart_drawing = target == format!("xl/worksheets/sheet{n}.xml")
+            && String::from_utf8_lossy(&xml).contains(charts::DRAWING)
+            && String::from_utf8_lossy(&xml).matches("<drawing").count() == 1
+            && charts::read(&mut archive, n, &mut parsed, &mut consumed, &mut assets)?;
+        let pivot_extension = pivots::read(&xml, &pivot_ids, &mut parsed)?;
+        embedded_unsupported.extend(worksheet_unsupported_parts(
+            &target,
+            &xml,
+            chart_drawing,
+            pivot_extension,
+        ));
+        sheets.push(parsed);
     }
     let (named_ranges, named_range_losses) = parse_named_ranges(&workbook_xml, &sheets)?;
     embedded_unsupported.extend(named_range_losses);
@@ -248,23 +300,30 @@ pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError
             .then(left.reason.cmp(&right.reason))
     });
     unsupported_parts.dedup();
+    notes::validate(&model, &notes)?;
     Ok(XlsxImportResult {
+        notes,
+        assets,
         model,
         ignored_parts,
         unsupported_parts,
     })
 }
 
-fn worksheet_unsupported_parts(part: &str, bytes: &[u8]) -> Vec<XlsxUnsupportedPart> {
+fn worksheet_unsupported_parts(
+    part: &str,
+    bytes: &[u8],
+    chart_drawing: bool,
+    pivot_extension: bool,
+) -> Vec<XlsxUnsupportedPart> {
     let xml = String::from_utf8_lossy(bytes);
     let checks = [
         ("<drawing", "worksheet drawings/images are not imported"),
         (
             "<legacyDrawing",
-            "legacy drawings/comments are not imported",
+            "legacy drawing layout and comment formatting are not imported",
         ),
         ("<tableParts", "structured table semantics are not modeled"),
-        ("<hyperlinks", "worksheet hyperlinks are not modeled"),
         ("<sheetProtection", "worksheet protection is not modeled"),
         ("<extLst", "worksheet extension semantics are not modeled"),
         ("<top10", "top-10 filter predicates are not modeled"),
@@ -281,7 +340,10 @@ fn worksheet_unsupported_parts(part: &str, bytes: &[u8]) -> Vec<XlsxUnsupportedP
     ];
     checks
         .into_iter()
-        .filter(|(needle, _)| xml.contains(needle))
+        .filter(|(needle, _)| {
+            !(*needle == "<drawing" && chart_drawing || *needle == "<extLst" && pivot_extension)
+                && xml.contains(needle)
+        })
         .map(|(_, reason)| XlsxUnsupportedPart {
             part: part.to_string(),
             reason: reason.into(),
@@ -298,9 +360,21 @@ pub fn inspect_xlsx(bytes: &[u8]) -> Result<XlsxLossReport, XlsxError> {
 
 /// Preflight canonical content that cannot currently be emitted losslessly.
 pub fn inspect_xlsx_model(model: &SpreadsheetModel) -> XlsxLossReport {
+    inspect_model(model, false)
+}
+
+fn inspect_model(model: &SpreadsheetModel, with_assets: bool) -> XlsxLossReport {
     let mut unsupported = Vec::new();
     for sheet in &model.sheets {
-        for media in &sheet.metadata.media {
+        for chart in &sheet.metadata.charts {
+            if let Some(reason) = charts::check(chart) {
+                unsupported.push(XlsxUnsupportedPart {
+                    part: format!("sheet:{}#chart:{}", sheet.id, chart.id),
+                    reason: reason.into(),
+                });
+            }
+        }
+        for media in sheet.metadata.media.iter().filter(|_| !with_assets) {
             unsupported.push(XlsxUnsupportedPart {
                 part: format!("sheet:{}#media:{}", sheet.id, media.id),
                 reason:
@@ -309,7 +383,26 @@ pub fn inspect_xlsx_model(model: &SpreadsheetModel) -> XlsxLossReport {
             });
         }
         for cell in &sheet.cells {
-            if !cell.attrs.is_empty() {
+            let internal = cell.internal_link().is_some_and(|link| {
+                model
+                    .sheets
+                    .iter()
+                    .find(|s| s.id == link.sheet_id)
+                    .is_some_and(|target| {
+                        model
+                            .sheets
+                            .iter()
+                            .filter(|s| s.name.eq_ignore_ascii_case(&target.name))
+                            .count()
+                            == 1
+                    })
+            });
+            let link_attrs = if cell.hyperlink().is_some() || internal {
+                1 + usize::from(cell.link_tooltip().is_some())
+            } else {
+                0
+            };
+            if cell.attrs.len() > link_attrs {
                 unsupported.push(XlsxUnsupportedPart {
                     part: format!("sheet:{}#cell:{}:{}", sheet.id, cell.row, cell.column),
                     reason: "opaque cell attrs have no OOXML mapping".into(),
@@ -463,8 +556,8 @@ fn parse_named_ranges(
                     ));
                 }
             }
-            Event::Text(text) if current.is_some() => {
-                current.as_mut().unwrap().2.push_str(&text.unescape()?)
+            text @ (Event::Text(_) | Event::GeneralRef(_)) if current.is_some() => {
+                current.as_mut().unwrap().2.push_str(&oo_xml::text(&text)?)
             }
             Event::End(event) if event.local_name().as_ref() == b"definedName" => {
                 let Some((name, local_index, target)) = current.take() else {
@@ -513,9 +606,25 @@ fn parse_named_ranges(
 
 /// Export the supported SpreadsheetModel range as a valid minimal XLSX package.
 pub fn write_xlsx(model: &SpreadsheetModel) -> Result<Vec<u8>, XlsxError> {
+    write_xlsx_with_assets(model, &BTreeMap::new())
+}
+
+pub fn write_xlsx_with_assets(
+    model: &SpreadsheetModel,
+    assets: &BTreeMap<String, XlsxAsset>,
+) -> Result<Vec<u8>, XlsxError> {
+    write_xlsx_with_notes(model, assets, &[])
+}
+
+pub fn write_xlsx_with_notes(
+    model: &SpreadsheetModel,
+    assets: &BTreeMap<String, XlsxAsset>,
+    notes: &[XlsxNote],
+) -> Result<Vec<u8>, XlsxError> {
+    notes::validate(model, notes)?;
     ArtifactEnvelope::new("xlsx-adapter", ArtifactPayload::Spreadsheet(model.clone()))
         .validate()?;
-    if let Some(first) = inspect_xlsx_model(model).unsupported.first() {
+    if let Some(first) = inspect_model(model, !assets.is_empty()).unsupported.first() {
         return Err(XlsxError::UnsupportedFeature(format!(
             "{}: {}",
             first.part, first.reason
@@ -526,29 +635,14 @@ pub fn write_xlsx(model: &SpreadsheetModel) -> Result<Vec<u8>, XlsxError> {
             "XLSX 至少需要一个 worksheet".into(),
         ));
     }
-    for sheet in &model.sheets {
-        if !sheet.metadata.media.is_empty() {
-            return Err(XlsxError::UnsupportedFeature(format!(
-                "sheet {} 包含当前 XLSX adapter 尚未可逆导出的媒体",
-                sheet.id
-            )));
-        }
-    }
     let mut shared = BTreeMap::<String, usize>::new();
     for sheet in &model.sheets {
         for cell in &sheet.cells {
-            if cell.attrs.is_empty() {
-                if let Some(Value::String(value)) = &cell.value {
-                    if cell.formula.is_none() {
-                        let next = shared.len();
-                        shared.entry(value.clone()).or_insert(next);
-                    }
+            if let Some(Value::String(value)) = &cell.value {
+                if cell.formula.is_none() {
+                    let next = shared.len();
+                    shared.entry(value.clone()).or_insert(next);
                 }
-            } else {
-                return Err(XlsxError::UnsupportedFeature(format!(
-                    "sheet {} cell ({},{}) attrs",
-                    sheet.id, cell.row, cell.column
-                )));
             }
         }
     }
@@ -596,7 +690,7 @@ pub fn write_xlsx(model: &SpreadsheetModel) -> Result<Vec<u8>, XlsxError> {
     let mut parts = vec![
         (
             CONTENT_TYPES.to_string(),
-            content_types_xml(model.sheets.len(), !shared.is_empty(), has_styles),
+            content_types_xml(&model.sheets, !shared.is_empty(), has_styles, notes),
         ),
         (ROOT_RELS.to_string(), root_relationships_xml()),
         (WORKBOOK.to_string(), workbook_xml(model)),
@@ -615,21 +709,57 @@ pub fn write_xlsx(model: &SpreadsheetModel) -> Result<Vec<u8>, XlsxError> {
         ));
     }
     for (index, sheet) in model.sheets.iter().enumerate() {
+        let sheet_notes: Vec<_> = notes.iter().filter(|n| n.sheet_id == sheet.id).collect();
         parts.push((
             format!("xl/worksheets/sheet{}.xml", index + 1),
             worksheet_xml(
                 sheet,
+                &model.sheets,
                 &shared_lookup,
                 &style_lookup,
                 &differential_style_lookup,
+                !sheet_notes.is_empty(),
             )?,
         ));
+        let drawing = (!sheet.metadata.charts.is_empty() || !sheet.metadata.media.is_empty())
+            .then_some(index + 1);
+        let mut rels = hyperlinks::relationships(sheet, drawing);
+        if !sheet_notes.is_empty() {
+            notes::append(&mut parts, index + 1, &sheet_notes, &mut rels);
+        }
+        if let Some(xml) = rels {
+            parts.push((
+                format!("xl/worksheets/_rels/sheet{}.xml.rels", index + 1),
+                xml,
+            ));
+        }
+        charts::append(
+            &mut parts,
+            index + 1,
+            sheet,
+            &media::entries(sheet, assets)?,
+        )?;
     }
 
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in parts {
         archive.start_file(name, SimpleFileOptions::default())?;
         archive.write_all(content.as_bytes())?;
+    }
+    let mut total = 0usize;
+    for (index, sheet) in model.sheets.iter().enumerate() {
+        for (i, item) in sheet.metadata.media.iter().enumerate() {
+            let bytes = &assets[&item.target].bytes;
+            total = total.saturating_add(bytes.len());
+            if total > 192 * 1024 * 1024 {
+                return Err(XlsxError::ResourceLimit("工作簿中的媒体超过 192 MB".into()));
+            }
+            archive.start_file(
+                media::part(item, index + 1, i + 1)?,
+                SimpleFileOptions::default(),
+            )?;
+            archive.write_all(bytes)?;
+        }
     }
     Ok(archive.finish()?.into_inner())
 }
@@ -656,8 +786,22 @@ fn normalize_interchange_model(model: &SpreadsheetModel) -> SpreadsheetModel {
         .collect();
     for (index, sheet) in normalized.sheets.iter_mut().enumerate() {
         sheet.id = format!("sheet-{}", index + 1);
+        for p in &mut sheet.metadata.pivots {
+            if let Some(id) = sheet_ids.get(&p.source.sheet_id) {
+                p.source.sheet_id = id.clone();
+            }
+        }
         sheet.cells.sort_by_key(|cell| (cell.row, cell.column));
         for cell in &mut sheet.cells {
+            if let Some(mut link) = cell.internal_link() {
+                if let Some(id) = sheet_ids.get(&link.sheet_id) {
+                    link.sheet_id = id.clone();
+                    cell.attrs.insert(
+                        oo_schema::CELL_INTERNAL_LINK.into(),
+                        serde_json::json!(link),
+                    );
+                }
+            }
             if let Some(family) = cell
                 .style
                 .as_mut()
@@ -730,6 +874,7 @@ struct WorkbookSheet {
 
 #[derive(Debug, Clone)]
 struct Relationship {
+    kind: Option<String>,
     target: String,
     external: bool,
 }
@@ -748,7 +893,7 @@ fn read_part<R: Read + std::io::Seek>(
 ) -> Result<Vec<u8>, XlsxError> {
     archive
         .read_xml_part(name)?
-        .ok_or_else(|| XlsxError::Zip(zip::result::ZipError::FileNotFound))
+        .ok_or(XlsxError::Zip(zip::result::ZipError::FileNotFound))
 }
 
 fn normalize_target(target: &str) -> Result<String, XlsxError> {
@@ -892,7 +1037,14 @@ fn parse_relationships(bytes: &[u8]) -> Result<HashMap<String, Relationship>, Xl
                 let external = attr(&event, "TargetMode")
                     .is_some_and(|mode| mode.eq_ignore_ascii_case("External"));
                 if relationships
-                    .insert(id.clone(), Relationship { target, external })
+                    .insert(
+                        id.clone(),
+                        Relationship {
+                            target,
+                            external,
+                            kind: attr(&event, "Type"),
+                        },
+                    )
                     .is_some()
                 {
                     return Err(XlsxError::InvalidPart(format!("Relationship {id} 重复")));
@@ -921,8 +1073,8 @@ fn parse_shared_strings(bytes: &[u8]) -> Result<Vec<String>, XlsxError> {
                 current.clear();
             }
             Event::Start(event) if event.local_name().as_ref() == b"t" && in_si => in_text = true,
-            Event::Text(text) if in_text => {
-                let text = text.unescape()?;
+            text @ (Event::Text(_) | Event::GeneralRef(_)) if in_text => {
+                let text = oo_xml::text(&text)?;
                 current.push_str(&text);
             }
             Event::CData(text) if in_text => current.push_str(&String::from_utf8_lossy(&text)),
@@ -1721,8 +1873,10 @@ fn parse_data_validations(bytes: &[u8]) -> Result<Vec<oo_schema::DataValidationR
                     draft.field = 2;
                 }
             }
-            Event::Text(text) if draft.as_ref().is_some_and(|draft| draft.field > 0) => {
-                let text = text.unescape()?.into_owned();
+            text @ (Event::Text(_) | Event::GeneralRef(_))
+                if draft.as_ref().is_some_and(|draft| draft.field > 0) =>
+            {
+                let text = oo_xml::text(&text)?.into_owned();
                 let draft = draft.as_mut().unwrap();
                 if draft.field == 1 {
                     draft.first.push_str(&text);
@@ -1843,8 +1997,14 @@ fn parse_conditional_formats(
                     draft.in_formula = true;
                 }
             }
-            Event::Text(text) if draft.as_ref().is_some_and(|draft| draft.in_formula) => {
-                draft.as_mut().unwrap().formula.push_str(&text.unescape()?);
+            text @ (Event::Text(_) | Event::GeneralRef(_))
+                if draft.as_ref().is_some_and(|draft| draft.in_formula) =>
+            {
+                draft
+                    .as_mut()
+                    .unwrap()
+                    .formula
+                    .push_str(&oo_xml::text(&text)?);
             }
             Event::End(event) if event.local_name().as_ref() == b"formula" => {
                 if let Some(draft) = draft.as_mut() {
@@ -2037,8 +2197,8 @@ fn parse_worksheet(
             Event::Start(event) if event.local_name().as_ref() == b"t" && in_inline => {
                 text_field = Some(CellTextField::Inline)
             }
-            Event::Text(text) => {
-                let text = text.unescape()?;
+            text @ (Event::Text(_) | Event::GeneralRef(_)) => {
+                let text = oo_xml::text(&text)?;
                 append_cell_text(&mut current, text_field, &text)
             }
             Event::CData(text) => {
@@ -2147,11 +2307,11 @@ fn translate_shared_formula(formula: &str, row_delta: i64, column_delta: i64) ->
         while chars.get(index).is_some_and(|c| c.is_ascii_digit()) {
             index += 1;
         }
-        let identifier_before =
-            start > 0 && chars[start - 1].is_ascii_alphanumeric() && chars[start - 1] != '!';
+        let identifier_before = start > 0
+            && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '_' | '.'));
         let identifier_after = chars
             .get(index)
-            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(*c, '_' | '!' | '('));
+            .is_some_and(|c| c.is_alphanumeric() || matches!(*c, '_' | '.' | '!' | '('));
         if digits_start == index || identifier_before || identifier_after {
             out.extend(chars[start..index].iter());
             continue;
@@ -2333,7 +2493,7 @@ fn attr(event: &BytesStart<'_>, name: &str) -> Option<String> {
         (attribute.key.local_name().as_ref() == name.as_bytes())
             .then(|| {
                 attribute
-                    .unescape_value()
+                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                     .ok()
                     .map(|value| value.into_owned())
             })
@@ -2350,11 +2510,40 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn content_types_xml(sheet_count: usize, has_shared_strings: bool, has_styles: bool) -> String {
+fn content_types_xml(
+    sheets: &[SheetModel],
+    has_shared_strings: bool,
+    has_styles: bool,
+    notes: &[XlsxNote],
+) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>"#,
     );
-    for index in 1..=sheet_count {
+    if !notes.is_empty() {
+        xml.push_str(r#"<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>"#);
+        for (index, sheet) in sheets.iter().enumerate() {
+            if notes.iter().any(|n| n.sheet_id == sheet.id) {
+                let _ = write!(
+                    xml,
+                    r#"<Override PartName="/xl/comments{}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>"#,
+                    index + 1
+                );
+            }
+        }
+    }
+    charts::content_types(&mut xml, sheets);
+    if sheets.iter().any(|sheet| !sheet.metadata.media.is_empty()) {
+        for (ext, ty) in [
+            ("png", "image/png"),
+            ("jpeg", "image/jpeg"),
+            ("gif", "image/gif"),
+            ("webp", "image/webp"),
+            ("bin", "application/octet-stream"),
+        ] {
+            let _ = write!(xml, r#"<Default Extension="{ext}" ContentType="{ty}"/>"#);
+        }
+    }
+    for index in 1..=sheets.len() {
         let _ = write!(xml, "<Override PartName=\"/xl/worksheets/sheet{index}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
     }
     if has_shared_strings {
@@ -2492,9 +2681,11 @@ fn shared_strings_xml(shared: &BTreeMap<String, usize>) -> String {
 
 fn worksheet_xml(
     sheet: &SheetModel,
+    sheets: &[SheetModel],
     shared: &HashMap<&str, usize>,
     styles: &HashMap<String, usize>,
     differential_styles: &HashMap<String, usize>,
+    has_notes: bool,
 ) -> Result<String, XlsxError> {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
@@ -2654,6 +2845,14 @@ fn worksheet_xml(
         differential_styles,
     )?;
     append_data_validations(&mut xml, &sheet.metadata.data_validations);
+    hyperlinks::append_xml(&mut xml, sheet, sheets);
+    if !sheet.metadata.charts.is_empty() || !sheet.metadata.media.is_empty() {
+        xml.push_str(charts::DRAWING);
+    }
+    if has_notes {
+        xml.push_str(notes::DRAWING);
+    }
+    pivots::append(&mut xml, sheet, sheets)?;
     xml.push_str("</worksheet>");
     Ok(xml)
 }
@@ -3125,7 +3324,8 @@ fn append_value(
     Ok(())
 }
 
-fn column_name(mut column: u32) -> String {
+/// Converts a zero-based worksheet column to its A1 column label.
+pub fn column_name(mut column: u32) -> String {
     let mut name = String::new();
     loop {
         name.insert(0, (b'A' + (column % 26) as u8) as char);
@@ -3140,6 +3340,33 @@ fn column_name(mut column: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_round_trip_as_plain_text_without_mutating_cells() {
+        let book = fixture_model();
+        let note = XlsxNote {
+            sheet_id: book.sheets[0].id.clone(),
+            row: 43,
+            column: 26,
+            text: "核对 <预算> & 付款\n@李明".into(),
+        };
+        let bytes =
+            write_xlsx_with_notes(&book, &BTreeMap::new(), std::slice::from_ref(&note)).unwrap();
+        let imported = read_xlsx_with_report(&bytes).unwrap();
+        assert_eq!(imported.notes.len(), 1);
+        assert_eq!(
+            imported.notes[0],
+            XlsxNote {
+                sheet_id: imported.model.sheets[0].id.clone(),
+                ..note.clone()
+            }
+        );
+        assert_eq!(
+            imported.model,
+            read_xlsx(&write_xlsx(&book).unwrap()).unwrap()
+        );
+        assert!(write_xlsx_with_notes(&book, &BTreeMap::new(), &[note.clone(), note]).is_err());
+    }
 
     fn fixture_model() -> SpreadsheetModel {
         SpreadsheetModel {
@@ -3188,6 +3415,202 @@ mod tests {
             archive.write_all(content.as_bytes()).unwrap();
         }
         archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn web_hyperlinks_round_trip_as_native_relationships_with_or_without_charts() {
+        let mut model = fixture_model();
+        let target = "https://example.org/季度?q=2026&k=1#data";
+        for index in [0, 1, 2] {
+            model.sheets[0].cells[index].attrs.insert(
+                oo_schema::CELL_HYPERLINK.into(),
+                Value::String(target.into()),
+            );
+        }
+        model.sheets[0].cells[1].attrs.insert(
+            oo_schema::CELL_LINK_TOOLTIP.into(),
+            serde_json::json!("指标 <含税> & \"季度\""),
+        );
+        for drawing in [false, true] {
+            if drawing {
+                model.sheets[0]
+                    .metadata
+                    .charts
+                    .push(oo_schema::SpreadsheetChart {
+                        id: "chart-1".into(),
+                        title: "销售".into(),
+                        chart_type: oo_schema::SpreadsheetChartType::Line,
+                        range: GridRange {
+                            start_row: 0,
+                            end_row: 3,
+                            start_column: 0,
+                            end_column: 2,
+                        },
+                        series_in_rows: false,
+                        show_legend: true,
+                        show_data_labels: true,
+                        frame: None,
+                    });
+            }
+            let bytes = write_xlsx(&model).unwrap();
+            let imported = read_xlsx(&bytes).unwrap();
+            assert_eq!(imported.sheets[0].cells, model.sheets[0].cells);
+            assert_eq!(
+                imported.sheets[0].metadata.charts,
+                model.sheets[0].metadata.charts
+            );
+            let mut archive = ImportArchive::new(Cursor::new(bytes)).unwrap();
+            let rels = String::from_utf8(
+                read_part(&mut archive, "xl/worksheets/_rels/sheet1.xml.rels").unwrap(),
+            )
+            .unwrap();
+            assert_eq!(rels.matches("TargetMode=\"External\"").count(), 3);
+            assert!(rels.contains("q=2026&amp;k=1#data"));
+        }
+    }
+
+    #[test]
+    fn internal_links_round_trip_forward_references_and_external_links() {
+        let mut model = fixture_model();
+        model.sheets.push(SheetModel {
+            id: "dest".into(),
+            name: "Data & O'Brien!".into(),
+            ..Default::default()
+        });
+        let target = oo_schema::SheetLink {
+            sheet_id: "dest".into(),
+            range: GridRange {
+                start_row: 1,
+                start_column: 2,
+                end_row: 10,
+                end_column: 3,
+            },
+        };
+        model.sheets[0].cells[0].attrs.insert(
+            oo_schema::CELL_INTERNAL_LINK.into(),
+            serde_json::json!(target),
+        );
+        model.sheets[0].cells[0].attrs.insert(
+            oo_schema::CELL_LINK_TOOLTIP.into(),
+            serde_json::json!("本表目录"),
+        );
+        model.sheets[0].cells[1].attrs.insert(
+            oo_schema::CELL_HYPERLINK.into(),
+            serde_json::json!("https://example.org"),
+        );
+        let bytes = write_xlsx(&model).unwrap();
+        let imported = read_xlsx(&bytes).unwrap();
+        assert_eq!(imported.sheets[0].cells[0].link_tooltip(), Some("本表目录"));
+        assert_eq!(
+            imported.sheets[0].cells[0].internal_link(),
+            Some(oo_schema::SheetLink {
+                sheet_id: imported.sheets[1].id.clone(),
+                ..target
+            })
+        );
+        assert_eq!(
+            imported.sheets[0].cells[1].hyperlink(),
+            Some("https://example.org")
+        );
+    }
+
+    #[test]
+    fn foreign_hyperlinks_are_filtered_and_unsupported_targets_reported() {
+        let parts = [
+            (CONTENT_TYPES, "<Types/>"),
+            (ROOT_RELS, "<Relationships/>"),
+            (
+                WORKBOOK,
+                r#"<workbook xmlns:r="urn:r"><sheets><sheet name="Data" sheetId="1" r:id="s"/></sheets></workbook>"#,
+            ),
+            (
+                WORKBOOK_RELS,
+                r#"<Relationships><Relationship Id="s" Target="worksheets/tab.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/tab.xml",
+                r#"<worksheet xmlns:r="urn:r"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row></sheetData><hyperlinks><hyperlink ref="A1" r:id="ok" tooltip="   "/><hyperlink ref="B1" r:id="bad" tooltip="不应保留"/></hyperlinks></worksheet>"#,
+            ),
+            (
+                "xl/worksheets/_rels/tab.xml.rels",
+                r#"<Relationships><Relationship Id="ok" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" TargetMode="External" Target="https://example.org/"/><Relationship Id="bad" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" TargetMode="External" Target="javascript:alert(1)"/></Relationships>"#,
+            ),
+        ];
+        let bytes = zip_with_parts(&parts);
+        let result = read_xlsx_with_report(&bytes).unwrap();
+        assert_eq!(
+            result.model.sheets[0].cells[0].hyperlink(),
+            Some("https://example.org/")
+        );
+        assert_eq!(result.model.sheets[0].cells[1].hyperlink(), None);
+        for cell in &result.model.sheets[0].cells {
+            assert!(!cell.attrs.contains_key(oo_schema::CELL_LINK_TOOLTIP));
+        }
+        assert!(result
+            .unsupported_parts
+            .iter()
+            .any(|part| part.reason.contains("hyperlink")));
+        assert!(read_xlsx(&bytes).is_err());
+    }
+
+    #[test]
+    fn native_charts_round_trip_live_ranges_on_multiple_sheets() {
+        use oo_schema::{SpreadsheetChart, SpreadsheetChartType::*};
+        let mut model = fixture_model();
+        let sheet = &mut model.sheets[0];
+        sheet.name = "Data & O'Brien".into();
+        for (i, chart_type) in [Column, Bar, Line, Area, Pie, Donut, Scatter]
+            .into_iter()
+            .enumerate()
+        {
+            sheet.metadata.charts.push(SpreadsheetChart {
+                id: format!("chart-{i}"),
+                title: format!("销售 & 利润 <{i}>"),
+                chart_type,
+                range: GridRange {
+                    start_row: 0,
+                    start_column: 0,
+                    end_row: 3,
+                    end_column: 2,
+                },
+                series_in_rows: i % 2 == 1,
+                show_legend: i % 2 == 0,
+                show_data_labels: i % 3 == 0,
+                frame: (i % 2 == 0).then_some(oo_schema::SpreadsheetChartFrame {
+                    x: 201 + i as u32,
+                    y: 333_350,
+                    width: 501,
+                    height: 290,
+                }),
+            });
+        }
+        let mut other = sheet.clone();
+        other.name = "第二页".into();
+        other.id = "sheet-2".into();
+        other.metadata.charts.truncate(1);
+        model.sheets.push(other);
+        let bytes = write_xlsx(&model).unwrap();
+        let imported = read_xlsx_with_report(&bytes).unwrap();
+        assert!(
+            imported.unsupported_parts.is_empty(),
+            "{:?}",
+            imported.unsupported_parts
+        );
+        for (actual, expected) in imported.model.sheets.iter().zip(&model.sheets) {
+            assert_eq!(actual.metadata.charts, expected.metadata.charts);
+        }
+        let mut archive = ImportArchive::new(Cursor::new(&bytes)).unwrap();
+        let column =
+            String::from_utf8(read_part(&mut archive, "xl/charts/chart1_1.xml").unwrap()).unwrap();
+        let drawing =
+            String::from_utf8(read_part(&mut archive, "xl/drawings/drawing1.xml").unwrap())
+                .unwrap();
+        assert!(drawing.contains(r#"<xdr:absoluteAnchor><xdr:pos x="1914525" y="3175158750"/><xdr:ext cx="4772025" cy="2762250"/>"#));
+        assert!(column.contains("Data &amp; O&apos;&apos;Brien"));
+        assert!(column.contains("$B$1:$B$4"));
+        let bar =
+            String::from_utf8(read_part(&mut archive, "xl/charts/chart1_2.xml").unwrap()).unwrap();
+        assert!(bar.contains("$A$2:$C$2"));
     }
 
     #[test]
@@ -3355,7 +3778,7 @@ mod tests {
             let mut file = archive.by_index(index).unwrap();
             let mut content = Vec::new();
             file.read_to_end(&mut content).unwrap();
-            parts.push((file.name().to_string(), content));
+            parts.push((file.name().unwrap().into_owned(), content));
         }
         drop(archive);
         let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -3407,6 +3830,14 @@ mod tests {
             read_xlsx(&bytes),
             Err(XlsxError::InvalidPart(message)) if message.contains("Relationship rId1 重复")
         ));
+    }
+
+    #[test]
+    fn shared_formula_does_not_shift_a1_inside_multilingual_sheet_names() {
+        assert_eq!(
+            translate_shared_formula("明细A1表!B1+Q2汇总!$A$1+年度_A2!C4", 1, 1),
+            "明细A1表!C2+Q2汇总!$A$1+年度_A2!D5"
+        );
     }
 
     #[test]

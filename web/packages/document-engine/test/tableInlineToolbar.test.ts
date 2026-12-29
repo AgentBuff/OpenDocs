@@ -27,8 +27,8 @@ function table(session: DocumentEngineSession): TableBlock {
 }
 
 const grid: TableInlineTarget = { blockId: "table", selection: { kind: "row", id: "r1" } };
-const attrs: InlineStylePatch = { bold: true, italic: true, underline: true, strikethrough: true, fontFamily: "Arial", fontSize: 24, color: "#123456", highlight: "#fedcba", verticalAlign: "superscript" };
-const clear: InlineStylePatch = { bold: null, italic: null, underline: null, strikethrough: null, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null };
+const attrs: InlineStylePatch = { bold: true, italic: true, underline: true, underlineStyle: "dotted", letterSpacing: -0.5, charScale: 115, strikethrough: true, fontFamily: "SimSun", westernFontFamily: "Arial", fontSize: 24, color: "#123456", highlight: "#fedcba", verticalAlign: "superscript" };
+const clear: InlineStylePatch = { bold: null, italic: null, underline: null, underlineStyle: null, letterSpacing: null, charScale: null, strikethrough: null, fontFamily: null, westernFontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null };
 
 describe("shared table toolbar commands through canonical WASM", () => {
   it("applies all inline fields to only the scalar native text range and undoes as one intent", () => {

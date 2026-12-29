@@ -25,6 +25,24 @@ pub struct DocumentSession {
     last_change: Option<ChangeSet>,
 }
 
+/// 计算艺术字预览，与 HTML 导出使用相同的字素排版。
+#[wasm_bindgen(js_name = projectWordArt)]
+pub fn project_word_art(raw: &str) -> Result<String, JsValue> {
+    let data = serde_json::from_str(raw).map_err(|e| js_error("decode shape", e))?;
+    let shape = oo_document::shape::Shape::from_raw(&data);
+    serde_json::to_string(&oo_document::word_art::layout(&shape))
+        .map_err(|e| js_error("project word art", e))
+}
+
+#[wasm_bindgen(js_name = projectListLabels)]
+pub fn project_list_labels(input: &str) -> Result<String, JsValue> {
+    let (levels, depths): ([oo_schema::ListLevel; 9], Vec<u8>) =
+        serde_json::from_str(input).map_err(|e| js_error("decode numbering", e))?;
+    let labels = oo_document::lists::project_levels(&levels, &depths)
+        .ok_or_else(|| JsValue::from_str("invalid list levels"))?;
+    serde_json::to_string(&labels).map_err(|e| js_error("encode numbering", e))
+}
+
 /// 从 canonical `SnapshotEnvelope` 创建浏览器会话。
 ///
 /// 该函数在生成的 JS 模块中导出为 `loadSnapshot`。输入必须是服务端 Artifact 快照，

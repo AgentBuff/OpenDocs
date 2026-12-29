@@ -118,7 +118,7 @@ test.describe("Document table and image interactions", () => {
     await blockMenuTrigger(page, "插入块").click();
     const menu = page.getByRole("menu", { name: "块菜单" });
     await menu.getByRole("menuitem", { name: "图片" }).click();
-    await menu.locator('input[type="file"]').setInputFiles({
+    await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({
       name: "test-image.svg",
       mimeType: "image/svg+xml",
       buffer: testImage,
@@ -161,7 +161,7 @@ test.describe("Document table and image interactions", () => {
     await blockMenuTrigger(page, "插入块").click();
     const menu = page.getByRole("menu", { name: "块菜单" });
     await menu.getByRole("menuitem", { name: "图片" }).click();
-    await menu.locator('input[type="file"]').setInputFiles({
+    await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({
       name: "test-image.svg",
       mimeType: "image/svg+xml",
       buffer: testImage,
@@ -191,7 +191,7 @@ test.describe("Document table and image interactions", () => {
     await blockMenuTrigger(page, "插入块").click();
     const menu = page.getByRole("menu", { name: "块菜单" });
     await menu.getByRole("menuitem", { name: "图片" }).click();
-    await menu.locator('input[type="file"]').setInputFiles({
+    await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({
       name: "test-image.svg",
       mimeType: "image/svg+xml",
       buffer: testImage,
@@ -209,7 +209,7 @@ test.describe("Document table and image interactions", () => {
     await blockMenuTrigger(page, "插入块").click();
     const menu = page.getByRole("menu", { name: "块菜单" });
     await menu.getByRole("menuitem", { name: "图片" }).click();
-    await menu.locator('input[type="file"]').setInputFiles({
+    await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({
       name: "test-image.svg",
       mimeType: "image/svg+xml",
       buffer: testImage,
@@ -228,7 +228,7 @@ test.describe("Document table and image interactions", () => {
 
     const beforeResize = await frame.boundingBox();
     if (!beforeResize) throw new Error("图片框未布局");
-    const southEast = page.getByRole("button", { name: "拖动调整图片se" });
+    const southEast = page.getByRole("button", { name: "拖动调整图片右下角" });
     await southEast.hover();
     await page.mouse.down();
     await page.mouse.move(beforeResize.x + beforeResize.width + 40, beforeResize.y + beforeResize.height + 30);
@@ -237,7 +237,7 @@ test.describe("Document table and image interactions", () => {
 
     await page.getByRole("button", { name: "裁剪图片" }).click();
     await expect(page.getByLabel("图片裁剪区域")).toBeVisible();
-    await page.getByRole("button", { name: "裁剪图片" }).click();
+    await page.getByRole("button", { name: "完成裁剪" }).click();
     await expect(page.getByLabel("图片裁剪区域")).toBeHidden();
 
     await page.getByRole("button", { name: "裁剪图片" }).click();

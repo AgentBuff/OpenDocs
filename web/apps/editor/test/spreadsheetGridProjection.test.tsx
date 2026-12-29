@@ -45,3 +45,30 @@ it("reloads a visible offscreen merge anchor through the canonical provider afte
   expect(viewport.scrollTop).toBe(600);
   expect(remoteProjection).not.toHaveBeenCalled();
 });
+
+it("drops both cached cells and delayed windows after a conflict replaces a snapshot at the same revision", async () => {
+  const sheet = parseSpreadsheetModel({ metadata: {}, sheets: [{ id: "s", name: "Sheet", cells: [], metadata: {} }] }).sheets[0];
+  const projection = (request: SpreadsheetProjectionRequest, column: number, value: string) => ({
+    revision: 4,
+    data: {
+      ...request, cells: [{ address: { sheetId: "s", row: 0, column }, value, attrs: {} }],
+      values: { [`0:${column}`]: { type: "text", value } },
+      cellCount: 1, sparse: true, conditionalStyles: {}, filteredOutRows: [],
+    } satisfies SpreadsheetGridProjection,
+  });
+  const show = async (projectWindow: (request: SpreadsheetProjectionRequest) => Promise<ReturnType<typeof projection>>) => {
+    act(() => root.render(<SpreadsheetGrid id="a" sheetId="s" sheet={sheet} revision={4} selection={null}
+      editing={null} canEdit onSelect={noop} onSelectRow={noop} onSelectColumn={noop} onSelectAll={noop}
+      onActivate={noop} onEditCommit={noop} onEditCancel={noop} projectWindow={projectWindow} />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  };
+  const text = (column: number) => container.querySelector(`[data-cell="0:${column}"]`)?.textContent;
+  await show(async request => projection(request, 2, "local"));
+  expect(text(2)).toBe("local");
+  let finish!: () => void;
+  await show(request => new Promise(resolve => { finish = () => resolve(projection(request, 3, "stale")); }));
+  expect(text(2)).toBe("local");
+  await show(async request => projection(request, 0, "remote"));
+  await act(async () => { finish(); });
+  expect([text(0), text(2), text(3)]).toEqual(["remote", "", ""]);
+});

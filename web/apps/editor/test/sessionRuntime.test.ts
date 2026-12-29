@@ -229,6 +229,38 @@ describe("document session runtime", () => {
     expect(resolved.localSnapshot.artifact.payload.kind === "document" && resolved.localSnapshot.artifact.payload.data.blocks[0].content?.text).toBe("local text");
   });
 
+  it("rechecks newer server revisions before filtering, including previously safe paragraphs", () => {
+    const base = snapshotWithText(4, "a", "b");
+    const first = snapshotWithText(5, "remote A", "b");
+    const latest = snapshotWithText(6, "remote A", "remote B");
+    const outbox = new AutosaveOutbox();
+    for (const [index, text] of ["local A", "local B"].entries()) {
+      outbox.enqueue({ artifactId: "doc-1", baseRevision: 4 + index, sequence: index + 1,
+        commands: [{ type: "replaceBlockText", blockId: `p-${index + 1}`, content: { text, runs: [] } }] });
+    }
+    const pending = outbox.entries();
+    const rebaser = new ConflictRebaser(new CommitApplier(fakeAdapter()));
+    function review(action: () => unknown) {
+      try { action(); } catch (error) { if (error instanceof DocumentConflictError) return error; throw error; }
+      throw new Error("expected conflict");
+    }
+    const previous = review(() => rebaser.rebase(base, first, pending));
+    expect(previous.revision).toBe(5);
+    expect(previous.conflicts).toHaveLength(1);
+    const reviewed = review(() => rebaser.resolve(base, latest, pending, previous, "remote"));
+    expect(reviewed.conflicts.map(item => item.paragraph)).toEqual([1, 2]);
+    expect(() => rebaser.resolve(base, latest, pending, previous, "local")).toThrow(DocumentConflictError);
+    expect(() => rebaser.resolve(base, latest, pending, reviewed, new Map([["block:p-1", "local"]] as const))).toThrow("请重新核对");
+    const mixed = rebaser.resolve(base, latest, pending, reviewed, new Map([["block:p-1", "local"], ["block:p-2", "remote"]] as const));
+    expect(mixed.retained).toEqual([pending[0]]);
+    expect(mixed.localSnapshot.artifact.revision).toBe(7);
+    const result = mixed.localSnapshot.artifact.payload;
+    expect(result.kind === "document" && result.data.blocks.map(item => item.content?.text)).toEqual(["local A", "remote B"]);
+    expect(rebaser.resolve(base, snapshotWithText(7, "a", "b"), pending, reviewed, "remote").retained).toEqual(pending);
+    expect(() => rebaser.resolve(base, first, pending, reviewed, "local")).toThrow("最新版本");
+    expect(outbox.entries()).toEqual(pending);
+  });
+
   it("automatically rebases edits to an unchanged block while retaining remote edits elsewhere", () => {
     const base = snapshotWithText(4, "original", "other original");
     const latest = snapshotWithText(5, "original", "remote other");

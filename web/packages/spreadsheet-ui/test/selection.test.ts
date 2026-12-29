@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   copyRange,
+  planSpreadsheetPaste, serializeSpreadsheetAreas,
   mergedAnchor,
   visibleGridCells,
   moveCell,
@@ -184,5 +185,33 @@ describe("merged cell geometry and navigation", () => {
       { startRow: 1, endRow: 2, startColumn: 3, endColumn: 3 }, merge,
     ])).toEqual({ startRow: 0, endRow: 4, startColumn: 0, endColumn: 3 });
     expect(selection.anchor).toEqual({ row: 1, column: 1 });
+  });
+});
+
+describe("disconnected clipboard areas", () => {
+  const bounds = {rows: 100,columns: 30};
+  const focus = {row: 2,column: 4};
+  const target = (row:number, column:number) => ({startRow:row,endRow:row,startColumn:column,endColumn:column});
+  const part = (row:number, column:number, value:string) =>
+    projectClipboardRange(target(row,column), () => ({row,column,value,attrs:{}}));
+  const a = part(4,2,"a\nb");
+  const b = part(4,9,"=C1");
+  const c = part(8,9,"see");
+  it("packs aligned columns and stacks rows without copying gaps or losing origins", () => {
+    expect(serializeSpreadsheetAreas([a,b])).toBe('"a\nb"\t=C1');
+    expect(serializeSpreadsheetAreas([b,c])).toBe('=C1\nsee');
+    expect(planSpreadsheetPaste([a,b],[],focus,bounds)).toEqual([
+      {area:target(2,4),source:a},{area:target(2,5),source:b},
+    ]);
+    expect(planSpreadsheetPaste([b,c],[],focus,bounds)[1].area).toEqual(target(3,4));
+    expect(planSpreadsheetPaste([a,b],[target(5,5),target(0,0)],focus,bounds)[0]).toEqual({area:target(0,0),source:a});
+    expect(planSpreadsheetPaste([a],[target(5,5),target(0,0)],focus,bounds)[1].source).toEqual(a);
+  });
+  it("rejects the entire multi-area plan on overflow, overlap or shape mismatch", () => {
+    expect(() => planSpreadsheetPaste([a,b],[],{row:0,column:29},bounds)).toThrow(/超出/);
+    const targets = [target(0,0),target(0,1)];
+    expect(() => planSpreadsheetPaste([{...a,columnCount:2}],targets,focus,bounds)).toThrow(/重叠/);
+    expect(() => planSpreadsheetPaste([a,b,c],targets,focus,bounds)).toThrow(/数量/);
+    expect(() => planSpreadsheetPaste([{...a,columnCount:50001}], [target(0,0),target(1,0)], focus, {rows:3,columns:60000})).toThrow(/100,000/);
   });
 });

@@ -8,7 +8,7 @@ import type { EditorSelection } from "../interaction/types.js";
 import type { InteractionStore } from "../interaction/interactionStore.js";
 
 /** Renderer slot names are stable product capabilities, not DOM component names. */
-export type BlockRendererKey = "content" | "divider" | "table" | "image" | "attachment" | "code";
+export type BlockRendererKey = "content" | "divider" | "table" | "image" | "attachment" | "code" | "extension";
 
 export interface BlockRendererProps {
   block: DocumentBlock;
@@ -18,9 +18,9 @@ export interface BlockRendererProps {
   contentRef?: RefObject<HTMLDivElement>;
   empty: boolean;
   align?: "left" | "center" | "right" | "justify";
-  lineHeight?: number;
+  lineHeight?: DocumentBlock["presentation"]["lineHeight"];
   placeholder: string;
-  onInput: () => void;
+  onInput: (typed: boolean) => void;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   onFocus?: () => void;
   onSelectObject?: () => void;

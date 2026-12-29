@@ -33,6 +33,10 @@ pub struct DocumentPrintReference {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPrintSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_type: Option<oo_schema::SectionBreak>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<oo_schema::DocumentPageAppearance>,
     /// `None` identifies the derived default section used by documents without explicit sections.
     pub section_id: Option<String>,
     pub root_block_ids: Vec<BlockId>,
@@ -46,6 +50,8 @@ pub struct DocumentPrintSection {
 pub fn document_print_projection(model: &DocumentModel, revision: u64) -> DocumentPrintProjection {
     let sections = if model.page_semantics.sections.is_empty() {
         vec![DocumentPrintSection {
+            break_type: None,
+            appearance: model.page_semantics.appearance.clone(),
             section_id: None,
             root_block_ids: model.root.clone(),
             page_setup: model.page_setup.clone(),
@@ -78,6 +84,20 @@ pub fn document_print_projection(model: &DocumentModel, revision: u64) -> Docume
                     })
                     .unwrap_or(model.root.len());
                 let projected = DocumentPrintSection {
+                    break_type: section.break_type.clone(),
+                    appearance: {
+                        let mut style = model.page_semantics.appearance.clone();
+                        if let Some(columns) = section.columns {
+                            style
+                                .get_or_insert_with(|| oo_schema::DocumentPageAppearance {
+                                    columns,
+                                    shading: "#FFFFFF".into(),
+                                    watermark: None,
+                                })
+                                .columns = columns;
+                        }
+                        style
+                    },
                     section_id: Some(section.id.clone()),
                     root_block_ids: model.root[start..end].to_vec(),
                     page_setup: section
@@ -176,6 +196,9 @@ mod tests {
             });
         }
         model.references.captions.push(oo_schema::DocumentCaption {
+            chapter_level: None,
+            chapter_separator: None,
+            hide_label: false,
             id: "cap".into(),
             target_block_id: "target".into(),
             block_id: "caption".into(),
@@ -195,6 +218,14 @@ mod tests {
         assert_eq!(projection.generated_references[0].text, "图 1");
         assert_eq!(projection.generated_references[1].text, "图 1");
         assert_eq!(model, before);
+        model.blocks[0].kind = DocumentBlockKind::Heading { level: 1 };
+        let caption = &mut model.references.captions[0];
+        caption.chapter_level = Some(1);
+        caption.chapter_separator = Some("—".into());
+        caption.hide_label = true;
+        let chapter = document_print_projection(&model, 4);
+        assert_eq!(chapter.generated_references[0].text, "1—1");
+        assert_eq!(chapter.generated_references[1].text, "1—1");
         model.blocks.retain(|block| block.id != "target");
         model.root.retain(|id| id != "target");
         let projection = document_print_projection(&model, 4);
@@ -216,6 +247,9 @@ mod tests {
             children.push(id.clone());
             model.blocks.push(block);
             model.references.captions.push(DocumentCaption {
+                chapter_level: None,
+                chapter_separator: None,
+                hide_label: false,
                 id: format!("cap-{i}"),
                 block_id: id,
                 target_block_id: if i == 6 {
@@ -313,10 +347,13 @@ mod tests {
             margin_top: 72.0,
             margin_right: 72.0,
             margin_bottom: 72.0,
+            grid: None,
             margin_left: 72.0,
         });
         model.page_semantics.sections = vec![
             DocumentSection {
+                break_type: None,
+                columns: None,
                 id: "s1".into(),
                 start_block_id: "a".into(),
                 page_setup: None,
@@ -330,6 +367,8 @@ mod tests {
                 page_numbering: None,
             },
             DocumentSection {
+                break_type: Some(oo_schema::SectionBreak::EvenPage),
+                columns: Some(oo_schema::PageColumns::Three),
                 id: "s2".into(),
                 start_block_id: "c".into(),
                 page_setup: None,
@@ -345,5 +384,14 @@ mod tests {
         assert_eq!(projection.sections[0].root_block_ids, ["a", "b"]);
         assert_eq!(projection.sections[1].root_block_ids, ["c"]);
         assert_eq!(projection.sections[1].page_setup, model.page_setup);
+        assert_eq!(
+            projection.sections[1].break_type,
+            Some(oo_schema::SectionBreak::EvenPage)
+        );
+        assert_eq!(
+            projection.sections[1].appearance.as_ref().unwrap().columns,
+            oo_schema::PageColumns::Three
+        );
+        assert!(projection.sections[0].appearance.is_none());
     }
 }

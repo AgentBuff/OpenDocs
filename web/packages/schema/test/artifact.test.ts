@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 
-import { CURRENT_SCHEMA_VERSION, defaultImageTransform, parseCommitResult, parseSnapshot, type DocumentCommand, type MindmapModel, type SnapshotEnvelope } from "../src/artifact.js";
+import { parseDocumentReferences, CURRENT_SCHEMA_VERSION, defaultImageTransform, parseInlineStyle, parseCommitResult, parseSnapshot, type DocumentCommand, type TableCellImage, type MindmapModel, type SnapshotEnvelope } from "../src/artifact.js";
+
+it("validates character enclosures and their grouping at the snapshot boundary", () => {
+  const value = {shape:"diamond",size:"shrink",pair:true};
+  expect(parseInlineStyle({enclosure:value}).enclosure).toEqual(value);
+  for (const enclosure of [1,[],{}, {...value,shape:"hexagon"},{...value,size:0},{...value,pair:null},{...value,html:"bad"}])
+    expect(() => parseInlineStyle({enclosure})).toThrow(/enclosure/);
+});
+
+it("keeps one phonetic reading per character and rejects malformed runs", () => {
+  expect(parseInlineStyle({ phonetic: "zhōng" }).phonetic).toBe("zhōng");
+  for (const phonetic of ["", 2, "nǐ hǎo", "\u0085", "\ufeff", "a".repeat(25)]) {
+    expect(() => parseInlineStyle({ phonetic })).toThrow(/phonetic/);
+  }
+});
 
 function paragraphSnapshot(): SnapshotEnvelope {
   return {
@@ -34,6 +48,86 @@ function paragraphSnapshot(): SnapshotEnvelope {
 }
 
 describe("Artifact snapshot boundary", () => {
+  it("preserves explicit blank-document justification without restyling old paragraphs", () => {
+    const snap = paragraphSnapshot();
+    if (snap.artifact.payload.kind !== "document") throw Error("need a document");
+    const p = snap.artifact.payload.data.blocks[0]!.presentation;
+    Object.assign(p, { align: "justify", spacingBefore: 4, spacingAfter: 4, wordBreak: false });
+    expect(parseSnapshot(snap)).toStrictEqual(snap);
+    Reflect.deleteProperty(p, "align");
+    const parsed = parseSnapshot(snap);
+    if (parsed.artifact.payload.kind !== "document") throw Error("need a document");
+    expect(parsed.artifact.payload.data.blocks[0]!.presentation.align).toBe("left");
+  });
+
+  it("preserves signed margins, automatic and line-relative gaps while rejecting malformed measures", () => {
+    const snap = paragraphSnapshot();
+    if (snap.artifact.payload.kind !== "document") throw Error("need a document");
+    const p = snap.artifact.payload.data.blocks[0]!.presentation;
+    const legal = { indentStart: -1.25, indentEnd: -0.25, spacingAfter: "auto", spacingBefore: {lineHundredths: 6250} };
+    Object.assign(p, legal);
+    expect(parseSnapshot(snap)).toStrictEqual(snap);
+    for (const bad of [{indentStart: 20.01},{indentEnd:-21},{indentStart:"3"},{spacingBefore:-0.5},{spacingAfter:null},
+      {spacingBefore:{lineHundredths:6251}}, {spacingAfter:{lineHundredths:2.1}}, {spacingBefore:{lineHundredths:25,px:2}}, {spacingAfter:"AUTO"}]) {
+      Object.assign(p, legal, bad);
+      expect(() => parseSnapshot(snap)).toThrow();
+    }
+  });
+  it("decodes line alignment without conflating it with horizontal or script alignment", () => {
+    const snap = paragraphSnapshot();
+    if (snap.artifact.payload.kind !== "document") throw new Error("expected document");
+    const p = snap.artifact.payload.data.blocks[0]!.presentation;
+    for (const mode of ["top", "center", "baseline", "bottom", "auto"] as const) {
+      p.textAlignment = mode;
+      expect(parseSnapshot(snap)).toStrictEqual(snap);
+    }
+    for (const bad of [true, 2, null, "middle", "super", "left", ["top"]]) {
+      Object.assign(p, {textAlignment:bad});
+      expect(() => parseSnapshot(snap)).toThrow("textAlignment");
+    }
+  });
+  it("keeps an explicit body override distinct from inheritance and bounds the outline depth", () => {
+    const snap = paragraphSnapshot();
+    if (snap.artifact.payload.kind !== "document") throw new Error("expected document");
+    const p = snap.artifact.payload.data.blocks[0]!.presentation;
+    for (const outlineLevel of [0, 1, 9]) {
+      p.outlineLevel = outlineLevel;
+      expect(parseSnapshot(snap)).toStrictEqual(snap);
+    }
+    for (const bad of [-1, 10, 1.5, "1", true, null]) {
+      Object.assign(p, { outlineLevel: bad });
+      expect(() => parseSnapshot(snap)).toThrow("outlineLevel");
+    }
+  });
+  it("validates physical line height, multiples and paragraph settings independently", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const block = snapshot.artifact.payload.data.blocks[0]!;
+    const read = (lineHeight: unknown, keepNext: unknown = true) => {
+      Object.assign(block.presentation, {lineHeight, keepNext, kinsoku: false, widowControl: true});
+      return parseSnapshot(snapshot);
+    };
+    for (const line of [0.1, 10, {rule:"exact",twips:1}, {rule:"atLeast",twips:31680}]) {
+      expect(read(line)).toEqual(snapshot);
+    }
+    for (const bad of [0, 10.1, null, {rule:"auto",twips:240}, {rule:"exact",twips:0}, {rule:"exact",twips:20.5},
+      {rule:"atLeast",twips:31681}, {rule:"exact",twips:20,px:1}]) expect(() => read(bad)).toThrow();
+    expect(() => read(1, 1)).toThrow();
+  });
+  it("accepts all nine heading levels and rejects values outside the document outline", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const block = snapshot.artifact.payload.data.blocks[0]!;
+    for (let level = 1; level <= 9; level++) {
+      block.kind = { type: "heading", level };
+      expect(() => parseSnapshot(snapshot)).not.toThrow();
+    }
+    for (const level of [0, 9.5, 10]) {
+      block.kind = { type: "heading", level };
+      expect(() => parseSnapshot(snapshot)).toThrow();
+    }
+  });
+
   it("validates the attachment metadata and leaf shape before loading a snapshot", () => {
     const snapshot = paragraphSnapshot();
     if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
@@ -130,6 +224,14 @@ describe("Artifact snapshot boundary", () => {
     expect(() => parseSnapshot(snapshot)).toThrow("不是受支持");
   });
 
+  it("validates caption chapter levels and separators", () => {
+    const caption = {id:"cap", blockId:"p1",targetBlockId:"p2",label:"图",chapterLevel:1,chapterSeparator:".",hideLabel:true};
+    const parse = (patch:object) => parseDocumentReferences({bookmarks:[],crossReferences:[],captions:[{...caption,...patch}]});
+    expect(parse({}).captions[0]).toEqual(caption);
+    for (const patch of [{chapterLevel:10},{chapterLevel:0},{chapterLevel:null},{chapterSeparator:"?"},{hideLabel:1}])
+      expect(() => parse(patch)).toThrow();
+  });
+
   it("rejects invalid Word format attributes at the network boundary", () => {
     const snapshot = paragraphSnapshot();
     if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document payload");
@@ -140,6 +242,148 @@ describe("Artifact snapshot boundary", () => {
       runs: [{ start: 0, end: 5, style: { ...plainInlineStyle(), fontSize: 1024 } }],
     };
     expect(() => parseSnapshot(snapshot)).toThrow("fontSize");
+  });
+
+  it("validates nine-level definitions, marker exclusivity, placeholders and typography", () => {
+    const snapshot=paragraphSnapshot();
+    if(snapshot.artifact.payload.kind!=="document") throw new Error("document expected");
+    const p=snapshot.artifact.payload.data.blocks[0].presentation;
+    const levels=Array.from({length:9},(_,i)=>({format:"decimal" as const,pattern:"%"+(i+1)+".",align:"left" as const,suffix:"tab" as const,start:1,indent:i*336,textIndent:i*336+336,legal:false,bold:false,italic:false}));
+    p.list={kind:"ordered",level:0,levels,continuePrevious:true};
+    expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({data:{blocks:[{presentation:p}]}});
+    for(const props of [{continuePrevious:"true"},{marker:"circled"},{kind:"bullet"},{level:9},{levels:levels.slice(1)}, ...[{pattern:"%2."},{pattern:"%0"},{tab:1,suffix:"space"},{color:"#ccc"},{font:"url(x)"},{sizePt:100},{start:-1},{indent:99999},{legal:1},{format:"x"}].map(patch=>({levels:[{...levels[0],...patch},...levels.slice(1)]}))]){
+      p.list=Object.assign({kind:"ordered" as const,level:0,levels},props);
+      expect(()=>parseSnapshot(snapshot)).toThrow("list");
+    }
+    p.list=null;
+    snapshot.artifact.schemaVersion=21;
+    expect(()=>parseSnapshot(snapshot)).toThrow("schema");
+  });
+
+  it("requires a typed marker for each list kind and rejects unmigrated snapshots", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const presentation = snapshot.artifact.payload.data.blocks[0].presentation;
+    for (const [kind, marker] of [["ordered", "chinese"], ["bullet", "diamond"]] as const) {
+      presentation.list = { kind, level: 1, marker };
+      expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({ data: { blocks: [{ presentation }] } });
+      for (const invalid of [kind === "ordered" ? "star" : "circled", "custom", 1, {}]) {
+        Object.assign(presentation.list, { marker: invalid });
+        expect(() => parseSnapshot(snapshot)).toThrow("marker");
+      }
+    }
+    presentation.list = { kind: "ordered", level: 0 };
+    snapshot.artifact.schemaVersion = 13;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+  });
+
+  it("checks document-wide column presets, paper color and watermark bounds and rejects v17", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("document expected");
+    const page = snapshot.artifact.payload.data.pageSemantics;
+    const watermark = { text: "内部 & 审阅", opacity: 0.14, color: "#C43D4B", density: "dense" as const };
+    for (const columns of ["single", "two", "three", "left", "right"] as const) {
+      page.appearance = { columns, shading: "#EDF7EE", watermark };
+      expect(parseSnapshot(snapshot)).toMatchObject({ artifact: { payload: { data: { pageSemantics: page } } } });
+    }
+    page.appearance = {columns:{custom:{widths:[25,35,40],gapTwips:360,separator:false}},shading:"#FFFFFF",watermark:null};
+    expect(parseSnapshot(snapshot)).toMatchObject({artifact:{payload:{data:{pageSemantics:page}}}});
+    const good = page.appearance!;
+    for (const invalid of [
+      ...[{widths:[5,95,0]},{widths:[10,50,0]},{widths:[25,25,25,25]},{widths:[33.5,66.5,0]},
+         {gapTwips:-1},{gapTwips:1441},{separator:1},{unknown:true}].map(patch=>({
+           columns:{custom:{widths:[50,50,0],gapTwips:360,separator:true,...patch}}
+         })),
+      { columns: "wide" }, { shading: "#ffff" }, { extra: 42 },
+      ...[{ text: " " }, { text: "a".repeat(21) }, { text: "a\nb" }, { opacity: 0.4 }, { opacity: 0.05 },
+        { color: "url(test)" }, { density: "auto" }].map(patch => ({ watermark: { ...watermark, ...patch } }))]) {
+      page.appearance = Object.assign({ ...good }, invalid);
+      expect(() => parseSnapshot(snapshot)).toThrow(/appearance/);
+    }
+    page.appearance = good;
+    snapshot.artifact.schemaVersion = 19;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+    snapshot.artifact.schemaVersion = 18;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+    snapshot.artifact.schemaVersion = 17;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+  });
+
+  it("validates character shading separately from highlight and rejects v14 online", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const style = { ...plainInlineStyle(), highlight: "#ffff00", shading: "#0066aa" };
+    const content = snapshot.artifact.payload.data.blocks[0].content!;
+    content.runs = [{ start: 0, end: 5, style }];
+    expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({ data: { blocks: [{ content: { runs: [{ style }] } }] } });
+    for (const shading of ["url(example)", "red", "#12345", "", 3, {}]) {
+      Object.assign(style, { shading });
+      expect(() => parseSnapshot(snapshot)).toThrow("shading");
+    }
+    content.runs[0].style = plainInlineStyle();
+    snapshot.artifact.schemaVersion = 16;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+    snapshot.artifact.schemaVersion = 15;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+    snapshot.artifact.schemaVersion = 14;
+    expect(() => parseSnapshot(snapshot)).toThrow();
+  });
+
+  it("checks automatic tab intervals and strictly ordered typed paragraph stops", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const { pageSemantics, blocks } = snapshot.artifact.payload.data;
+    const stop = { positionTwips: 1440, align: "decimal" as const, leader: "middleDot" as const };
+    blocks[0].presentation.tabStops = [stop];
+    pageSemantics.defaultTabStopTwips = 480;
+    expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({data: {pageSemantics: {defaultTabStopTwips:480}, blocks:[{presentation:{tabStops:[stop]}}]}});
+    for (const n of [0, 0.5, 31681]) {
+      pageSemantics.defaultTabStopTwips = n;
+      expect(() => parseSnapshot(snapshot)).toThrow("defaultTabStopTwips");
+    }
+    pageSemantics.defaultTabStopTwips = 420;
+    for (const invalid of [[stop,stop], [stop,{...stop,positionTwips:1}], [{...stop,leader:"dots"}], [{...stop,align:"bar"}], [{...stop,positionTwips:0}], [{...stop,other:true}], Array(65).fill(stop)]) {
+      Object.assign(blocks[0].presentation, {tabStops:invalid});
+      expect(() => parseSnapshot(snapshot)).toThrow("tabStops");
+    }
+  });
+
+  it("validates page grids and preserves independent opt-outs", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const data = snapshot.artifact.payload.data;
+    const grid = { linePitchTwips: 480, charSpace: -2048 };
+    data.pageSetup = { grid, width: 600, height: 800, marginLeft: 72, marginRight: 72, marginTop: 72, marginBottom: 72 };
+    data.blocks[0].presentation.snapToGrid = false;
+    expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({ data: { pageSetup: {grid}, blocks: [{presentation:{snapToGrid:false}}] } });
+    for (const invalid of [{}, {linePitchTwips:0}, {linePitchTwips:31681}, {charSpace:-40961}, {charSpace:1.25}, {charSpace:393217}, {charSpace:1,other:0}]) {
+      Object.assign(data.pageSetup, {grid: invalid});
+      expect(() => parseSnapshot(snapshot)).toThrow("grid");
+    }
+  });
+
+  it("validates character spacing, width and underline at the snapshot boundary", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("expected document");
+    const style = { ...plainInlineStyle(), underline: true, underlineStyle: "dashed" as const, letterSpacing: -0.5, charScale: 125, snapToGrid: false };
+    const content = snapshot.artifact.payload.data.blocks[0].content!;
+    content.runs = [{ start: 0, end: 5, style }];
+    expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({ data: { blocks: [{ content: { runs: [{ style }] } }] } });
+    for (const underlineStyle of ["thick", "dotDash", "dotDotDash", "doubleWavy"] as const) {
+      const edge = { ...style, westernFontFamily: "Arial, sans-serif", underlineStyle, underlineColor: "#1267cd", strikethrough: true, doubleStrike: true, fontCaps: "smallCaps" as const, letterSpacing: -1000 / 15, charScale: 1 };
+      content.runs[0].style = edge;
+      expect(parseSnapshot(snapshot).artifact.payload).toMatchObject({ data: { blocks: [{ content: { runs: [{ style: edge }] } }] } });
+    }
+    for (const [field, value] of [["snapToGrid", "false"], ["charScale", 0], ["charScale", 601], ["charScale", 85.5], ["letterSpacing", -129],
+      ["letterSpacing", 129], ["letterSpacing", Infinity], ["letterSpacing", "1px"], ["underlineStyle", "blink"], ["doubleStrike", true], ["doubleStrike", 1], ["underlineColor", "url(x)"], ["westernFontFamily", 42], ["westernFontFamily", "  "], ["fontCaps", "title"]] as const) {
+      content.runs[0].style = { ...style, [field]: value };
+      expect(() => parseSnapshot(snapshot)).toThrow(field);
+    }
+    content.runs[0].style = style;
+    for (const version of [12, 20, 26, 28, 29]) {
+      snapshot.artifact.schemaVersion = version;
+      expect(() => parseSnapshot(snapshot)).toThrow();
+    }
   });
 
   it("requires a typed target for link blocks", () => {
@@ -172,8 +416,40 @@ describe("Artifact snapshot boundary", () => {
     const parsed = parseSnapshot(snapshot);
     if (parsed.artifact.payload.kind !== "document") throw new Error("expected document payload");
     expect(parsed.artifact.payload.data.blocks[0].data).toMatchObject({ data: { alt: "折线图 📈：九月营收上升" } });
+    const placement = image.data.data.placement;
+    placement.wrapSide = "right";
+    expect(parseSnapshot(snapshot).artifact.payload).toEqual(snapshot.artifact.payload);
+    placement.offsetX = 20;
+    expect(() => parseSnapshot(snapshot)).toThrow("右侧环绕");
+    placement.wrapSide = "left";
+    expect(parseSnapshot(snapshot).artifact.payload).toEqual(snapshot.artifact.payload);
+    Object.assign(placement, {wrapSide: "unknown"});
+    expect(() => parseSnapshot(snapshot)).toThrow("wrapSide");
+    delete placement.wrapSide;
     (image.data as Extract<typeof image.data, { type: "image" }>).data.alt = "图".repeat(2_049);
     expect(() => parseSnapshot(snapshot)).toThrow("替代文本");
+  });
+
+  it("validates cell image anchors, dimensions and references before projection", () => {
+    const snapshot = paragraphSnapshot();
+    if (snapshot.artifact.payload.kind !== "document") throw Error();
+    const block = snapshot.artifact.payload.data.blocks[0];
+    block.kind = { type: "table" };
+    block.content = null;
+    const image: TableCellImage = { assetId: "asset", alt: "图一", width: 32, height: null };
+    const cell = { id: "c", content: { text: "🙂\ufffc尾", runs: [] }, images: [image] };
+    block.data = { type: "table", data: { columns: [{ id: "col", width: null }], mergedRanges: [],
+      rows: [{ id: "r", height: null, cells: [cell] }] } };
+    const parsed = parseSnapshot(snapshot).artifact.payload;
+    if (parsed.kind !== "document" || parsed.data.blocks[0].data.type !== "table") throw Error();
+    expect(parsed.data.blocks[0].data.data.rows[0].cells[0].images).toEqual([image]);
+    for (const patch of [{assetId: ""}, {alt:"图".repeat(2049)}, {height:0}, {width:8193}, {source:"remote"}]) {
+      cell.images = [{...image,...patch}];
+      expect(() => parseSnapshot(snapshot)).toThrow();
+    }
+    cell.images = [image];
+    cell.content.text = "缺锚点";
+    expect(() => parseSnapshot(snapshot)).toThrow("锚点");
   });
 
   it("accepts structured table blocks and rejects malformed rows", () => {
@@ -776,4 +1052,18 @@ it("validates sparse row layout at the snapshot boundary", () => {
   snapshot.artifact.payload.data.sheets[0].metadata.rowLayout[0].height = 42;
   snapshot.artifact.payload.data.sheets[0].metadata.rowLayout.push({ row: 2, height: 21, hidden: false });
   expect(() => parseSnapshot(snapshot)).toThrow("rowLayout");
+});
+
+it("rejects unknown section starts and columns at the snapshot boundary", () => {
+  const snapshot = paragraphSnapshot();
+  const payload = snapshot.artifact.payload;
+  if (payload.kind !== "document") throw new Error("expected document");
+  const section = { id: "s1", startBlockId: "p-1", pageSetup: null, header: null,
+    footer: null, pageNumbering: null, breakType: "oddPage" as const, columns: "three" as const };
+  payload.data.pageSemantics.sections.push(section);
+  expect(parseSnapshot(snapshot)).toEqual(snapshot);
+  Object.assign(section, { breakType: "missing" });
+  expect(() => parseSnapshot(snapshot)).toThrow();
+  Object.assign(section, { breakType: "evenPage", columns: "invalid" });
+  expect(() => parseSnapshot(snapshot)).toThrow();
 });

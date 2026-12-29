@@ -9,21 +9,29 @@
 use oo_protocol::{EntityRef, Invalidation};
 use oo_schema::{
     CalculationMode, CellModel, CellStyle, FilterSpec, FreezePane, GridRange,
-    SchemaValidationError, SheetMetadata, SheetModel, SortKey, SpreadsheetModel,
-    SpreadsheetNamedRange,
+    SchemaValidationError, SheetMedia, SheetMetadata, SheetModel, SortKey, SpreadsheetChart,
+    SpreadsheetModel, SpreadsheetNamedRange,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod calculation;
 mod capabilities;
+pub mod collection;
+pub mod export;
 mod formatting;
 mod formula;
+pub mod pivot;
+mod shift;
 use formatting::apply_style_fields;
 pub use formatting::{CellStyleField, RangeRowPattern};
+pub use shift::CellShift;
+use shift::StructuralEdit;
 pub mod projection;
+mod validation;
 mod viewport;
 
+pub use calculation::imports;
 pub use calculation::{
     calculate, calculate_targets_with_errors, calculate_with_errors, spreadsheet_function_catalog,
     CalculatedValue, CalculationResult, FormulaCalculationError, FormulaErrorCode,
@@ -78,6 +86,29 @@ pub enum SpreadsheetCommand {
         #[serde(default)]
         attrs: Map<String, Value>,
     },
+    /// Set an external link, or remove only the link when href is explicitly null.
+    /// Omit text to preserve the original cell value and formula.
+    SetCellLink {
+        sheet_id: String,
+        row: u32,
+        column: u32,
+        #[serde(deserialize_with = "Option::deserialize")]
+        href: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tooltip: Option<String>,
+    },
+    SetCellInternalLink {
+        sheet_id: String,
+        row: u32,
+        column: u32,
+        target: oo_schema::SheetLink,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tooltip: Option<String>,
+    },
     /// Formats one cell without touching its value/formula, so toolbar formatting remains a
     /// semantic command and can be batched with range operations by a higher-level adapter.
     SetCellStyle {
@@ -101,6 +132,34 @@ pub enum SpreadsheetCommand {
         #[serde(default)]
         hidden: Option<bool>,
     },
+    UpsertPivot {
+        sheet_id: String,
+        pivot_id: String,
+        source: oo_schema::SheetLink,
+        fields: oo_schema::PivotFields,
+        row: u32,
+        column: u32,
+    },
+    DetachPivot {
+        sheet_id: String,
+        pivot_id: String,
+    },
+    UpsertChart {
+        sheet_id: String,
+        chart: SpreadsheetChart,
+    },
+    DeleteChart {
+        sheet_id: String,
+        chart_id: String,
+    },
+    UpsertMedia {
+        sheet_id: String,
+        media: SheetMedia,
+    },
+    DeleteMedia {
+        sheet_id: String,
+        media_id: String,
+    },
     SetSheetMetadata {
         sheet_id: String,
         metadata: SheetMetadata,
@@ -113,6 +172,12 @@ pub enum SpreadsheetCommand {
     /// Inserts empty rows at a 0-based row boundary. All existing cells at or
     /// below `at` shift down by `count`; merged ranges and the frozen band are
     /// remapped so a structural edit never silently corrupts them.
+    /// Right/down insert an empty rectangle. Left/up delete the rectangle.
+    ShiftCells {
+        sheet_id: String,
+        range: GridRange,
+        direction: CellShift,
+    },
     InsertRows {
         sheet_id: String,
         at: u32,
@@ -179,6 +244,9 @@ pub enum SpreadsheetCommand {
         sheet_id: String,
         range: GridRange,
         mode: ClearRangeMode,
+        /// Server-side review anchor correlation. Never written into the grid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_id: Option<String>,
     },
     /// Replaces text inside string values across the inclusive range as one
     /// atomic operation. Formula cells are skipped (rewriting formulas is the
@@ -204,6 +272,8 @@ pub enum SpreadsheetCommand {
         mode: SpreadsheetPasteMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_origin: Option<SpreadsheetClipboardOrigin>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_id: Option<String>,
     },
     /// Repeats a canonical source range over the destination. Source cells
     /// are captured before mutation, so overlapping fills remain deterministic.
@@ -328,6 +398,19 @@ pub struct SpreadsheetClipboardCell {
     rename_all_fields = "camelCase"
 )]
 pub enum SpreadsheetMutation {
+    /// Keep the original position so undoing a deletion restores tab order.
+    ChartChanged {
+        sheet_id: String,
+        index: usize,
+        before: Option<SpreadsheetChart>,
+        after: Option<SpreadsheetChart>,
+    },
+    MediaChanged {
+        sheet_id: String,
+        index: usize,
+        before: Option<SheetMedia>,
+        after: Option<SheetMedia>,
+    },
     SheetChanged {
         sheet_id: String,
         index: usize,
@@ -427,6 +510,28 @@ impl SpreadsheetMutation {
     /// Mutation 自带求逆所需的全部内容，撤销不需要读取旧文档或重新计算 diff。
     pub fn inverse(&self) -> Self {
         match self {
+            Self::ChartChanged {
+                sheet_id,
+                index,
+                before,
+                after,
+            } => Self::ChartChanged {
+                sheet_id: sheet_id.clone(),
+                index: *index,
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Self::MediaChanged {
+                sheet_id,
+                index,
+                before,
+                after,
+            } => Self::MediaChanged {
+                sheet_id: sheet_id.clone(),
+                index: *index,
+                before: after.clone(),
+                after: before.clone(),
+            },
             Self::SheetChanged {
                 sheet_id,
                 index,
@@ -590,6 +695,10 @@ pub struct SpreadsheetChangeSet {
     pub mutations: Vec<SpreadsheetMutation>,
 }
 
+/// Original row to destination row, for occupied rows which actually moved.
+/// This is derived collaboration geometry and is never included in snapshots.
+pub type RowPermutation = std::collections::BTreeMap<u32, u32>;
+
 #[derive(Debug, Clone)]
 pub struct SpreadsheetEngine {
     model: SpreadsheetModel,
@@ -646,13 +755,51 @@ impl SpreadsheetEngine {
         &mut self,
         batch: SpreadsheetCommandBatch,
     ) -> Result<SpreadsheetChangeSet, SpreadsheetEngineError> {
+        self.execute_with_sorts(batch).map(|(change, _)| change)
+    }
+
+    /// Return one permutation per SortRange in command order, including no-ops.
+    /// A failed batch never publishes intermediate geometry.
+    pub fn execute_with_sorts(
+        &mut self,
+        batch: SpreadsheetCommandBatch,
+    ) -> Result<(SpreadsheetChangeSet, Vec<RowPermutation>), SpreadsheetEngineError> {
+        let mut sorts = Vec::new();
         self.ensure_batch(&batch)?;
         let revision = self.next_revision()?;
         let mut mutations = Vec::new();
         let mut invalidation = Invalidation::default();
 
         for command in batch.commands {
-            if let Err(error) = self.apply_command(command, &mut mutations, &mut invalidation) {
+            let start = mutations.len();
+            // Explicit clear and formatting operations do not enter new data.
+            let writes_data = matches!(
+                &command,
+                SpreadsheetCommand::SetCell { .. }
+                    | SpreadsheetCommand::SetCellLink { text: Some(_), .. }
+                    | SpreadsheetCommand::SetCellInternalLink { text: Some(_), .. }
+                    | SpreadsheetCommand::ReplaceRange { .. }
+                    | SpreadsheetCommand::PasteRange {
+                        mode: SpreadsheetPasteMode::All | SpreadsheetPasteMode::Values,
+                        ..
+                    }
+                    | SpreadsheetCommand::FillRange {
+                        mode: SpreadsheetPasteMode::All | SpreadsheetPasteMode::Values,
+                        ..
+                    }
+                    | SpreadsheetCommand::UpsertPivot { .. }
+            );
+            if let Err(error) = self
+                .apply_command(command, &mut mutations, &mut invalidation, &mut sorts)
+                .and_then(|_| pivot::check_writes(&self.model, &mutations[start..]))
+                .and_then(|_| {
+                    if writes_data {
+                        validation::check_writes(&self.model, &mutations[start..])
+                    } else {
+                        Ok(())
+                    }
+                })
+            {
                 self.rollback(&mutations);
                 return Err(error);
             }
@@ -677,7 +824,7 @@ impl SpreadsheetEngine {
             mutations,
         };
         self.sync_dependency_invalidation(&change_set.mutations, &mut change_set.invalidation);
-        Ok(change_set)
+        Ok((change_set, sorts))
     }
 
     pub fn undo(&mut self) -> Result<SpreadsheetChangeSet, SpreadsheetEngineError> {
@@ -763,6 +910,7 @@ impl SpreadsheetEngine {
         command: SpreadsheetCommand,
         mutations: &mut Vec<SpreadsheetMutation>,
         invalidation: &mut Invalidation,
+        sorts: &mut Vec<RowPermutation>,
     ) -> Result<(), SpreadsheetEngineError> {
         match command {
             SpreadsheetCommand::CreateSheet { id, name } => {
@@ -795,22 +943,61 @@ impl SpreadsheetEngine {
                     return Err(SpreadsheetEngineError::EmptySheetIdentity);
                 }
                 let index = sheet_index(&self.model, &sheet_id)?;
-                let before = self.model.sheets[index].clone();
-                let mut after = before.clone();
-                after.name = name;
-                let mutation = SpreadsheetMutation::SheetChanged {
-                    sheet_id: sheet_id.clone(),
-                    index,
-                    before: Some(before),
-                    after: Some(after),
-                };
-                apply_mutation(&mut self.model, &mutation)?;
-                mutations.push(mutation);
-                invalidation.changed_containers.push(sheet_ref(sheet_id));
+                if self.model.sheets[index].name != name {
+                    let prefix = format!("'{}'!", name.replace('\'', "''"));
+                    let lookup = rewrite_sheet_lookup(&self.model);
+                    for i in 0..self.model.sheets.len() {
+                        let sheet = &self.model.sheets[i];
+                        let mut updated =
+                            retarget_formulas(sheet, &lookup, &sheet_id, Some(&prefix));
+                        if i == index {
+                            updated.get_or_insert_with(|| sheet.clone()).name = name.clone();
+                        }
+                        if let Some(after) = updated {
+                            self.emit_sheet_change(
+                                after.id.clone(),
+                                after,
+                                mutations,
+                                invalidation,
+                            )?;
+                        }
+                    }
+                }
             }
             SpreadsheetCommand::DeleteSheet { sheet_id } => {
                 let index = sheet_index(&self.model, &sheet_id)?;
                 let before = self.model.sheets[index].clone();
+                let lookup = rewrite_sheet_lookup(&self.model);
+                // Keep the label/value and make incoming links undoable with the deletion.
+                for i in 0..self.model.sheets.len() {
+                    let source = &self.model.sheets[i];
+                    if i == index {
+                        continue;
+                    }
+                    let updated = retarget_formulas(source, &lookup, &sheet_id, None);
+                    if updated.is_none()
+                        && (!source
+                            .metadata
+                            .pivots
+                            .iter()
+                            .any(|p| p.source.sheet_id == sheet_id)
+                            && !source.cells.iter().any(|cell| {
+                                cell.internal_link()
+                                    .is_some_and(|link| link.sheet_id == sheet_id)
+                            }))
+                    {
+                        continue;
+                    }
+                    let mut after = updated.unwrap_or_else(|| source.clone());
+                    after
+                        .metadata
+                        .pivots
+                        .retain(|p| p.source.sheet_id != sheet_id);
+                    for cell in &mut after.cells {
+                        rewrite_internal_link(cell, &sheet_id, None);
+                    }
+                    self.emit_sheet_change(after.id.clone(), after, mutations, invalidation)?;
+                }
                 let named_before = self.model.metadata.named_ranges.clone();
                 let named_after: Vec<_> = named_before
                     .iter()
@@ -857,6 +1044,64 @@ impl SpreadsheetEngine {
                 invalidation.changed_containers.push(sheet_ref(sheet_id));
                 invalidation.structure_changed = true;
             }
+            SpreadsheetCommand::SetCellLink {
+                sheet_id,
+                row,
+                column,
+                href,
+                text,
+                tooltip,
+            } => {
+                if href
+                    .as_deref()
+                    .is_some_and(|url| oo_schema::web_link(url).is_none())
+                {
+                    return Err(SpreadsheetEngineError::InvalidMutation(
+                        "链接地址无效".into(),
+                    ));
+                }
+                let link =
+                    href.map(|url| (oo_schema::CELL_HYPERLINK, Value::String(url.clone()), url));
+                return self.set_cell_link(
+                    CellAddress {
+                        sheet_id,
+                        row,
+                        column,
+                    },
+                    link,
+                    text,
+                    tooltip,
+                    mutations,
+                    invalidation,
+                );
+            }
+            SpreadsheetCommand::SetCellInternalLink {
+                sheet_id,
+                row,
+                column,
+                target,
+                text,
+                tooltip,
+            } => {
+                let name = sheet_at(&self.model, &target.sheet_id)?.name.clone();
+                let link = Some((
+                    oo_schema::CELL_INTERNAL_LINK,
+                    serde_json::json!(target),
+                    name,
+                ));
+                return self.set_cell_link(
+                    CellAddress {
+                        sheet_id,
+                        row,
+                        column,
+                    },
+                    link,
+                    text,
+                    tooltip,
+                    mutations,
+                    invalidation,
+                );
+            }
             SpreadsheetCommand::SetCell {
                 sheet_id,
                 row,
@@ -875,11 +1120,6 @@ impl SpreadsheetEngine {
                 let after = normalized_cell(row, column, value, formula, attrs, style);
                 if before == after {
                     return Ok(());
-                }
-                // Data validation rules gate the written value, not the cell
-                // identity; clearing a cell is always allowed (ClearCell).
-                if let Some(after_cell) = after.as_ref() {
-                    validate_against_rules(&self.model, &address, after_cell)?;
                 }
                 let mutation = SpreadsheetMutation::CellChanged {
                     address: address.clone(),
@@ -999,9 +1239,116 @@ impl SpreadsheetEngine {
                 mutations.push(mutation);
                 invalidation.changed_containers.push(sheet_ref(sheet_id));
             }
+            SpreadsheetCommand::UpsertPivot {
+                sheet_id,
+                pivot_id,
+                source,
+                fields,
+                row,
+                column,
+            } => {
+                let after = pivot::update(
+                    &self.model,
+                    &sheet_id,
+                    pivot_id,
+                    source,
+                    fields,
+                    row,
+                    column,
+                )?;
+                self.emit_sheet_change(sheet_id, after, mutations, invalidation)?;
+            }
+            SpreadsheetCommand::DetachPivot { sheet_id, pivot_id } => {
+                let mut after = sheet_at(&self.model, &sheet_id)?.clone();
+                after.metadata.pivots.retain(|p| p.id != pivot_id);
+                self.emit_sheet_change(sheet_id, after, mutations, invalidation)?;
+            }
+            SpreadsheetCommand::UpsertChart { sheet_id, chart } => {
+                let charts = &self.model.sheets[sheet_index(&self.model, &sheet_id)?]
+                    .metadata
+                    .charts;
+                let index = charts
+                    .iter()
+                    .position(|item| item.id == chart.id)
+                    .unwrap_or(charts.len());
+                let before = charts.get(index).cloned();
+                if before.as_ref() == Some(&chart) {
+                    return Ok(());
+                }
+                let mutation = SpreadsheetMutation::ChartChanged {
+                    sheet_id: sheet_id.clone(),
+                    index,
+                    before,
+                    after: Some(chart),
+                };
+                apply_mutation(&mut self.model, &mutation)?;
+                mutations.push(mutation);
+                invalidation.changed_containers.push(sheet_ref(sheet_id));
+            }
+            SpreadsheetCommand::DeleteChart { sheet_id, chart_id } => {
+                let charts = &self.model.sheets[sheet_index(&self.model, &sheet_id)?]
+                    .metadata
+                    .charts;
+                let Some(index) = charts.iter().position(|item| item.id == chart_id) else {
+                    return Ok(());
+                };
+                let mutation = SpreadsheetMutation::ChartChanged {
+                    sheet_id: sheet_id.clone(),
+                    index,
+                    before: Some(charts[index].clone()),
+                    after: None,
+                };
+                apply_mutation(&mut self.model, &mutation)?;
+                mutations.push(mutation);
+                invalidation.changed_containers.push(sheet_ref(sheet_id));
+            }
+            SpreadsheetCommand::UpsertMedia { sheet_id, media } => {
+                let items = &self.model.sheets[sheet_index(&self.model, &sheet_id)?]
+                    .metadata
+                    .media;
+                let index = items
+                    .iter()
+                    .position(|item| item.id == media.id)
+                    .unwrap_or(items.len());
+                let before = items.get(index).cloned();
+                if before.as_ref() == Some(&media) {
+                    return Ok(());
+                }
+                let mutation = SpreadsheetMutation::MediaChanged {
+                    sheet_id: sheet_id.clone(),
+                    index,
+                    before,
+                    after: Some(media),
+                };
+                apply_mutation(&mut self.model, &mutation)?;
+                mutations.push(mutation);
+                invalidation.changed_containers.push(sheet_ref(sheet_id));
+            }
+            SpreadsheetCommand::DeleteMedia { sheet_id, media_id } => {
+                let items = &self.model.sheets[sheet_index(&self.model, &sheet_id)?]
+                    .metadata
+                    .media;
+                let Some(index) = items.iter().position(|item| item.id == media_id) else {
+                    return Ok(());
+                };
+                let mutation = SpreadsheetMutation::MediaChanged {
+                    sheet_id: sheet_id.clone(),
+                    index,
+                    before: Some(items[index].clone()),
+                    after: None,
+                };
+                apply_mutation(&mut self.model, &mutation)?;
+                mutations.push(mutation);
+                invalidation.changed_containers.push(sheet_ref(sheet_id));
+            }
             SpreadsheetCommand::SetSheetMetadata { sheet_id, metadata } => {
                 let index = sheet_index(&self.model, &sheet_id)?;
                 let before = self.model.sheets[index].clone();
+                if before.metadata.pivots != metadata.pivots {
+                    return Err(SpreadsheetEngineError::InvalidMutation(
+                        "请使用透视表命令更新定义".into(),
+                    ));
+                }
                 if before.metadata == metadata {
                     return Ok(());
                 }
@@ -1042,6 +1389,18 @@ impl SpreadsheetEngine {
                     .push(sheet_ref(address.sheet_id.clone()));
                 invalidation.changed_entities.push(cell_ref(&address));
             }
+            SpreadsheetCommand::ShiftCells {
+                sheet_id,
+                range,
+                direction,
+            } => {
+                self.structural_edit(
+                    sheet_id,
+                    StructuralEdit::local(range, direction)?,
+                    mutations,
+                    invalidation,
+                )?;
+            }
             SpreadsheetCommand::InsertRows {
                 sheet_id,
                 at,
@@ -1052,8 +1411,7 @@ impl SpreadsheetEngine {
                 }
                 self.structural_edit(
                     sheet_id,
-                    SheetAxis::Row,
-                    RemapOp::Insert(at, count),
+                    StructuralEdit::whole(SheetAxis::Row, RemapOp::Insert(at, count)),
                     mutations,
                     invalidation,
                 )?;
@@ -1068,8 +1426,7 @@ impl SpreadsheetEngine {
                 }
                 self.structural_edit(
                     sheet_id,
-                    SheetAxis::Row,
-                    RemapOp::Delete(at, count),
+                    StructuralEdit::whole(SheetAxis::Row, RemapOp::Delete(at, count)),
                     mutations,
                     invalidation,
                 )?;
@@ -1084,8 +1441,7 @@ impl SpreadsheetEngine {
                 }
                 self.structural_edit(
                     sheet_id,
-                    SheetAxis::Column,
-                    RemapOp::Insert(at, count),
+                    StructuralEdit::whole(SheetAxis::Column, RemapOp::Insert(at, count)),
                     mutations,
                     invalidation,
                 )?;
@@ -1100,8 +1456,7 @@ impl SpreadsheetEngine {
                 }
                 self.structural_edit(
                     sheet_id,
-                    SheetAxis::Column,
-                    RemapOp::Delete(at, count),
+                    StructuralEdit::whole(SheetAxis::Column, RemapOp::Delete(at, count)),
                     mutations,
                     invalidation,
                 )?;
@@ -1169,7 +1524,9 @@ impl SpreadsheetEngine {
                     )));
                 }
                 let index = sheet_index(&self.model, &sheet_id)?;
-                let after = sort_sheet_region(&self.model.sheets[index], range, &keys)?;
+                pivot::check_range(&self.model, &sheet_id, range)?;
+                let (after, rows) = sort_sheet_region(&self.model.sheets[index], range, &keys)?;
+                sorts.push(rows);
                 self.emit_sheet_change(sheet_id, after, mutations, invalidation)?;
             }
             SpreadsheetCommand::UpsertFilterColumn {
@@ -1340,6 +1697,15 @@ impl SpreadsheetEngine {
                 invalidation.changed_containers.push(sheet_ref(sheet_id));
             }
             SpreadsheetCommand::UpsertDataValidation { sheet_id, rule } => {
+                if let oo_schema::DataValidationKind::CustomFormula(formula) = &rule.kind {
+                    let origin = CellAddress {
+                        sheet_id: sheet_id.clone(),
+                        row: rule.range.start_row,
+                        column: rule.range.start_column,
+                    };
+                    calculation::validate_predicate(&origin, formula)
+                        .map_err(|e| SpreadsheetEngineError::InvalidMutation(e.to_string()))?;
+                }
                 if rule.id.trim().is_empty() {
                     return Err(SpreadsheetEngineError::InvalidMutation(
                         "数据校验规则 id 不能为空".into(),
@@ -1456,6 +1822,7 @@ impl SpreadsheetEngine {
                 self.emit_range_change(sheet_id, range, before, after, mutations, invalidation)?;
             }
             SpreadsheetCommand::ClearRange {
+                cut_id: _,
                 sheet_id,
                 range,
                 mode,
@@ -1551,6 +1918,7 @@ impl SpreadsheetEngine {
                 cells,
                 mode,
                 source_origin,
+                cut_id: _,
             } => {
                 let range = checked_paste_range(
                     &self.model,
@@ -1722,6 +2090,92 @@ impl SpreadsheetEngine {
         Ok(())
     }
 
+    fn set_cell_link(
+        &mut self,
+        address: CellAddress,
+        link: Option<(&'static str, Value, String)>,
+        text: Option<String>,
+        tooltip: Option<String>,
+        mutations: &mut Vec<SpreadsheetMutation>,
+        invalidation: &mut Invalidation,
+    ) -> Result<(), SpreadsheetEngineError> {
+        let CellAddress { row, column, .. } = address;
+        let sheet = sheet_at(&self.model, &address.sheet_id)?;
+        if row >= 1_048_576
+            || column >= 16_384
+            || sheet.metadata.merged_ranges.iter().any(|r| {
+                (r.start_row..=r.end_row).contains(&row)
+                    && (r.start_column..=r.end_column).contains(&column)
+                    && (row, column) != (r.start_row, r.start_column)
+            })
+        {
+            return Err(SpreadsheetEngineError::InvalidMutation(
+                "请选择有效单元格或合并区域左上角".into(),
+            ));
+        }
+        let cell = find_cell(&self.model, &address)
+            .cloned()
+            .unwrap_or_default();
+        let mut value = cell.value;
+        let mut attrs = cell.attrs;
+        attrs.remove(oo_schema::CELL_HYPERLINK);
+        attrs.remove(oo_schema::CELL_INTERNAL_LINK);
+        attrs.remove(oo_schema::CELL_LINK_TOOLTIP);
+        if let Some((key, target, label)) = link {
+            if attrs.get("widget").is_some_and(|w| w == "checkbox") {
+                return Err(SpreadsheetEngineError::InvalidMutation(
+                    "链接地址无效或单元格为复选框".into(),
+                ));
+            }
+            if let Some(text) = text {
+                if cell.formula.is_some()
+                    || value.as_ref().is_some_and(|v| !v.is_string())
+                    || text.trim().is_empty()
+                    || text.chars().count() > 32767
+                {
+                    return Err(SpreadsheetEngineError::InvalidMutation(
+                        "仅空白或文本单元格可设置非空链接文字".into(),
+                    ));
+                }
+                value = Some(Value::String(text));
+            } else if cell.formula.is_none()
+                && value
+                    .as_ref()
+                    .is_none_or(|v| v.as_str().is_some_and(|t| t.trim().is_empty()))
+            {
+                value = Some(Value::String(label));
+            }
+            attrs.insert(key.into(), target);
+            if let Some(tip) = tooltip {
+                if !oo_schema::valid_link_tooltip(&tip) {
+                    return Err(SpreadsheetEngineError::InvalidMutation(
+                        "链接提示须为 1 到 255 个字符的单行文字".into(),
+                    ));
+                }
+                attrs.insert(oo_schema::CELL_LINK_TOOLTIP.into(), Value::String(tip));
+            }
+        } else {
+            if text.is_some() || tooltip.is_some() {
+                return Err(SpreadsheetEngineError::InvalidMutation(
+                    "移除链接不能更改内容".into(),
+                ));
+            }
+        }
+        self.apply_command(
+            SpreadsheetCommand::SetCell {
+                sheet_id: address.sheet_id,
+                row,
+                column,
+                value,
+                formula: cell.formula,
+                attrs,
+            },
+            mutations,
+            invalidation,
+            &mut Vec::new(),
+        )
+    }
+
     /// Submits a structural sheet replacement as one reversible `SheetChanged`
     /// mutation. The whole sheet snapshot travels in the mutation so undo and a
     /// rebase never need to re-derive the removed rows/columns.
@@ -1812,24 +2266,16 @@ impl SpreadsheetEngine {
     fn structural_edit(
         &mut self,
         sheet_id: String,
-        axis: SheetAxis,
-        op: RemapOp,
+        edit: StructuralEdit,
         mutations: &mut Vec<SpreadsheetMutation>,
         invalidation: &mut Invalidation,
     ) -> Result<(), SpreadsheetEngineError> {
         let lookup = rewrite_sheet_lookup(&self.model);
         let sheet = sheet_at(&self.model, &sheet_id)?.clone();
-        let after = remap_sheet(&sheet, axis, op, &sheet_id, &lookup)?;
+        edit.validate(&sheet, &self.model.metadata.named_ranges)?;
+        let after = remap_sheet(&sheet, edit, &sheet_id, &lookup)?;
         self.emit_sheet_change(sheet_id.clone(), after, mutations, invalidation)?;
 
-        let rewrite_axis = match axis {
-            SheetAxis::Row => RewriteAxis::Row,
-            SheetAxis::Column => RewriteAxis::Column,
-        };
-        let rewrite_op = match op {
-            RemapOp::Insert(at, count) => RewriteOp::Insert { at, count },
-            RemapOp::Delete(at, count) => RewriteOp::Delete { at, count },
-        };
         let other_sheet_ids: Vec<String> = self
             .model
             .sheets
@@ -1841,13 +2287,9 @@ impl SpreadsheetEngine {
             let Some(current) = self.model.sheets.iter().find(|sheet| sheet.id == other_id) else {
                 continue;
             };
-            let Some(rewritten) = rewrite_foreign_sheet_formulas(
-                current,
-                &sheet_id,
-                &lookup,
-                rewrite_axis,
-                rewrite_op,
-            ) else {
+            let Some(rewritten) =
+                rewrite_foreign_sheet_references(current, &sheet_id, &lookup, edit)
+            else {
                 continue;
             };
             self.emit_sheet_change(other_id, rewritten, mutations, invalidation)?;
@@ -1859,7 +2301,7 @@ impl SpreadsheetEngine {
                 if named.sheet_id != sheet_id {
                     return Some(named.clone());
                 }
-                remap_grid_range(named.range, axis, op).map(|range| {
+                edit.range(named.range).map(|range| {
                     let mut named = named.clone();
                     named.range = range;
                     named
@@ -1914,6 +2356,8 @@ impl SpreadsheetEngine {
                     SpreadsheetMutation::CellChanged { address, .. } => Some(address.clone()),
                     SpreadsheetMutation::SheetChanged { .. }
                     | SpreadsheetMutation::RangeChanged { .. }
+                    | SpreadsheetMutation::ChartChanged { .. }
+                    | SpreadsheetMutation::MediaChanged { .. }
                     | SpreadsheetMutation::PaneChanged { .. }
                     | SpreadsheetMutation::FilterChanged { .. }
                     | SpreadsheetMutation::FilterColumnsChanged { .. }
@@ -2089,6 +2533,52 @@ pub fn apply_mutation(
         } => {
             let sheet = sheet_mut(model, sheet_id)?;
             sheet.metadata.column_count = *after;
+        }
+        SpreadsheetMutation::ChartChanged {
+            sheet_id,
+            index,
+            before,
+            after,
+        } => {
+            let charts = &mut sheet_mut(model, sheet_id)?.metadata.charts;
+            if *index > charts.len()
+                || before
+                    .as_ref()
+                    .is_some_and(|old| charts.get(*index) != Some(old))
+            {
+                return Err(SpreadsheetEngineError::InvalidMutation(
+                    "图表已发生变化".into(),
+                ));
+            }
+            if before.is_some() {
+                charts.remove(*index);
+            }
+            if let Some(chart) = after {
+                charts.insert(*index, chart.clone());
+            }
+        }
+        SpreadsheetMutation::MediaChanged {
+            sheet_id,
+            index,
+            before,
+            after,
+        } => {
+            let items = &mut sheet_mut(model, sheet_id)?.metadata.media;
+            if *index > items.len()
+                || before
+                    .as_ref()
+                    .is_some_and(|old| items.get(*index) != Some(old))
+            {
+                return Err(SpreadsheetEngineError::InvalidMutation(
+                    "图片或附件已发生变化".into(),
+                ));
+            }
+            if before.is_some() {
+                items.remove(*index);
+            }
+            if let Some(media) = after {
+                items.insert(*index, media.clone());
+            }
         }
         SpreadsheetMutation::ConditionalFormatUpserted { sheet_id, rule, .. } => {
             let sheet = sheet_mut(model, sheet_id)?;
@@ -2358,12 +2848,6 @@ fn build_paste_after(
             }
         };
         if let Some(cell) = next {
-            let address = CellAddress {
-                sheet_id: sheet_id.into(),
-                row,
-                column,
-            };
-            validate_against_rules(model, &address, &cell)?;
             after.insert((row, column), cell);
         } else {
             after.remove(&(row, column));
@@ -2396,98 +2880,6 @@ fn replace_case_insensitive(text: &str, search: &str, replace: &str) -> Option<S
     Some(out)
 }
 
-/// Applies every data-validation rule covering the target address to the
-/// cell about to be written. `CustomFormula` rules are deliberately skipped:
-/// evaluating an arbitrary validation formula needs the full calculator and
-/// is tracked separately; skipping is honest because the rule was never
-/// evaluated anywhere else either.
-fn validate_against_rules(
-    model: &SpreadsheetModel,
-    address: &CellAddress,
-    cell: &CellModel,
-) -> Result<(), SpreadsheetEngineError> {
-    let Some(sheet) = model
-        .sheets
-        .iter()
-        .find(|sheet| sheet.id == address.sheet_id)
-    else {
-        return Ok(());
-    };
-    for rule in &sheet.metadata.data_validations {
-        if !inside_range(address.row, address.column, rule.range) {
-            continue;
-        }
-        if let Some(message) =
-            validation_violation(&rule.kind, rule.allow_blank, cell.value.as_ref())
-        {
-            return Err(SpreadsheetEngineError::DataValidationRejected {
-                cell: address.clone(),
-                rule_id: rule.id.clone(),
-                message: rule.error_message.clone().unwrap_or(message),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Returns `Some(default_message)` when the value violates the rule.
-fn validation_violation(
-    kind: &oo_schema::DataValidationKind,
-    allow_blank: bool,
-    value: Option<&Value>,
-) -> Option<String> {
-    use oo_schema::DataValidationKind as Kind;
-    let Some(value) = value.filter(|value| !value.is_null()) else {
-        return (!allow_blank).then(|| "该单元格不允许为空".into());
-    };
-    match kind {
-        Kind::List(allowed) => {
-            let text = value.as_str();
-            if text.is_some_and(|text| allowed.contains(&text.to_string())) {
-                None
-            } else {
-                Some("值不在允许的列表内".into())
-            }
-        }
-        Kind::WholeNumber { min, max } => {
-            let number = as_finite(value)?;
-            if number.fract() != 0.0 {
-                Some("必须输入整数".into())
-            } else if number < *min as f64 || number > *max as f64 {
-                Some(format!("整数必须在 {min} 到 {max} 之间"))
-            } else {
-                None
-            }
-        }
-        Kind::Decimal { min, max } => {
-            let number = as_finite(value)?;
-            if number < *min || number > *max {
-                Some(format!("数值必须在 {min} 到 {max} 之间"))
-            } else {
-                None
-            }
-        }
-        Kind::Date {
-            min_serial,
-            max_serial,
-        } => {
-            let number = as_finite(value)?;
-            if number < *min_serial || number > *max_serial {
-                Some("日期超出允许范围".into())
-            } else {
-                None
-            }
-        }
-        // A custom validation formula is never evaluated anywhere in the
-        // pipeline today; enforcing it would fabricate semantics.
-        Kind::CustomFormula(_) => None,
-    }
-}
-
-fn as_finite(value: &Value) -> Option<f64> {
-    value.as_f64().filter(|number| number.is_finite())
-}
-
 /// Reorders the rows that carry cells inside `range` by `keys`. Only occupied
 /// rows participate (the permutation keeps their row positions), which keeps
 /// the sort bounded by materialized data instead of the declared region size.
@@ -2495,19 +2887,33 @@ fn sort_sheet_region(
     sheet: &SheetModel,
     range: GridRange,
     keys: &[SortKey],
-) -> Result<SheetModel, SpreadsheetEngineError> {
+) -> Result<(SheetModel, RowPermutation), SpreadsheetEngineError> {
     let mut region_rows: Vec<u32> = sheet
         .cells
         .iter()
         .filter(|cell| inside_range(cell.row, cell.column, range))
         .map(|cell| cell.row)
         .collect();
+    // A row with only an image or file is still occupied. Floating objects
+    // remain positioned over the grid independently of the table's row order.
+    let inline = |m: &SheetMedia| {
+        m.relationship != oo_schema::SheetMediaKind::FloatingImage
+            && inside_range(m.anchor.start_row, m.anchor.start_column, range)
+    };
+    region_rows.extend(
+        sheet
+            .metadata
+            .media
+            .iter()
+            .filter(|m| inline(m))
+            .map(|m| m.anchor.start_row),
+    );
     region_rows.sort_unstable();
     region_rows.dedup();
     if region_rows.len() <= 1 {
         // Nothing to permute; the caller reports NoChanges so no eventless
         // revision is created.
-        return Ok(sheet.clone());
+        return Ok((sheet.clone(), RowPermutation::new()));
     }
     for row in &region_rows {
         if sheet.cells.iter().any(|cell| {
@@ -2575,7 +2981,7 @@ fn sort_sheet_region(
     ordered.sort_by(compare_rows);
     // Preserve the sort's stability: `sort_by` is stable, and `ordered` is a
     // permutation of the occupied row indices.
-    let mut new_row_of: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let mut new_row_of = RowPermutation::new();
     for (position, original_row) in ordered.iter().enumerate() {
         new_row_of.insert(*original_row, region_rows[position]);
     }
@@ -2588,12 +2994,22 @@ fn sort_sheet_region(
         }
     }
     cells.sort_by_key(|cell| (cell.row, cell.column));
-    Ok(SheetModel {
-        id: sheet.id.clone(),
-        name: sheet.name.clone(),
-        cells,
-        metadata: sheet.metadata.clone(),
-    })
+    let mut metadata = sheet.metadata.clone();
+    for item in metadata.media.iter_mut().filter(|m| inline(m)) {
+        let row = new_row_of[&item.anchor.start_row];
+        item.anchor.start_row = row;
+        item.anchor.end_row = row;
+    }
+    new_row_of.retain(|from, to| from != to);
+    Ok((
+        SheetModel {
+            id: sheet.id.clone(),
+            name: sheet.name.clone(),
+            cells,
+            metadata,
+        },
+        new_row_of,
+    ))
 }
 
 fn validate_model(model: &SpreadsheetModel) -> Result<(), SpreadsheetEngineError> {
@@ -2653,43 +3069,29 @@ enum RemapOp {
 /// (Excel semantics: swallowed references degrade to the `#REF!` literal).
 fn remap_sheet(
     sheet: &SheetModel,
-    axis: SheetAxis,
-    op: RemapOp,
+    edit: StructuralEdit,
     edited_sheet_id: &str,
     lookup: &std::collections::HashMap<String, String>,
 ) -> Result<SheetModel, SpreadsheetEngineError> {
-    let rewrite_axis = match axis {
-        SheetAxis::Row => RewriteAxis::Row,
-        SheetAxis::Column => RewriteAxis::Column,
-    };
-    let rewrite_op = match op {
-        RemapOp::Insert(at, count) => RewriteOp::Insert { at, count },
-        RemapOp::Delete(at, count) => RewriteOp::Delete { at, count },
-    };
+    let StructuralEdit { axis, op, band } = edit;
+    let mut extent = 0;
     let mut cells: Vec<CellModel> = Vec::with_capacity(sheet.cells.len());
     for cell in &sheet.cells {
-        let position = match axis {
-            SheetAxis::Row => cell.row,
-            SheetAxis::Column => cell.column,
-        };
-        if let Some(position) = remap_position(position, op) {
+        if let Some(position) = edit.position(cell) {
+            extent = extent.max(position.saturating_add(1));
             let mut remapped = cell.clone();
             match axis {
                 SheetAxis::Row => remapped.row = position,
                 SheetAxis::Column => remapped.column = position,
             }
             if let Some(formula) = remapped.formula.as_deref() {
-                if let Some(rewritten) = rewrite_formula_references(
-                    formula,
-                    edited_sheet_id,
-                    edited_sheet_id,
-                    lookup,
-                    rewrite_axis,
-                    rewrite_op,
-                ) {
+                if let Some(rewritten) =
+                    edit.rewrite(formula, edited_sheet_id, edited_sheet_id, lookup)
+                {
                     remapped.formula = Some(rewritten);
                 }
             }
+            rewrite_internal_link(&mut remapped, edited_sheet_id, Some(edit));
             cells.push(remapped);
         }
     }
@@ -2698,11 +3100,27 @@ fn remap_sheet(
     let mut metadata = sheet.metadata.clone();
     let mut merged_ranges = Vec::new();
     for range in &sheet.metadata.merged_ranges {
-        if let Some(range) = remap_grid_range(*range, axis, op) {
+        if let Some(range) = edit.range(*range) {
             merged_ranges.push(range);
         }
     }
     metadata.merged_ranges = merged_ranges;
+    metadata.media.retain_mut(|media| {
+        let Some(range) = edit.range(media.anchor) else {
+            return false;
+        };
+        media.anchor = range;
+        true
+    });
+    pivot::remap_outputs(&mut metadata, edit)?;
+    pivot::remap_sources(&mut metadata, edited_sheet_id, edit);
+    metadata.charts.retain_mut(|chart| {
+        let Some(range) = edit.range(chart.range) else {
+            return false;
+        };
+        chart.range = range;
+        true
+    });
 
     // The four rule ranges follow the same shift as merged ranges; a rule
     // fully swallowed by a delete is dropped instead of keeping a dangling
@@ -2711,7 +3129,7 @@ fn remap_sheet(
         .conditional_formats
         .into_iter()
         .filter_map(|mut rule| {
-            remap_grid_range(rule.range, axis, op).map(|range| {
+            edit.range(rule.range).map(|range| {
                 rule.range = range;
                 rule
             })
@@ -2721,14 +3139,17 @@ fn remap_sheet(
         .data_validations
         .into_iter()
         .filter_map(|mut rule| {
-            remap_grid_range(rule.range, axis, op).map(|range| {
+            edit.range(rule.range).map(|range| {
                 rule.range = range;
                 rule
             })
         })
         .collect();
     metadata.auto_filter = metadata.auto_filter.and_then(|mut filter| {
-        remap_grid_range(filter.range, axis, op).map(|range| {
+        if !edit.covers(filter.range) {
+            return Some(filter);
+        }
+        edit.range(filter.range).map(|range| {
             filter.range = range;
             if axis == SheetAxis::Column {
                 filter.columns = filter
@@ -2747,7 +3168,10 @@ fn remap_sheet(
         })
     });
     metadata.sort = metadata.sort.and_then(|mut sort| {
-        remap_grid_range(sort.range, axis, op).map(|range| {
+        if !edit.covers(sort.range) {
+            return Some(sort);
+        }
+        edit.range(sort.range).map(|range| {
             sort.range = range;
             if axis == SheetAxis::Column {
                 sort.keys = sort
@@ -2766,40 +3190,53 @@ fn remap_sheet(
         })
     });
 
-    match axis {
-        SheetAxis::Row => {
-            metadata.freeze.rows = remap_freeze(metadata.freeze.rows, op);
-            metadata.row_layout = metadata
-                .row_layout
-                .into_iter()
-                .filter_map(|mut entry| {
-                    entry.row = remap_position(entry.row, op)?;
-                    Some(entry)
-                })
-                .collect();
+    if band.is_some() {
+        // Inserting local cells may extend the used grid, but never moves
+        // row heights or the frozen pane and never shrinks other bands.
+        let dimension = match axis {
+            SheetAxis::Row => &mut metadata.row_count,
+            SheetAxis::Column => &mut metadata.column_count,
+        };
+        if let Some(size) = dimension {
+            *size = (*size).max(extent);
         }
-        SheetAxis::Column => metadata.freeze.columns = remap_freeze(metadata.freeze.columns, op),
+    } else {
+        match axis {
+            SheetAxis::Row => {
+                metadata.freeze.rows = remap_freeze(metadata.freeze.rows, op);
+                metadata.row_layout = metadata
+                    .row_layout
+                    .into_iter()
+                    .filter_map(|mut entry| {
+                        entry.row = remap_position(entry.row, op)?;
+                        Some(entry)
+                    })
+                    .collect();
+            }
+            SheetAxis::Column => {
+                metadata.freeze.columns = remap_freeze(metadata.freeze.columns, op)
+            }
+        }
+        match axis {
+            SheetAxis::Row => {
+                if let Some(count) = metadata.row_count {
+                    metadata.row_count = Some(remap_dimension(count, op));
+                }
+                // The frozen band must never exceed the live row dimension.
+                if let Some(count) = metadata.row_count {
+                    metadata.freeze.rows = metadata.freeze.rows.min(count);
+                }
+            }
+            SheetAxis::Column => {
+                if let Some(count) = metadata.column_count {
+                    metadata.column_count = Some(remap_dimension(count, op));
+                }
+                if let Some(count) = metadata.column_count {
+                    metadata.freeze.columns = metadata.freeze.columns.min(count);
+                }
+            }
+        }
     }
-    match axis {
-        SheetAxis::Row => {
-            if let Some(count) = metadata.row_count {
-                metadata.row_count = Some(remap_dimension(count, op));
-            }
-            // The frozen band must never exceed the live row dimension.
-            if let Some(count) = metadata.row_count {
-                metadata.freeze.rows = metadata.freeze.rows.min(count);
-            }
-        }
-        SheetAxis::Column => {
-            if let Some(count) = metadata.column_count {
-                metadata.column_count = Some(remap_dimension(count, op));
-            }
-            if let Some(count) = metadata.column_count {
-                metadata.freeze.columns = metadata.freeze.columns.min(count);
-            }
-        }
-    }
-
     Ok(SheetModel {
         id: sheet.id.clone(),
         name: sheet.name.clone(),
@@ -2927,34 +3364,102 @@ fn remap_dimension(dimension: u32, op: RemapOp) -> u32 {
     }
 }
 
-/// Rewrites formulas in a sheet that is *not* the one being structurally
+/// Preserve the exact old sheet for undo, copying only sheets with matches.
+fn retarget_formulas(
+    sheet: &SheetModel,
+    lookup: &std::collections::HashMap<String, String>,
+    target: &str,
+    replacement: Option<&str>,
+) -> Option<SheetModel> {
+    let rewrite = |s: &str| formula::retarget_sheet(s, lookup, target, replacement);
+    let mut updated = None;
+    for (i, cell) in sheet.cells.iter().enumerate() {
+        if let Some(text) = cell.formula.as_deref().and_then(rewrite) {
+            let c = &mut updated.get_or_insert_with(|| sheet.clone()).cells[i];
+            c.formula = Some(text);
+            c.value = None;
+        }
+    }
+    for (i, rule) in sheet.metadata.conditional_formats.iter().enumerate() {
+        if let oo_schema::ConditionalPredicate::Formula(text) = &rule.predicate {
+            if let Some(text) = rewrite(text) {
+                updated
+                    .get_or_insert_with(|| sheet.clone())
+                    .metadata
+                    .conditional_formats[i]
+                    .predicate = oo_schema::ConditionalPredicate::Formula(text);
+            }
+        }
+    }
+    for (i, rule) in sheet.metadata.data_validations.iter().enumerate() {
+        if let oo_schema::DataValidationKind::CustomFormula(text) = &rule.kind {
+            if let Some(text) = rewrite(text) {
+                updated
+                    .get_or_insert_with(|| sheet.clone())
+                    .metadata
+                    .data_validations[i]
+                    .kind = oo_schema::DataValidationKind::CustomFormula(text);
+            }
+        }
+    }
+    updated
+}
+
+fn rewrite_internal_link(
+    cell: &mut CellModel,
+    edited_sheet_id: &str,
+    edit: Option<StructuralEdit>,
+) -> bool {
+    let Some(mut link) = cell
+        .internal_link()
+        .filter(|link| link.sheet_id == edited_sheet_id)
+    else {
+        return false;
+    };
+    if let Some(range) = edit.and_then(|e| e.range(link.range)) {
+        if link.range == range {
+            return false;
+        }
+        link.range = range;
+        cell.attrs.insert(
+            oo_schema::CELL_INTERNAL_LINK.into(),
+            serde_json::json!(link),
+        );
+    } else {
+        cell.attrs.remove(oo_schema::CELL_INTERNAL_LINK);
+        cell.attrs.remove(oo_schema::CELL_LINK_TOOLTIP);
+    }
+    true
+}
+
+/// Rewrites links and formulas in a sheet that is *not* the one being structurally
 /// edited but whose cells reference the edited sheet (by id or by name).
 /// Returns `None` when nothing in this sheet needs to change.
-fn rewrite_foreign_sheet_formulas(
+fn rewrite_foreign_sheet_references(
     sheet: &SheetModel,
     edited_sheet_id: &str,
     lookup: &std::collections::HashMap<String, String>,
-    axis: RewriteAxis,
-    op: RewriteOp,
+    edit: StructuralEdit,
 ) -> Option<SheetModel> {
     let mut changed = false;
     let mut cells = sheet.cells.clone();
     for cell in &mut cells {
+        changed |= rewrite_internal_link(cell, edited_sheet_id, Some(edit));
         let Some(formula) = cell.formula.as_deref() else {
             continue;
         };
-        if let Some(rewritten) =
-            rewrite_formula_references(formula, &sheet.id, edited_sheet_id, lookup, axis, op)
-        {
+        if let Some(rewritten) = edit.rewrite(formula, &sheet.id, edited_sheet_id, lookup) {
             cell.formula = Some(rewritten);
             changed = true;
         }
     }
+    let mut metadata = sheet.metadata.clone();
+    changed |= pivot::remap_sources(&mut metadata, edited_sheet_id, edit);
     changed.then(|| SheetModel {
         id: sheet.id.clone(),
         name: sheet.name.clone(),
         cells,
-        metadata: sheet.metadata.clone(),
+        metadata,
     })
 }
 
@@ -3101,7 +3606,9 @@ impl ChangeSetBuilder {
                         ),
                     });
                 }
-                SpreadsheetMutation::PaneChanged { sheet_id, .. }
+                SpreadsheetMutation::ChartChanged { sheet_id, .. }
+                | SpreadsheetMutation::MediaChanged { sheet_id, .. }
+                | SpreadsheetMutation::PaneChanged { sheet_id, .. }
                 | SpreadsheetMutation::FilterChanged { sheet_id, .. }
                 | SpreadsheetMutation::FilterColumnsChanged { sheet_id, .. }
                 | SpreadsheetMutation::RowDimensionsChanged { sheet_id, .. }
@@ -3157,6 +3664,560 @@ mod tests {
             0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn smart_table_types_are_atomic_across_grid_edits_and_history() {
+        use serde_json::json;
+        use SpreadsheetCommand::*;
+        let mut e = engine();
+        let batch = |base_revision, commands| SpreadsheetCommandBatch {
+            base_revision,
+            commands,
+        };
+        let cell = |row, column, value| SetCell {
+            sheet_id: "sheet-1".into(),
+            row,
+            column,
+            value: Some(value),
+            formula: None,
+            attrs: Default::default(),
+        };
+        let table = json!({"version":1,"fields":[{"kind":"select","name":"阶段","options":["准备","完成"]},{"kind":"date","name":"日期","options":[]}],
+            "views":[{"kind":"board","name":"看板","group":0,"descending":false,"query":""}],"announcement":""});
+        let setup = |table: Value| SetSheetMetadata {
+            sheet_id: "sheet-1".into(),
+            metadata: oo_schema::SheetMetadata {
+                smart_table: Some(serde_json::from_value(table).unwrap()),
+                ..Default::default()
+            },
+        };
+        e.execute(batch(
+            0,
+            vec![
+                setup(table.clone()),
+                cell(0, 0, json!("阶段")),
+                cell(0, 1, json!("日期")),
+                cell(1, 0, json!("准备")),
+                cell(1, 1, json!("2024-02-29")),
+            ],
+        ))
+        .unwrap();
+        let before = e.model().clone();
+        let mut invalid = table.clone();
+        invalid["views"][0]["group"] = json!(2);
+        let mut invalid_record = table.clone();
+        invalid_record["deletedRecords"] = json!([{"revision":0,"row":1}]);
+        let mut multi = table.clone();
+        multi["fields"][0]["kind"] = json!("multiSelect");
+        let mut duplicate = table.clone();
+        duplicate["views"][0]["sort"] = json!(1);
+        duplicate["views"][0]["thenBy"] = json!([{"column":1,"descending":true}]);
+        let mut missing = table.clone();
+        missing["views"][0]["conditions"] = json!([{"column":2,"query":"abc"}]);
+        for commands in [
+            vec![cell(1, 0, json!("完成")), cell(1, 1, json!("2025-02-29"))],
+            vec![cell(1, 0, json!("不存在"))],
+            vec![cell(0, 0, json!("伪造"))],
+            vec![setup(invalid)],
+            vec![setup(duplicate)],
+            vec![setup(invalid_record)],
+            vec![setup(multi), cell(1, 0, json!("准备,准备"))],
+            vec![setup(missing)],
+        ] {
+            assert!(e.execute(batch(1, commands)).is_err());
+            assert_eq!(e.model(), &before);
+            assert_eq!(e.revision(), 1);
+        }
+        e.execute(batch(1, vec![cell(1, 0, json!("完成"))]))
+            .unwrap();
+        e.undo().unwrap();
+        assert_eq!(e.model(), &before);
+        e.redo().unwrap();
+        assert!(e.model().sheets[0]
+            .cells
+            .iter()
+            .any(|c| c.value == Some(json!("完成"))));
+    }
+
+    #[test]
+    fn internal_links_follow_structure_and_remove_only_the_link_on_deletion() {
+        use SpreadsheetCommand::*;
+        let mut e = engine();
+        let target = oo_schema::SheetLink {
+            sheet_id: "dest".into(),
+            range: GridRange {
+                start_row: 2,
+                end_row: 4,
+                start_column: 1,
+                end_column: 2,
+            },
+        };
+        let link = |source: &str, target: oo_schema::SheetLink| SetCellInternalLink {
+            sheet_id: source.into(),
+            row: 0,
+            column: 0,
+            target,
+            tooltip: Some("明细".into()),
+            text: Some("目录".into()),
+        };
+        let run = |e: &mut SpreadsheetEngine, commands| {
+            e.execute(SpreadsheetCommandBatch {
+                base_revision: e.revision(),
+                commands,
+            })
+        };
+        assert!(run(&mut e, vec![link("sheet-1", target.clone())]).is_err());
+        run(
+            &mut e,
+            vec![
+                CreateSheet {
+                    id: "dest".into(),
+                    name: "明细".into(),
+                },
+                link("sheet-1", target.clone()),
+                link("dest", target.clone()),
+            ],
+        )
+        .unwrap();
+        let original = e.model().clone();
+        for range in [
+            GridRange {
+                end_column: 16_384,
+                ..target.range
+            },
+            GridRange {
+                end_row: 1_048_576,
+                ..target.range
+            },
+            GridRange {
+                end_row: 1,
+                ..target.range
+            },
+        ] {
+            assert!(run(
+                &mut e,
+                vec![link(
+                    "sheet-1",
+                    oo_schema::SheetLink {
+                        range,
+                        ..target.clone()
+                    }
+                )]
+            )
+            .is_err());
+            assert_eq!(e.model(), &original);
+        }
+        run(
+            &mut e,
+            vec![
+                RenameSheet {
+                    sheet_id: "dest".into(),
+                    name: "新表".into(),
+                },
+                InsertRows {
+                    sheet_id: "dest".into(),
+                    at: 1,
+                    count: 2,
+                },
+                DeleteColumns {
+                    sheet_id: "dest".into(),
+                    at: 1,
+                    count: 1,
+                },
+            ],
+        )
+        .unwrap();
+        for sheet in &e.model().sheets {
+            assert_eq!(
+                sheet.cells[0].internal_link().unwrap().range,
+                GridRange {
+                    start_row: 4,
+                    end_row: 6,
+                    start_column: 1,
+                    end_column: 1
+                }
+            );
+        }
+        let shifted = e.model().clone();
+        run(
+            &mut e,
+            vec![DeleteRows {
+                sheet_id: "dest".into(),
+                at: 4,
+                count: 3,
+            }],
+        )
+        .unwrap();
+        for sheet in &e.model().sheets {
+            assert!(sheet.cells[0].internal_link().is_none());
+            assert!(sheet.cells[0].link_tooltip().is_none());
+            assert_eq!(sheet.cells[0].value, Some(serde_json::json!("目录")));
+        }
+        e.undo().unwrap();
+        assert_eq!(e.model(), &shifted);
+        run(
+            &mut e,
+            vec![DeleteSheet {
+                sheet_id: "dest".into(),
+            }],
+        )
+        .unwrap();
+        let deleted = e.model().clone();
+        assert!(deleted.sheets[0].cells[0].internal_link().is_none());
+        assert!(deleted.sheets[0].cells[0].link_tooltip().is_none());
+        e.undo().unwrap();
+        assert_eq!(e.model(), &shifted);
+        e.redo().unwrap();
+        assert_eq!(e.model(), &deleted);
+    }
+
+    #[test]
+    fn links_preserve_formula_and_support_undo_without_mutating_on_invalid_input() {
+        let mut e = engine();
+        let link = |href: Option<&str>, text: Option<&str>| SpreadsheetCommand::SetCellLink {
+            sheet_id: "sheet-1".into(),
+            row: 0,
+            column: 0,
+            href: href.map(str::to_owned),
+            tooltip: href.map(|_| "本季总量".to_owned()),
+            text: text.map(str::to_owned),
+        };
+        let target = Some("https://example.org/a?x=1&y=2");
+        e.execute(SpreadsheetCommandBatch {
+            base_revision: 0,
+            commands: vec![
+                SpreadsheetCommand::SetCell {
+                    sheet_id: "sheet-1".into(),
+                    row: 0,
+                    column: 0,
+                    value: None,
+                    formula: Some("=1+1".into()),
+                    attrs: Map::new(),
+                },
+                link(target, None),
+            ],
+        })
+        .unwrap();
+        let linked = e.model().clone();
+        assert_eq!(linked.sheets[0].cells[0].hyperlink(), target);
+        assert_eq!(linked.sheets[0].cells[0].link_tooltip(), Some("本季总量"));
+        assert_eq!(linked.sheets[0].cells[0].formula.as_deref(), Some("=1+1"));
+        for invalid in [
+            link(Some("javascript:alert(1)"), None),
+            link(target, Some("覆写")),
+            link(None, Some("篡改")),
+        ] {
+            assert!(e
+                .execute(SpreadsheetCommandBatch {
+                    base_revision: 1,
+                    commands: vec![link(None, None), invalid]
+                })
+                .is_err());
+            assert_eq!(e.model(), &linked);
+        }
+        e.execute(SpreadsheetCommandBatch {
+            base_revision: 1,
+            commands: vec![link(None, None)],
+        })
+        .unwrap();
+        assert_eq!(e.model().sheets[0].cells[0].hyperlink(), None);
+        assert!(!e.model().sheets[0].cells[0]
+            .attrs
+            .contains_key(oo_schema::CELL_LINK_TOOLTIP));
+        e.undo().unwrap();
+        assert_eq!(e.model(), &linked);
+    }
+
+    #[test]
+    fn media_edits_preserve_grid_undo_and_reject_invalid_batches() {
+        let mut engine = engine();
+        let item = SheetMedia {
+            id: "item".into(),
+            target: "asset".into(),
+            content_type: "image/png".into(),
+            relationship: oo_schema::SheetMediaKind::CellImage,
+            anchor: GridRange::default(),
+        };
+        let place = |media| SpreadsheetCommand::UpsertMedia {
+            sheet_id: "sheet-1".into(),
+            media,
+        };
+        let batch = |base_revision, commands| SpreadsheetCommandBatch {
+            base_revision,
+            commands,
+        };
+        let before = engine.model().clone();
+        let result = engine.execute(batch(0, vec![place(item.clone())])).unwrap();
+        assert!(matches!(
+            result.mutations.as_slice(),
+            [SpreadsheetMutation::MediaChanged { before: None, .. }]
+        ));
+        let first = engine.model().clone();
+        assert_eq!(first.sheets[0].cells, before.sheets[0].cells);
+        let mut moved = item.clone();
+        moved.anchor.start_column = 3;
+        moved.anchor.end_column = 3;
+        let duplicate = SheetMedia {
+            id: "different".into(),
+            ..moved.clone()
+        };
+        assert!(engine
+            .execute(batch(1, vec![place(moved.clone()), place(duplicate)]))
+            .is_err());
+        assert_eq!(engine.model(), &first);
+        for (target, content_type) in [("../escape", "image/png"), ("asset", "text/html")] {
+            assert!(engine
+                .execute(batch(
+                    1,
+                    vec![place(SheetMedia {
+                        target: target.into(),
+                        content_type: content_type.into(),
+                        ..item.clone()
+                    })]
+                ))
+                .is_err());
+            assert_eq!(engine.model(), &first);
+        }
+        engine
+            .execute(batch(1, vec![place(moved.clone())]))
+            .unwrap();
+        engine
+            .execute(batch(
+                2,
+                vec![SpreadsheetCommand::DeleteMedia {
+                    sheet_id: "sheet-1".into(),
+                    media_id: "item".into(),
+                }],
+            ))
+            .unwrap();
+        assert_eq!(engine.model(), &before);
+        engine.undo().unwrap();
+        assert_eq!(engine.model().sheets[0].metadata.media, vec![moved]);
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &first);
+        engine.redo().unwrap();
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &before);
+    }
+
+    #[test]
+    fn inline_media_sort_with_rows_but_floating_images_keep_their_anchor() {
+        use oo_schema::SheetMediaKind::*;
+        let mut engine = formula_engine(vec![CellModel {
+            row: 1,
+            column: 0,
+            value: Some(1.into()),
+            ..Default::default()
+        }]);
+        let place = |id: &str, relationship, row| SpreadsheetCommand::UpsertMedia {
+            sheet_id: "sheet-1".into(),
+            media: SheetMedia {
+                id: id.into(),
+                target: "asset".into(),
+                content_type: "image/png".into(),
+                relationship,
+                anchor: GridRange {
+                    start_row: row,
+                    end_row: row,
+                    start_column: 1,
+                    end_column: 1,
+                },
+            },
+        };
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 0,
+                commands: vec![
+                    place("a", Attachment, 0),
+                    place("b", CellImage, 1),
+                    place("float", FloatingImage, 0),
+                ],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        let range = GridRange {
+            end_row: 1,
+            end_column: 1,
+            ..Default::default()
+        };
+        assert!(engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 1,
+                commands: vec![SpreadsheetCommand::MergeCells {
+                    sheet_id: "sheet-1".into(),
+                    range
+                }]
+            })
+            .is_err());
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 1,
+                commands: vec![SpreadsheetCommand::SortRange {
+                    sheet_id: "sheet-1".into(),
+                    range,
+                    keys: vec![SortKey {
+                        column: 0,
+                        direction: oo_schema::SortDirection::Ascending,
+                    }],
+                }],
+            })
+            .unwrap();
+        let sorted = &engine.model().sheets[0];
+        assert_eq!(sorted.cells[0].row, 0);
+        assert_eq!(
+            sorted
+                .metadata
+                .media
+                .iter()
+                .map(|m| m.anchor.start_row)
+                .collect::<Vec<_>>(),
+            [1, 0, 0]
+        );
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &before);
+    }
+
+    fn chart_command(id: &str, title: &str) -> SpreadsheetCommand {
+        SpreadsheetCommand::UpsertChart {
+            sheet_id: "sheet-1".into(),
+            chart: SpreadsheetChart {
+                id: id.into(),
+                title: title.into(),
+                chart_type: oo_schema::SpreadsheetChartType::Line,
+                range: GridRange {
+                    start_row: 1,
+                    end_row: 4,
+                    start_column: 1,
+                    end_column: 2,
+                },
+                series_in_rows: false,
+                show_legend: true,
+                frame: None,
+                show_data_labels: false,
+            },
+        }
+    }
+
+    #[test]
+    fn charts_are_incremental_ordered_and_atomic() {
+        let mut engine = engine();
+        let change = engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 0,
+                commands: vec![chart_command("a", "收入"), chart_command("b", "支出")],
+            })
+            .unwrap();
+        assert!(matches!(
+            &change.mutations[..],
+            [
+                SpreadsheetMutation::ChartChanged {
+                    index: 0,
+                    before: None,
+                    ..
+                },
+                SpreadsheetMutation::ChartChanged {
+                    index: 1,
+                    before: None,
+                    ..
+                }
+            ]
+        ));
+        let model = engine.model().clone();
+        assert!(matches!(
+            engine.execute(SpreadsheetCommandBatch {
+                base_revision: 1,
+                commands: vec![chart_command("a", "收入")]
+            }),
+            Err(SpreadsheetEngineError::NoChanges)
+        ));
+        assert!(engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 1,
+                commands: vec![chart_command("a", "重命名"), chart_command(" ", "无效")]
+            })
+            .is_err());
+        assert_eq!(engine.revision(), 1);
+        assert_eq!(engine.model(), &model);
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 1,
+                commands: vec![chart_command("a", "重命名")],
+            })
+            .unwrap();
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 2,
+                commands: vec![SpreadsheetCommand::DeleteChart {
+                    sheet_id: "sheet-1".into(),
+                    chart_id: "a".into(),
+                }],
+            })
+            .unwrap();
+        assert_eq!(engine.model().sheets[0].metadata.charts[0].id, "b");
+        engine.undo().unwrap();
+        assert_eq!(engine.model().sheets[0].metadata.charts[0].title, "重命名");
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &model);
+        engine.redo().unwrap();
+        engine.redo().unwrap();
+        assert_eq!(engine.model().sheets[0].metadata.charts.len(), 1);
+    }
+
+    #[test]
+    fn chart_sources_follow_rows_and_columns_and_restore_after_deletion() {
+        let mut engine = engine();
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 0,
+                commands: vec![chart_command("a", "趋势")],
+            })
+            .unwrap();
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 1,
+                commands: vec![
+                    SpreadsheetCommand::InsertRows {
+                        sheet_id: "sheet-1".into(),
+                        at: 2,
+                        count: 2,
+                    },
+                    SpreadsheetCommand::InsertColumns {
+                        sheet_id: "sheet-1".into(),
+                        at: 0,
+                        count: 1,
+                    },
+                    SpreadsheetCommand::DeleteRows {
+                        sheet_id: "sheet-1".into(),
+                        at: 0,
+                        count: 1,
+                    },
+                ],
+            })
+            .unwrap();
+        let adjusted = engine.model().clone();
+        assert_eq!(
+            adjusted.sheets[0].metadata.charts[0].range,
+            GridRange {
+                start_row: 0,
+                end_row: 5,
+                start_column: 2,
+                end_column: 3
+            }
+        );
+        engine
+            .execute(SpreadsheetCommandBatch {
+                base_revision: 2,
+                commands: vec![SpreadsheetCommand::DeleteColumns {
+                    sheet_id: "sheet-1".into(),
+                    at: 2,
+                    count: 2,
+                }],
+            })
+            .unwrap();
+        assert!(engine.model().sheets[0].metadata.charts.is_empty());
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &adjusted);
     }
 
     #[test]
@@ -3318,6 +4379,70 @@ mod tests {
         assert!(matches!(error, SpreadsheetEngineError::MissingSheet(_)));
         assert_eq!(engine.revision(), 0);
         assert_eq!(engine.model().sheets.len(), 1);
+    }
+
+    #[test]
+    fn rename_then_delete_preserves_local_references_and_undo_restores_original() {
+        let mut e = engine();
+        let mut model = e.model().clone();
+        let expr = r#"=IFERROR(SUM(明细表!$A$1:B2),"明细表!A1")"#;
+        model.sheets[0].cells.push(CellModel {
+            formula: Some(expr.into()),
+            value: Some(99.into()),
+            ..Default::default()
+        });
+        model.sheets.push(SheetModel {
+            id: "detail".into(),
+            name: "明细表".into(),
+            cells: vec![
+                CellModel {
+                    value: Some(42.into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 2,
+                    formula: Some("=明细表!A1".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        e = SpreadsheetEngine::new(model.clone(), 0).unwrap();
+        e.execute(SpreadsheetCommandBatch {
+            base_revision: 0,
+            commands: vec![SpreadsheetCommand::RenameSheet {
+                sheet_id: "detail".into(),
+                name: "Q1 O'Brien".into(),
+            }],
+        })
+        .unwrap();
+        let renamed = e.model().clone();
+        assert_eq!(
+            renamed.sheets[0].cells[0].formula.as_deref(),
+            Some(r#"=IFERROR(SUM('Q1 O''Brien'!$A$1:B2),"明细表!A1")"#)
+        );
+        assert_eq!(renamed.sheets[0].cells[0].value, None);
+        assert_eq!(
+            renamed.sheets[1].cells[1].formula.as_deref(),
+            Some("='Q1 O''Brien'!A1")
+        );
+        e.execute(SpreadsheetCommandBatch {
+            base_revision: 1,
+            commands: vec![SpreadsheetCommand::DeleteSheet {
+                sheet_id: "detail".into(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(
+            e.model().sheets[0].cells[0].formula.as_deref(),
+            Some(r#"=IFERROR(SUM(#REF!),"明细表!A1")"#)
+        );
+        e.undo().unwrap();
+        assert_eq!(e.model(), &renamed);
+        e.undo().unwrap();
+        assert_eq!(e.model(), &model);
+        e.redo().unwrap();
+        assert_eq!(e.model(), &renamed);
     }
 
     #[test]
@@ -4395,8 +5520,8 @@ mod tests {
                 ..CellModel::default()
             },
         ]);
-        engine
-            .execute(SpreadsheetCommandBatch {
+        let (_, permutations) = engine
+            .execute_with_sorts(SpreadsheetCommandBatch {
                 base_revision: 0,
                 commands: vec![SpreadsheetCommand::SortRange {
                     sheet_id: "sheet-1".into(),
@@ -4419,6 +5544,11 @@ mod tests {
             .map(|cell| cell.value.clone())
             .collect();
         assert_eq!(values, vec![Some(1.into()), Some(2.into()), Some(3.into())]);
+
+        assert_eq!(
+            permutations,
+            [RowPermutation::from([(0, 2), (1, 0), (2, 1)])]
+        );
 
         // A formula inside the region makes the sort a typed error.
         let mut engine = formula_engine(vec![
@@ -4918,6 +6048,7 @@ mod tests {
                         end_row: 1,
                         end_column: 0,
                     },
+                    cut_id: None,
                     mode: ClearRangeMode::Formats,
                 }],
             })
@@ -4940,6 +6071,7 @@ mod tests {
                         end_row: 1,
                         end_column: 0,
                     },
+                    cut_id: None,
                     mode: ClearRangeMode::Contents,
                 }],
             })
@@ -5399,6 +6531,7 @@ mod tests {
                         style: Some(style),
                     }],
                     mode: SpreadsheetPasteMode::All,
+                    cut_id: None,
                     source_origin: Some(SpreadsheetClipboardOrigin { row: 0, column: 0 }),
                 }],
             })

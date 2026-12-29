@@ -21,7 +21,7 @@ test.describe("Document collapsed caret typing attributes", () => {
     await body.focus();
     const before = await readBody(request, fixture.artifactId);
     await body.press("ControlOrMeta+b");
-    await expect(page.getByRole("button", { name: "加粗", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "加粗", exact: true })).toHaveAttribute("aria-pressed", "true");
     expect(await readBody(request, fixture.artifactId)).toEqual(before);
     await page.keyboard.type("BOLD");
     await expect.poll(() => body.locator("strong").allTextContents().then((parts) => parts.join(""))).toBe("BOLD");
@@ -47,14 +47,14 @@ test.describe("Document collapsed caret typing attributes", () => {
     await body.fill("abc");
     await body.press("ControlOrMeta+ArrowRight");
     await body.press("ControlOrMeta+b");
-    await expect(page.getByRole("button", { name: "加粗", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "加粗", exact: true })).toHaveAttribute("aria-pressed", "true");
     await body.press("ControlOrMeta+ArrowLeft");
-    await expect(page.getByRole("button", { name: "加粗", exact: true })).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "加粗", exact: true })).toHaveAttribute("aria-pressed", "false");
     await page.keyboard.type("X");
     await expect(body).toHaveText("Xabc");
     await expect(body.locator("strong")).toHaveCount(0);
     await body.press("ControlOrMeta+ArrowLeft"); await body.press("ControlOrMeta+Shift+ArrowRight");
-    await page.getByRole("button", { name: "斜体", exact: true }).click();
+    await page.getByRole("group", { name: "字体与文本格式" }).getByRole("button", { name: "斜体", exact: true }).click();
     await expect(body.locator("em")).toHaveText("Xabc");
     await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
     expect((await readBody(request, fixture.artifactId)).content.runs.every((run) => run.style.italic && !run.style.bold)).toBe(true);
@@ -87,27 +87,39 @@ test.describe("Document collapsed caret typing attributes", () => {
     expect((await readBody(request, fixture.artifactId)).content.text).toBe("");
   });
 
-  test("combines toolbar size, color, highlight and marks before the first character", async ({ page, request }) => {
-    await openDocument(page, fixture.artifactId);
-    const body = page.locator(".block-row__content").first();
-    await body.focus();
-    const before = await readBody(request, fixture.artifactId);
-    await expect(page.getByRole("combobox", { name: "字体", exact: true })).toBeEnabled();
-    await page.getByRole("combobox", { name: "字号", exact: true }).click();
-    await page.getByRole("option", { name: "24", exact: true }).click();
-    await page.getByRole("button", { name: "字体颜色", exact: true }).click();
-    await page.getByRole("button", { name: "文字高亮", exact: true }).click();
-    await page.getByRole("button", { name: "下划线", exact: true }).click();
-    await page.getByRole("button", { name: "删除线", exact: true }).click();
-    expect(await readBody(request, fixture.artifactId)).toEqual(before);
-    await page.keyboard.type("styled");
-    await expect(body).toHaveText("styled");
-    await expect(body.locator("u s, s u")).toHaveText("styled");
-    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
-    const saved = (await readBody(request, fixture.artifactId)).content;
-    expect(saved.runs).toHaveLength(1);
-    expect(saved.runs[0].style).toMatchObject({ fontSize: 24, color: "#1d2129", highlight: "#fff2ac", underline: true, strikethrough: true });
-    await page.reload();
-    await expect(body.locator("u s, s u")).toHaveText("styled");
-  });
+  for (const [mode, color, highlight] of [
+    ["简约", /^#ff0000$/i, /^#ffff00$/i],
+    ["专业", /^#ff0000$/i, /^#ffff00$/i],
+  ] as const) {
+    test(mode + " combines toolbar size, color, highlight and marks before the first character", async ({ page, request }) => {
+      await openDocument(page, fixture.artifactId);
+      if (mode === "简约") {
+        await page.getByRole("button", { name: "工具栏切换" }).click();
+        await page.getByRole("menuitem", { name: "简约工具栏" }).click();
+      }
+      const body = page.locator(".block-row__content").first();
+      await body.focus();
+      const before = await readBody(request, fixture.artifactId);
+      await expect(page.getByRole("combobox", { name: "字体", exact: true })).toBeEnabled();
+      await page.getByRole("combobox", { name: "字号", exact: true }).click();
+      await page.getByRole("option", { name: "小一", exact: true }).click();
+      await page.getByRole("button", { name: "字体颜色", exact: true }).click();
+      await page.getByRole("button", { name: "文字高亮", exact: true }).click();
+      await page.getByRole("button", { name: "下划线", exact: true }).click();
+      await page.getByRole("button", { name: "删除线", exact: true }).click();
+      expect(await readBody(request, fixture.artifactId)).toEqual(before);
+      await page.keyboard.type("styled");
+      await expect(body).toHaveText("styled");
+      await expect(body.locator("u s, s u")).toHaveText("styled");
+      await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+      const saved = (await readBody(request, fixture.artifactId)).content;
+      expect(saved.runs).toHaveLength(1);
+      expect(saved.runs[0].style).toMatchObject({
+        fontSize: 24, color: expect.stringMatching(color), highlight: expect.stringMatching(highlight),
+        underline: true, strikethrough: true,
+      });
+      await page.reload();
+      await expect(body.locator("u s, s u")).toHaveText("styled");
+    });
+  }
 });

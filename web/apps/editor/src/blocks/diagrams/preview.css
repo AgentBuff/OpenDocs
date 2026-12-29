@@ -1,0 +1,63 @@
+.linked-diagram {
+  display: block;
+  margin: 6px 0;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 8px;
+  overflow: hidden;
+  text-indent: 0;
+  text-align: left;
+  break-inside: avoid;
+}
+.linked-diagram > a {
+  display: block;
+  background: #fff;
+  padding: 12px;
+}
+.linked-diagram img {
+  display: block;
+  width: 100%;
+  max-height: 380px;
+  object-fit: contain;
+}
+.linked-diagram > span {
+  display: block;
+  padding: 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--oo-color-text-secondary);
+}
+.linked-diagram > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  font-size: 12px;
+  border-top: 1px solid var(--oo-color-border);
+}
+.linked-diagram > div a {
+  text-decoration: none;
+  color: var(--oo-color-accent);
+}
+.linked-diagram button {
+  font: inherit;
+  border-radius: 4px;
+  padding: 4px 7px;
+  background: var(--oo-color-surface-soft);
+  color: inherit;
+  border: none;
+  cursor: pointer;
+}
+.linked-diagram button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.linked-diagram button:enabled:hover {
+  background: var(--oo-color-surface-hover);
+}
+@media print {
+  .linked-diagram > div {
+    display: none;
+  }
+}

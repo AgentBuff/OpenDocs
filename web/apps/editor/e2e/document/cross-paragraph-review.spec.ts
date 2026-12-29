@@ -77,8 +77,11 @@ test.describe("cross-paragraph comment references and offline drafts", () => {
     expect(thread.anchor?.ranges).toEqual([{ blockId: firstId, start: 1, end: 4 }, { blockId: "empty", start: 0, end: 0 }, { blockId: "last", start: 0, end: 2 }]);
     expect(thread.quotedText).toBe("中🙂Z\n\n尾文"); expect(thread.messages[0].mentions).toEqual(["reviewer"]);
     expect(await snapshot(request, fixture.artifactId)).toEqual(before);
+    // Only the comment was submitted. The unsent replacement restores the
+    // review drawer asynchronously, so toggling it during startup can close it.
+    await expect(panel(page).locator("[data-review-thread-id]")).toContainText("检查跨段");
     await page.reload();
-    if (!await panel(page).isVisible()) await page.getByRole("button", { name: "审阅", exact: true }).click();
+    await expect(panel(page).getByPlaceholder("建议替换为…")).toHaveValue("禁止跨段替换");
     await panel(page).getByRole("button", { name: "定位引用", exact: true }).click();
     await expect(page.locator('[data-review-active="true"]')).toHaveCount(3);
     await expect(page.locator('[data-block-id="empty"] [data-review-active="true"]')).toHaveCount(1);

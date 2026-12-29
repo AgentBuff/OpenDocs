@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { PresentationV5ChartSpec, PresentationV5Node, PresentationV5Transform } from "@open-office/schema";
 
+import { chartDisplay } from "./chartDisplay.js";
 import { deriveCanvasRenderPlan, type CanvasRenderSnapshot } from "./canvas-render-plan.js";
 import {
   colorCss,
@@ -68,7 +69,7 @@ function drawNode(
 ) {
   // Images are rendered by the DOM image layer, which can load the immutable
   // Asset endpoint without turning Canvas into a second asset cache.
-  if (!node.visible || node.kind.type === "text" || node.kind.type === "image") return;
+  if (!node.visible || node.kind.type === "group" || node.kind.type === "text" || node.kind.type === "image" || node.kind.type === "embed") return;
   if (node.kind.type === "connector") {
     const endpoints = connectorPreview[node.id] ?? node.kind.data;
     const start = endpointPoint(endpoints.start, nodes, preview);
@@ -107,7 +108,7 @@ function drawNode(
       context.lineTo(endX, midY);
       context.stroke();
       if (node.kind.data.geometry === "arrow") {
-        const head = Math.min(18 * scale, Math.max(6 * scale, endX / 5));
+        const head = Math.min(18, endX / 4, Math.max(6, height * scale * .4));
         context.beginPath();
         context.moveTo(endX, midY);
         context.lineTo(endX - head, midY - head * 0.65);
@@ -145,8 +146,7 @@ function drawNode(
 /** Canvas is only a renderer here. All values come from the immutable chart
  * node projection and the inspector commits an entire validated ChartSpec. */
 function drawChart(context: CanvasRenderingContext2D, spec: PresentationV5ChartSpec, width: number, height: number) {
-  const palette = ["#165dff", "#00b42a", "#ff7d00", "#722ed1", "#f53f3f", "#14c9c9"];
-  const colorFor = (index: number) => colorCss(spec.series[index]?.color) ?? palette[index % palette.length] ?? "#165dff";
+  const { color: colorFor, legend, position, fraction } = chartDisplay(spec);
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, width, height);
   const titleHeight = spec.title ? Math.min(28, height * .16) : 0;
@@ -157,36 +157,49 @@ function drawChart(context: CanvasRenderingContext2D, spec: PresentationV5ChartS
     context.textBaseline = "middle";
     context.fillText(spec.title, width / 2, titleHeight / 2 + 5);
   }
-  const pad = { left: Math.max(30, width * .11), right: Math.max(16, width * .05), top: titleHeight + Math.max(12, height * .06), bottom: Math.max(26, height * .16) };
+  const legendHeight = height > 95 && width > 110 ? Math.min(24, height * .1) : 0;
+  if (legendHeight) {
+    const slot = Math.min(width / legend.length, width * .32);
+    const y = height - legendHeight * .55;
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.font = `${Math.max(9, Math.min(12, width / 34))}px system-ui, sans-serif`;
+    legend.forEach(({ color, text }, index) => {
+      const x = width / 2 + (index - legend.length / 2) * slot;
+      context.fillStyle = color;
+      context.fillRect(x + 5, y - 3, 10, 6);
+      context.fillStyle = "#475569";
+      context.fillText(text, x + 20, y, Math.max(1, slot - 24));
+    });
+  }
+  const pad = { left: Math.max(30, width * .11), right: Math.max(16, width * .05), top: titleHeight + Math.max(12, height * .06), bottom: legendHeight + Math.max(23, height * .11) };
   const plotWidth = Math.max(1, width - pad.left - pad.right);
   const plotHeight = Math.max(1, height - pad.top - pad.bottom);
-  const allValues = spec.series.flatMap((series) => series.values);
-  const max = Math.max(1, ...allValues);
-  const min = Math.min(0, ...allValues);
-  const range = Math.max(1, max - min);
-  const yFor = (value: number) => pad.top + (max - value) / range * plotHeight;
-  const xFor = (value: number) => pad.left + (value - min) / range * plotWidth;
+  const yFor = (value: number) => pad.top + (1 - position(value)) * plotHeight;
+  const xFor = (value: number) => pad.left + position(value) * plotWidth;
   const baseY = yFor(0);
   context.strokeStyle = "#e5e6eb";
   context.lineWidth = 1;
-  for (let step = 0; step <= 4; step += 1) {
+  for (let step = 0; spec.chartType !== "pie" && step <= 4; step += 1) {
     const y = pad.top + plotHeight * step / 4;
     context.beginPath(); context.moveTo(pad.left, y); context.lineTo(width - pad.right, y); context.stroke();
   }
   context.strokeStyle = "#86909c";
-  context.beginPath(); context.moveTo(pad.left, pad.top); context.lineTo(pad.left, pad.top + plotHeight); context.lineTo(width - pad.right, pad.top + plotHeight); context.stroke();
+  if (spec.chartType !== "pie") {
+    context.beginPath(); context.moveTo(xFor(0), pad.top); context.lineTo(xFor(0), pad.top + plotHeight);
+    context.moveTo(pad.left, baseY); context.lineTo(width - pad.right, baseY); context.stroke();
+  }
   const count = spec.categories.length;
   if (spec.chartType === "pie") {
     const series = spec.series[0];
     if (!series) return;
-    const total = series.values.reduce((sum, value) => sum + Math.max(0, value), 0) || 1;
     const radius = Math.max(8, Math.min(plotWidth, plotHeight) * .36);
     const centerX = pad.left + plotWidth / 2;
     const centerY = pad.top + plotHeight / 2;
     let start = -Math.PI / 2;
     series.values.forEach((value, index) => {
-      const end = start + Math.max(0, value) / total * Math.PI * 2;
-      context.fillStyle = palette[index % palette.length] ?? "#165dff";
+      const end = start + fraction(value) * Math.PI * 2;
+      context.fillStyle = colorFor(index);
       context.beginPath(); context.moveTo(centerX, centerY); context.arc(centerX, centerY, radius, start, end); context.closePath(); context.fill();
       start = end;
     });
@@ -207,7 +220,7 @@ function drawChart(context: CanvasRenderingContext2D, spec: PresentationV5ChartS
     });
   } else {
     const groupCount = spec.series.length;
-    const band = plotWidth / count;
+    const band = (spec.chartType === "bar" ? plotHeight : plotWidth) / count;
     const gap = Math.max(2, band * .08);
     const barWidth = Math.max(2, (band - gap * 2) / groupCount);
     spec.series.forEach((series, seriesIndex) => {
@@ -231,7 +244,11 @@ function drawChart(context: CanvasRenderingContext2D, spec: PresentationV5ChartS
   context.textAlign = "center";
   context.textBaseline = "top";
   spec.categories.forEach((category, index) => {
-    if (spec.chartType !== "pie") context.fillText(category, pad.left + (index + .5) * plotWidth / count, height - pad.bottom + 7, Math.max(12, plotWidth / count - 4));
+    if (spec.chartType === "bar") {
+      context.textAlign = "right";
+      context.textBaseline = "middle";
+      context.fillText(category, pad.left - 4, pad.top + (index + .5) * plotHeight / count, pad.left - 5);
+    } else if (spec.chartType !== "pie") context.fillText(category, pad.left + (index + .5) * plotWidth / count, height - pad.bottom + 7, Math.max(12, plotWidth / count - 4));
   });
 }
 

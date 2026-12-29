@@ -1,0 +1,1248 @@
+{
+  "shapeGroups": [
+    {
+      "title": "线条",
+      "items": [
+        {
+          "id": "line",
+          "name": "直线",
+          "path": "",
+          "detail": "M4 4L96 96",
+          "ratio": 2
+        },
+        {
+          "id": "lineArrow",
+          "name": "直线箭头",
+          "path": "",
+          "detail": "M4 4L96 96M96 73V96H73",
+          "ratio": 2
+        },
+        {
+          "id": "lineBoth",
+          "name": "直线双向箭头",
+          "path": "",
+          "detail": "M4 4L96 96M96 73V96H73M4 27V4H27",
+          "ratio": 2
+        },
+        {
+          "id": "elbow",
+          "name": "肘形连接符",
+          "path": "",
+          "detail": "M5 5H50V95H95",
+          "ratio": 2
+        },
+        {
+          "id": "elbowArrow",
+          "name": "肘形连接符箭头",
+          "path": "",
+          "detail": "M5 5H50V95H95M77 77L95 95L77 99",
+          "ratio": 2
+        },
+        {
+          "id": "elbowBoth",
+          "name": "肘形连接符双向箭头",
+          "path": "",
+          "detail": "M5 5H50V95H95M77 77L95 95L77 99M23 1L5 5L23 23",
+          "ratio": 2
+        },
+        {
+          "id": "curve",
+          "name": "曲线连接符",
+          "path": "",
+          "detail": "M5 8C132 8 -32 92 95 92",
+          "ratio": 2
+        },
+        {
+          "id": "curveArrow",
+          "name": "曲线连接符箭头",
+          "path": "",
+          "detail": "M5 8C132 8 -32 92 95 92M77 78L95 92L77 99",
+          "ratio": 2
+        },
+        {
+          "id": "curveBoth",
+          "name": "曲线连接符双向箭头",
+          "path": "",
+          "detail": "M5 8C132 8 -32 92 95 92M77 78L95 92L77 99M23 1L5 8L23 22",
+          "ratio": 2
+        }
+      ]
+    },
+    {
+      "title": "矩形",
+      "items": [
+        {
+          "id": "rectangle",
+          "name": "矩形",
+          "path": "M1 1H99V99H1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "roundRect",
+          "name": "圆角矩形",
+          "path": "M17 1H83Q99 1 99 17V83Q99 99 83 99H17Q1 99 1 83V17Q1 1 17 1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "snip1Rect",
+          "name": "单剪角矩形",
+          "path": "M1 1H72L99 28V99H1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "snip2SameRect",
+          "name": "双剪角矩形",
+          "path": "M28 1H72L99 28V99H1V28Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "snip2DiagRect",
+          "name": "对角剪角矩形",
+          "path": "M1 1H72L99 28V99H28L1 72Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "snipRoundRect",
+          "name": "一圆角一剪角矩形",
+          "path": "M28 1H72L99 28V99H1V28Q1 1 28 1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "round1Rect",
+          "name": "单圆角矩形",
+          "path": "M1 1H72Q99 1 99 28V99H1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "round2SameRect",
+          "name": "双圆角矩形",
+          "path": "M28 1H72Q99 1 99 28V99H1V28Q1 1 28 1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "round2DiagRect",
+          "name": "对角圆角矩形",
+          "path": "M1 1H72Q99 1 99 28V99H28Q1 99 1 72Z",
+          "detail": "",
+          "ratio": 1.6
+        }
+      ]
+    },
+    {
+      "title": "基本形状",
+      "items": [
+        {
+          "id": "ellipse",
+          "name": "椭圆",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "triangle",
+          "name": "等腰三角形",
+          "path": "M50 1L99 99H1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "rtTriangle",
+          "name": "直角三角形",
+          "path": "M1 1L99 99H1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "parallelogram",
+          "name": "平行四边形",
+          "path": "M24 1H99L76 99H1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "trapezoid",
+          "name": "梯形",
+          "path": "M20 1H80L99 99H1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "rhombus",
+          "name": "菱形",
+          "path": "M50.00 1.00L99.00 50.00L50.00 99.00L1.00 50.00Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "polygon5",
+          "name": "五边形",
+          "path": "M50.00 1.00L96.60 34.86L78.80 89.64L21.20 89.64L3.40 34.86Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "polygon6",
+          "name": "六边形",
+          "path": "M50.00 1.00L92.44 25.50L92.44 74.50L50.00 99.00L7.56 74.50L7.56 25.50Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "polygon7",
+          "name": "七边形",
+          "path": "M50.00 1.00L88.31 19.45L97.77 60.90L71.26 94.15L28.74 94.15L2.23 60.90L11.69 19.45Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "polygon8",
+          "name": "八边形",
+          "path": "M68.75 4.73L95.27 31.25L95.27 68.75L68.75 95.27L31.25 95.27L4.73 68.75L4.73 31.25L31.25 4.73Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "polygon10",
+          "name": "十边形",
+          "path": "M50.00 1.00L78.80 10.36L96.60 34.86L96.60 65.14L78.80 89.64L50.00 99.00L21.20 89.64L3.40 65.14L3.40 34.86L21.20 10.36Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "polygon12",
+          "name": "十二边形",
+          "path": "M50.00 1.00L74.50 7.56L92.44 25.50L99.00 50.00L92.44 74.50L74.50 92.44L50.00 99.00L25.50 92.44L7.56 74.50L1.00 50.00L7.56 25.50L25.50 7.56Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "pie",
+          "name": "饼形",
+          "path": "M50 1A49 49 0 1 0 99 50H50Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "chord",
+          "name": "弦形",
+          "path": "M50 1A49 49 0 1 0 99 50Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "teardrop",
+          "name": "泪滴形",
+          "path": "M99 1V50A49 49 0 1 1 50 1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "frame",
+          "name": "相框",
+          "path": "M1 1H99V99H1ZM16 16H84V84H16Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "halfFrame",
+          "name": "半闭框",
+          "path": "M1 1H99L77 23H23V77L1 99Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "corner",
+          "name": "直角",
+          "path": "M1 1H25V75H99V99H1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "diagStripe",
+          "name": "斜纹",
+          "path": "M1 55L55 1H99L1 99Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "plus",
+          "name": "十字形",
+          "path": "M39 3H61V39H97V61H61V97H39V61H3V39H39Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "plaque",
+          "name": "缺角矩形",
+          "path": "M1 24Q24 24 24 1H76Q76 24 99 24V76Q76 76 76 99H24Q24 76 1 76Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "can",
+          "name": "圆柱形",
+          "path": "M2 16C2 -4 98 -4 98 16V84C98 104 2 104 2 84Z",
+          "detail": "M2 16C2 36 98 36 98 16",
+          "ratio": 1
+        },
+        {
+          "id": "cube",
+          "name": "立方体",
+          "path": "M1 24L24 1H99V76L76 99H1Z",
+          "detail": "M1 24H76V99M76 24L99 1",
+          "ratio": 1
+        },
+        {
+          "id": "bevel",
+          "name": "棱台",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M16 16H84V84H16ZM1 1L16 16M84 16L99 1M84 84L99 99M1 99L16 84",
+          "ratio": 1
+        },
+        {
+          "id": "donut",
+          "name": "圆环",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0ZM19 50a31 31 0 1 0 62 0a31 31 0 1 0 -62 0Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "noSmoking",
+          "name": "禁止符",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0ZM20 30A36 36 0 0 0 70 80ZM30 20A36 36 0 0 1 80 70Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "blockArc",
+          "name": "空心弧",
+          "path": "M1 75A49 49 0 0 1 99 75H78A28 28 0 0 0 22 75Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "foldedCorner",
+          "name": "折角形",
+          "path": "M2 2H98V70L70 98H2Z",
+          "detail": "M70 98V70H98",
+          "ratio": 1
+        },
+        {
+          "id": "smileyFace",
+          "name": "笑脸",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0Z",
+          "detail": "M29 36a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM63 36a4 4 0 1 0 8 0a4 4 0 1 0 -8 0ZM22 60Q50 94 78 60",
+          "ratio": 1
+        },
+        {
+          "id": "heart",
+          "name": "心形",
+          "path": "M50 96C-38 23 15 -23 50 20C85 -23 138 23 50 96Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "lightningBolt",
+          "name": "闪电形",
+          "path": "M40 1L83 58H61L96 99L18 53H42L4 15Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "sun",
+          "name": "太阳",
+          "path": "M50.00 1.00L62.00 21.03L84.65 15.35L78.97 38.00L99.00 50.00L78.97 62.00L84.65 84.65L62.00 78.97L50.00 99.00L38.00 78.97L15.35 84.65L21.03 62.00L1.00 50.00L21.03 38.00L15.35 15.35L38.00 21.03ZM28 50a22 22 0 1 0 44 0a22 22 0 1 0 -44 0Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "moon",
+          "name": "新月",
+          "path": "M72 1A49 49 0 1 0 72 99Q2 50 72 1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "cloud",
+          "name": "云形",
+          "path": "M16 81C-4 76 -2 47 12 44Q6 23 29 22C33 -2 71 -2 76 25Q97 24 92 48C109 65 91 90 75 82Q60 99 43 87Q24 99 16 81Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "arc",
+          "name": "弧形",
+          "path": "",
+          "detail": "M2 2Q98 2 98 98",
+          "ratio": 1
+        },
+        {
+          "id": "bracketPair",
+          "name": "双括号",
+          "path": "",
+          "detail": "M35 2H18Q6 2 6 14V86Q6 98 18 98H35M65 2H82Q94 2 94 14V86Q94 98 82 98H65",
+          "ratio": 1
+        },
+        {
+          "id": "bracePair",
+          "name": "双大括号",
+          "path": "",
+          "detail": "M32 1Q14 1 14 17V37Q14 50 1 50Q14 50 14 63V83Q14 99 32 99M68 1Q86 1 86 17V37Q86 50 99 50Q86 50 86 63V83Q86 99 68 99",
+          "ratio": 1
+        },
+        {
+          "id": "leftBracket",
+          "name": "左括号",
+          "path": "",
+          "detail": "M35 2H18Q6 2 6 14V86Q6 98 18 98H35",
+          "ratio": 0.45
+        },
+        {
+          "id": "rightBracket",
+          "name": "右括号",
+          "path": "",
+          "detail": "M65 2H82Q94 2 94 14V86Q94 98 82 98H65",
+          "ratio": 0.45
+        },
+        {
+          "id": "leftBrace",
+          "name": "左大括号",
+          "path": "",
+          "detail": "M32 1Q14 1 14 17V37Q14 50 1 50Q14 50 14 63V83Q14 99 32 99",
+          "ratio": 0.45
+        },
+        {
+          "id": "rightBrace",
+          "name": "右大括号",
+          "path": "",
+          "detail": "M68 1Q86 1 86 17V37Q86 50 99 50Q86 50 86 63V83Q86 99 68 99",
+          "ratio": 0.45
+        }
+      ]
+    },
+    {
+      "title": "箭头总汇",
+      "items": [
+        {
+          "id": "rightArrow",
+          "name": "右箭头",
+          "path": "M1 34L59 34L59 2L99 50L59 98L59 66L1 66Z",
+          "detail": "",
+          "ratio": 1.8
+        },
+        {
+          "id": "leftArrow",
+          "name": "左箭头",
+          "path": "M99 66L41 66L41 98L1 50L41 2L41 34L99 34Z",
+          "detail": "",
+          "ratio": 1.8
+        },
+        {
+          "id": "upArrow",
+          "name": "上箭头",
+          "path": "M34 99L34 41L2 41L50 1L98 41L66 41L66 99Z",
+          "detail": "",
+          "ratio": 0.65
+        },
+        {
+          "id": "downArrow",
+          "name": "下箭头",
+          "path": "M66 1L66 59L98 59L50 99L2 59L34 59L34 1Z",
+          "detail": "",
+          "ratio": 0.65
+        },
+        {
+          "id": "leftRightArrow",
+          "name": "左右箭头",
+          "path": "M1 50L31 4L31 34L69 34L69 4L99 50L69 96L69 66L31 66L31 96Z",
+          "detail": "",
+          "ratio": 1.8
+        },
+        {
+          "id": "upDownArrow",
+          "name": "上下箭头",
+          "path": "M50 1L96 31L66 31L66 69L96 69L50 99L4 69L34 69L34 31L4 31Z",
+          "detail": "",
+          "ratio": 0.65
+        },
+        {
+          "id": "quadArrow",
+          "name": "十字箭头",
+          "path": "M50 1L70 21H59V41H79V30L99 50L79 70V59H59V79H70L50 99L30 79H41V59H21V70L1 50L21 30V41H41V21H30Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "leftRightUpArrow",
+          "name": "丁字箭头",
+          "path": "M50 1L75 31H60V61H79V45L99 70L79 95V79H21V95L1 70L21 45V61H40V31H25Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "bentArrow",
+          "name": "折弯箭头",
+          "path": "M3 97V44Q3 21 28 21H62V1L99 32L62 63V43H34Q25 43 25 54V97Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "uturnArrow",
+          "name": "U 形箭头",
+          "path": "M1 99V40C1 -12 80 -12 80 40V58H99L68 97L38 58H58V40C58 16 23 16 23 40V99Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "leftUpArrow",
+          "name": "左上箭头",
+          "path": "M1 72L30 46V63H63V30H46L72 1L99 30H82V82H30V99Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "bentUpArrow",
+          "name": "直角上箭头",
+          "path": "M1 71H57V34H36L68 1L99 34H80V94H1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "curved0",
+          "name": "弧形右箭头",
+          "path": "M9 4L29 5L24 18L27 32L41 46L61 51L61 30L99 64L61 98L61 75L32 68L12 50L2 28L3 15Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "curved1",
+          "name": "弧形左箭头",
+          "path": "M91 96L71 95L76 82L73 68L59 54L39 49L39 70L1 36L39 2L39 25L68 32L88 50L98 72L97 85Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "curved2",
+          "name": "弧形上箭头",
+          "path": "M4 91L5 71L18 76L32 73L46 59L51 39L30 39L64 1L98 39L75 39L68 68L50 88L28 98L15 97Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "curved3",
+          "name": "弧形下箭头",
+          "path": "M96 9L95 29L82 24L68 27L54 41L49 61L70 61L36 99L2 61L25 61L32 32L50 12L72 2L85 3Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "stripedRightArrow",
+          "name": "虚尾箭头",
+          "path": "M23 34H59V2L99 50L59 98V66H23ZM2 34H7V66H2ZM12 34H18V66H12Z",
+          "detail": "",
+          "ratio": 1.7
+        },
+        {
+          "id": "notchedRightArrow",
+          "name": "燕尾箭头",
+          "path": "M1 34H59V2L99 50L59 98V66H1L16 50Z",
+          "detail": "",
+          "ratio": 1.7
+        },
+        {
+          "id": "pentagon",
+          "name": "五边形箭头",
+          "path": "M1 1H65L99 50L65 99H1Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "chevron",
+          "name": "V 形箭头",
+          "path": "M1 1H58L99 50L58 99H1L42 50Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "arrowCallout0",
+          "name": "右箭头标注",
+          "path": "M1 14L64 14L64 39L79 39L79 23L99 50L79 77L79 61L64 61L64 86L1 86Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "arrowCallout1",
+          "name": "下箭头标注",
+          "path": "M86 1L86 64L61 64L61 79L77 79L50 99L23 79L39 79L39 64L14 64L14 1Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "arrowCallout2",
+          "name": "左箭头标注",
+          "path": "M99 86L36 86L36 61L21 61L21 77L1 50L21 23L21 39L36 39L36 14L99 14Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "arrowCallout3",
+          "name": "上箭头标注",
+          "path": "M14 99L14 36L39 36L39 21L23 21L50 1L77 21L61 21L61 36L86 36L86 99Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "leftRightArrowCallout",
+          "name": "左右箭头标注",
+          "path": "M1 50L18 23V40H28V6H72V40H82V23L99 50L82 77V60H72V94H28V60H18V77Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "quadArrowCallout",
+          "name": "十字箭头标注",
+          "path": "M50 1L64 14H56V23H77V44H86V36L99 50L86 64V56H77V77H56V86H64L50 99L36 86H44V77H23V56H14V64L1 50L14 36V44H23V23H44V14H36Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "circularArrow",
+          "name": "环形箭头",
+          "path": "M10 76A44 44 0 1 1 90 68L99 77L65 89L63 52L73 59A25 25 0 1 0 27 65Z",
+          "detail": "",
+          "ratio": 1
+        }
+      ]
+    },
+    {
+      "title": "公式形状",
+      "items": [
+        {
+          "id": "mathPlus",
+          "name": "加号",
+          "path": "M39 3H61V39H97V61H61V97H39V61H3V39H39Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "mathMinus",
+          "name": "减号",
+          "path": "M2 41H98V59H2Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "mathMultiply",
+          "name": "乘号",
+          "path": "M5 17L17 5L50 38L83 5L95 17L62 50L95 83L83 95L50 62L17 95L5 83L38 50Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "mathDivide",
+          "name": "除号",
+          "path": "M2 42H98V58H2ZM40 17a10 10 0 1 0 20 0a10 10 0 1 0 -20 0ZM40 83a10 10 0 1 0 20 0a10 10 0 1 0 -20 0Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "mathEqual",
+          "name": "等号",
+          "path": "M2 24H98V40H2ZM2 60H98V76H2Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "mathNotEqual",
+          "name": "不等号",
+          "path": "M2 24H55L68 1H82L69 24H98V40H60L49 60H98V76H40L27 99H13L26 76H2V60H35L46 40H2Z",
+          "detail": "",
+          "ratio": 1
+        }
+      ]
+    },
+    {
+      "title": "流程图",
+      "items": [
+        {
+          "id": "flowChartProcess",
+          "name": "流程图 · 过程",
+          "path": "M1 1H99V99H1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartAlternateProcess",
+          "name": "流程图 · 可选过程",
+          "path": "M17 1H83Q99 1 99 17V83Q99 99 83 99H17Q1 99 1 83V17Q1 1 17 1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartDecision",
+          "name": "流程图 · 决策",
+          "path": "M50.00 1.00L99.00 50.00L50.00 99.00L1.00 50.00Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartInputOutput",
+          "name": "流程图 · 数据",
+          "path": "M24 1H99L76 99H1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartPredefinedProcess",
+          "name": "流程图 · 预定义过程",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M18 1V99M82 1V99",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartInternalStorage",
+          "name": "流程图 · 内部存储",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M1 19H99M20 1V99",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartDocument",
+          "name": "流程图 · 文档",
+          "path": "M1 1H99V85C65 55 35 115 1 85Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartMultidocument",
+          "name": "流程图 · 多文档",
+          "path": "M1 21H79V85C49 55 31 115 1 85Z",
+          "detail": "M11 21V11H89V75L79 70M21 11V1H99V65L89 60",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartTerminator",
+          "name": "流程图 · 终止",
+          "path": "M24 1H76C107 1 107 99 76 99H24C-7 99 -7 1 24 1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartPreparation",
+          "name": "流程图 · 准备",
+          "path": "M1 50L22 1H78L99 50L78 99H22Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartManualInput",
+          "name": "流程图 · 手动输入",
+          "path": "M1 30L99 1V99H1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartManualOperation",
+          "name": "流程图 · 手动操作",
+          "path": "M1 1H99L80 99H20Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartConnector",
+          "name": "流程图 · 连接符",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "flowChartOffpageConnector",
+          "name": "流程图 · 离页连接符",
+          "path": "M1 1H99V69L50 99L1 69Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartPunchedCard",
+          "name": "流程图 · 卡片",
+          "path": "M1 26L26 1H99V99H1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartPunchedTape",
+          "name": "流程图 · 纸带",
+          "path": "M1 15C35 45 65 -15 99 15V85C65 55 35 115 1 85Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartSummingJunction",
+          "name": "流程图 · 汇总连接",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0Z",
+          "detail": "M16 16L84 84M16 84L84 16",
+          "ratio": 1
+        },
+        {
+          "id": "flowChartOr",
+          "name": "流程图 · 或者",
+          "path": "M1 50a49 49 0 1 0 98 0a49 49 0 1 0 -98 0Z",
+          "detail": "M1 50H99M50 1V99",
+          "ratio": 1
+        },
+        {
+          "id": "flowChartCollate",
+          "name": "流程图 · 对照",
+          "path": "M1 1H99L1 99H99Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartSort",
+          "name": "流程图 · 排序",
+          "path": "M50.00 1.00L99.00 50.00L50.00 99.00L1.00 50.00Z",
+          "detail": "M1 50H99",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartExtract",
+          "name": "流程图 · 提取",
+          "path": "M1 99L50 1L99 99Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartMerge",
+          "name": "流程图 · 合并",
+          "path": "M1 1H99L50 99Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartOnlineStorage",
+          "name": "流程图 · 存储数据",
+          "path": "M19 1H99Q65 50 99 99H19Q-14 50 19 1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartDelay",
+          "name": "流程图 · 延迟",
+          "path": "M1 1H50A49 49 0 0 1 50 99H1Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartMagneticTape",
+          "name": "流程图 · 顺序访问存储器",
+          "path": "M50 99A48 48 0 1 1 88 80H99V99Z",
+          "detail": "",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartMagneticDisk",
+          "name": "流程图 · 磁盘",
+          "path": "M2 16C2 -4 98 -4 98 16V84C98 104 2 104 2 84Z",
+          "detail": "M2 16C2 36 98 36 98 16",
+          "ratio": 1
+        },
+        {
+          "id": "flowChartMagneticDrum",
+          "name": "流程图 · 直接访问存储器",
+          "path": "M16 1H84C104 1 104 99 84 99H16C-4 99 -4 1 16 1Z",
+          "detail": "M84 1C64 1 64 99 84 99",
+          "ratio": 1.55
+        },
+        {
+          "id": "flowChartDisplay",
+          "name": "流程图 · 显示",
+          "path": "M1 50L26 1H74C107 1 107 99 74 99H26Z",
+          "detail": "",
+          "ratio": 1.55
+        }
+      ]
+    },
+    {
+      "title": "星与旗帜",
+      "items": [
+        {
+          "id": "irregularSeal1",
+          "name": "爆炸形一",
+          "path": "M1 18L32 27L24 1L53 20L74 2L72 33L99 29L80 58L99 88L65 72L58 99L40 78L14 95L22 64L1 53L18 40Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "irregularSeal2",
+          "name": "爆炸形二",
+          "path": "M1 75L20 53L6 38L36 32L38 1L52 25L84 2L77 32L99 35L78 53L94 72L61 69L57 98L40 82L16 99L25 72Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star4",
+          "name": "4 角星",
+          "path": "M50.00 1.00L59.36 40.64L99.00 50.00L59.36 59.36L50.00 99.00L40.64 59.36L1.00 50.00L40.64 40.64Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star5",
+          "name": "5 角星",
+          "path": "M50.00 1.00L62.38 32.95L96.60 34.86L70.04 56.51L78.80 89.64L50.00 71.07L21.20 89.64L29.96 56.51L3.40 34.86L37.62 32.95Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star6",
+          "name": "6 角星",
+          "path": "M50.00 1.00L66.66 21.14L92.44 25.50L83.32 50.00L92.44 74.50L66.66 78.86L50.00 99.00L33.34 78.86L7.56 74.50L16.68 50.00L7.56 25.50L33.34 21.14Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star7",
+          "name": "7 角星",
+          "path": "M50.00 1.00L64.46 19.98L88.31 19.45L82.48 42.59L97.77 60.90L76.05 70.77L71.26 94.15L50.00 83.32L28.74 94.15L23.95 70.77L2.23 60.90L17.52 42.59L11.69 19.45L35.54 19.98Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star8",
+          "name": "8 角星",
+          "path": "M50.00 1.00L62.75 19.22L84.65 15.35L80.78 37.25L99.00 50.00L80.78 62.75L84.65 84.65L62.75 80.78L50.00 99.00L37.25 80.78L15.35 84.65L19.22 62.75L1.00 50.00L19.22 37.25L15.35 15.35L37.25 19.22Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star10",
+          "name": "10 角星",
+          "path": "M50.00 1.00L61.81 13.65L78.80 10.36L80.92 27.53L96.60 34.86L88.22 50.00L96.60 65.14L80.92 72.47L78.80 89.64L61.81 86.35L50.00 99.00L38.19 86.35L21.20 89.64L19.08 72.47L3.40 65.14L11.78 50.00L3.40 34.86L19.08 27.53L21.20 10.36L38.19 13.65Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star12",
+          "name": "12 角星",
+          "path": "M50.00 1.00L59.89 13.08L74.50 7.56L77.03 22.97L92.44 25.50L86.92 40.11L99.00 50.00L86.92 59.89L92.44 74.50L77.03 77.03L74.50 92.44L59.89 86.92L50.00 99.00L40.11 86.92L25.50 92.44L22.97 77.03L7.56 74.50L13.08 59.89L1.00 50.00L13.08 40.11L7.56 25.50L22.97 22.97L25.50 7.56L40.11 13.08Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star16",
+          "name": "16 角星",
+          "path": "M50.00 1.00L57.46 12.51L68.75 4.73L71.23 18.22L84.65 15.35L81.78 28.77L95.27 31.25L87.49 42.54L99.00 50.00L87.49 57.46L95.27 68.75L81.78 71.23L84.65 84.65L71.23 81.78L68.75 95.27L57.46 87.49L50.00 99.00L42.54 87.49L31.25 95.27L28.77 81.78L15.35 84.65L18.22 71.23L4.73 68.75L12.51 57.46L1.00 50.00L12.51 42.54L4.73 31.25L18.22 28.77L15.35 15.35L28.77 18.22L31.25 4.73L42.54 12.51Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star24",
+          "name": "24 角星",
+          "path": "M50.00 1.00L54.99 12.11L62.68 2.67L64.63 14.69L74.50 7.56L73.27 19.68L84.65 15.35L80.32 26.73L92.44 25.50L85.31 35.37L97.33 37.32L87.89 45.01L99.00 50.00L87.89 54.99L97.33 62.68L85.31 64.63L92.44 74.50L80.32 73.27L84.65 84.65L73.27 80.32L74.50 92.44L64.63 85.31L62.68 97.33L54.99 87.89L50.00 99.00L45.01 87.89L37.32 97.33L35.37 85.31L25.50 92.44L26.73 80.32L15.35 84.65L19.68 73.27L7.56 74.50L14.69 64.63L2.67 62.68L12.11 54.99L1.00 50.00L12.11 45.01L2.67 37.32L14.69 35.37L7.56 25.50L19.68 26.73L15.35 15.35L26.73 19.68L25.50 7.56L35.37 14.69L37.32 2.67L45.01 12.11Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "star32",
+          "name": "32 角星",
+          "path": "M50.00 1.00L53.75 11.96L59.56 1.94L61.09 13.43L68.75 4.73L68.02 16.29L77.22 9.26L74.25 20.46L84.65 15.35L79.54 25.75L90.74 22.78L83.71 31.98L95.27 31.25L86.57 38.91L98.06 40.44L88.04 46.25L99.00 50.00L88.04 53.75L98.06 59.56L86.57 61.09L95.27 68.75L83.71 68.02L90.74 77.22L79.54 74.25L84.65 84.65L74.25 79.54L77.22 90.74L68.02 83.71L68.75 95.27L61.09 86.57L59.56 98.06L53.75 88.04L50.00 99.00L46.25 88.04L40.44 98.06L38.91 86.57L31.25 95.27L31.98 83.71L22.78 90.74L25.75 79.54L15.35 84.65L20.46 74.25L9.26 77.22L16.29 68.02L4.73 68.75L13.43 61.09L1.94 59.56L11.96 53.75L1.00 50.00L11.96 46.25L1.94 40.44L13.43 38.91L4.73 31.25L16.29 31.98L9.26 22.78L20.46 25.75L15.35 15.35L25.75 20.46L22.78 9.26L31.98 16.29L31.25 4.73L38.91 13.43L40.44 1.94L46.25 11.96Z",
+          "detail": "",
+          "ratio": 1
+        },
+        {
+          "id": "ribbon",
+          "name": "下凸带形",
+          "path": "M1 12H24V3H76V12H99L88 44L99 76H76V96H24V76H1L12 44Z",
+          "detail": "M24 12V76L36 96M76 12V76L64 96M24 76H76",
+          "ratio": 2
+        },
+        {
+          "id": "ribbon2",
+          "name": "上凸带形",
+          "path": "M1 88H24V97H76V88H99L88 56L99 24H76V4H24V24H1L12 56Z",
+          "detail": "M24 88V24L36 4M76 88V24L64 4M24 24H76",
+          "ratio": 2
+        },
+        {
+          "id": "ellipseRibbon",
+          "name": "上弧形带",
+          "path": "M1 23H22V12Q50 -7 78 12V23H99L89 53L99 85H78V97Q50 78 22 97V85H1L11 53Z",
+          "detail": "M22 23V85M78 23V85M22 85Q50 60 78 85",
+          "ratio": 2
+        },
+        {
+          "id": "ellipseRibbon2",
+          "name": "下弧形带",
+          "path": "M1 77H22V88Q50 107 78 88V77H99L89 47L99 15H78V3Q50 22 22 3V15H1L11 47Z",
+          "detail": "M22 77V15M78 77V15M22 15Q50 40 78 15",
+          "ratio": 2
+        },
+        {
+          "id": "verticalScroll",
+          "name": "竖卷形",
+          "path": "M4 15Q4 1 16 1H96V85Q96 99 84 99H4V84H16V15Z",
+          "detail": "M16 15H96M16 84H84V99M16 1V15",
+          "ratio": 1
+        },
+        {
+          "id": "horizontalScroll",
+          "name": "横卷形",
+          "path": "M15 4Q1 4 1 16V96H85Q99 96 99 84V4H84V16H15Z",
+          "detail": "M15 16V96M84 16V84H99M1 16H15",
+          "ratio": 1.6
+        },
+        {
+          "id": "wave",
+          "name": "波形",
+          "path": "M1 16C38 51 62 -19 99 16V84C62 49 38 119 1 84Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "doubleWave",
+          "name": "双波形",
+          "path": "M1 16Q13 42 26 16T50 16T75 16T99 16V84Q87 58 75 84T50 84T26 84T1 84Z",
+          "detail": "",
+          "ratio": 2
+        }
+      ]
+    },
+    {
+      "title": "标注",
+      "items": [
+        {
+          "id": "wedgeRectCallout",
+          "name": "矩形标注",
+          "path": "M1 1H99V76H46L20 99L25 76H1Z",
+          "detail": "",
+          "ratio": 1.5
+        },
+        {
+          "id": "wedgeRoundRectCallout",
+          "name": "圆角矩形标注",
+          "path": "M14 1H86Q99 1 99 14V62Q99 76 86 76H46L20 99L25 76H14Q1 76 1 62V14Q1 1 14 1Z",
+          "detail": "",
+          "ratio": 1.5
+        },
+        {
+          "id": "wedgeEllipseCallout",
+          "name": "椭圆标注",
+          "path": "M24 71A49 38 0 1 1 46 77L17 99Z",
+          "detail": "",
+          "ratio": 1.5
+        },
+        {
+          "id": "cloudCallout",
+          "name": "云形标注",
+          "path": "M16 81C-4 76 -2 47 12 44Q6 23 29 22C33 -2 71 -2 76 25Q97 24 92 48C109 65 91 90 75 82Q60 99 43 87Q24 99 16 81ZM4 87a5 5 0 1 0 10 0a5 5 0 1 0 -10 0ZM-1 97a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
+          "detail": "",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout0_0",
+          "name": "带框线形标注 1",
+          "path": "M28 1H99V74H28Z",
+          "detail": "M28 42L3 94",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout0_1",
+          "name": "带框线形标注 2",
+          "path": "M28 1H99V74H28Z",
+          "detail": "M28 28H16L3 94",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout0_2",
+          "name": "带框线形标注 3",
+          "path": "M28 1H99V74H28Z",
+          "detail": "M28 28H6V62L25 94",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout1_0",
+          "name": "无框线形标注 1",
+          "path": "",
+          "detail": "M28 42L3 94M34 22H94M34 38H80",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout1_1",
+          "name": "无框线形标注 2",
+          "path": "",
+          "detail": "M28 28H16L3 94M34 22H94M34 38H80",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout1_2",
+          "name": "无框线形标注 3",
+          "path": "",
+          "detail": "M28 28H6V62L25 94M34 22H94M34 38H80",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout2_0",
+          "name": "带强调线线形标注 1",
+          "path": "",
+          "detail": "M28 42L3 94M28 1V74M34 22H94M34 38H80",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout2_1",
+          "name": "带强调线线形标注 2",
+          "path": "",
+          "detail": "M28 28H16L3 94M28 1V74M34 22H94M34 38H80",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout2_2",
+          "name": "带强调线线形标注 3",
+          "path": "",
+          "detail": "M28 28H6V62L25 94M28 1V74M34 22H94M34 38H80",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout3_0",
+          "name": "带框和强调线线形标注 1",
+          "path": "M28 1H99V74H28Z",
+          "detail": "M28 42L3 94M28 1V74",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout3_1",
+          "name": "带框和强调线线形标注 2",
+          "path": "M28 1H99V74H28Z",
+          "detail": "M28 28H16L3 94M28 1V74",
+          "ratio": 1.6
+        },
+        {
+          "id": "callout3_2",
+          "name": "带框和强调线线形标注 3",
+          "path": "M28 1H99V74H28Z",
+          "detail": "M28 28H6V62L25 94M28 1V74",
+          "ratio": 1.6
+        }
+      ]
+    },
+    {
+      "title": "动作按钮",
+      "items": [
+        {
+          "id": "action_home",
+          "name": "动作按钮 · 主页",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M13 47L50 13L87 47H76V85H59V60H41V85H24V47Z",
+          "ratio": 1
+        },
+        {
+          "id": "action_help",
+          "name": "动作按钮 · 帮助",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M29 33C29 6 75 6 73 32C72 49 50 43 50 65M50 77V85",
+          "ratio": 1
+        },
+        {
+          "id": "action_information",
+          "name": "动作按钮 · 信息",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M45 23a5 5 0 1 0 10 0a5 5 0 1 0 -10 0ZM38 42H50V79M37 79H63",
+          "ratio": 1
+        },
+        {
+          "id": "action_back",
+          "name": "动作按钮 · 后退",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M69 19L25 50L69 81Z",
+          "ratio": 1
+        },
+        {
+          "id": "action_forward",
+          "name": "动作按钮 · 前进",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M31 19L75 50L31 81Z",
+          "ratio": 1
+        },
+        {
+          "id": "action_beginning",
+          "name": "动作按钮 · 起点",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M74 19L30 50L74 81ZM20 19V81",
+          "ratio": 1
+        },
+        {
+          "id": "action_end",
+          "name": "动作按钮 · 终点",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M26 19L70 50L26 81ZM80 19V81",
+          "ratio": 1
+        },
+        {
+          "id": "action_return",
+          "name": "动作按钮 · 返回",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M72 16L91 37H80V56A30 30 0 1 1 50 26V41A15 15 0 1 0 65 56V37H53Z",
+          "ratio": 1
+        },
+        {
+          "id": "action_document",
+          "name": "动作按钮 · 文档",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M28 15H57L75 33V85H28ZM57 15V33H75",
+          "ratio": 1
+        },
+        {
+          "id": "action_sound",
+          "name": "动作按钮 · 声音",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M14 37H30L50 18V82L30 63H14ZM62 35Q77 50 62 65M72 21Q98 50 72 79",
+          "ratio": 1
+        },
+        {
+          "id": "action_movie",
+          "name": "动作按钮 · 影片",
+          "path": "M1 1H99V99H1Z",
+          "detail": "M14 24H61V76H14ZM61 44L87 29V71L61 56Z",
+          "ratio": 1
+        }
+      ]
+    }
+  ],
+  "familiarShapes": [
+    {
+      "id": "rect",
+      "name": "矩形说明框",
+      "path": "M1 1H99V99H1Z",
+      "detail": "",
+      "ratio": 3
+    },
+    {
+      "id": "rounded",
+      "name": "圆角胶囊框",
+      "path": "M18 1H82C105 1 105 99 82 99H18C-5 99 -5 1 18 1Z",
+      "detail": "",
+      "ratio": 3
+    },
+    {
+      "id": "diamond",
+      "name": "菱形决策节点",
+      "path": "M50.00 1.00L99.00 50.00L50.00 99.00L1.00 50.00Z",
+      "detail": "",
+      "ratio": 2.6
+    },
+    {
+      "id": "flow",
+      "name": "三阶段水平流程图",
+      "path": "M1 19H28V81H1ZM37 19H64V81H37ZM73 19H99V81H73Z",
+      "detail": "M28 50H37M33 44L37 50L33 56M64 50H73M69 44L73 50L69 56",
+      "ratio": 4.6
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test } from "@playwright/test";
 
 import { deleteFixture } from "../support/fixtures.js";
@@ -65,6 +66,7 @@ test.describe("Spreadsheet home tab coverage", () => {
     await b1.click();
     await ribbon.getByRole("button", { name: "粘贴", exact: true }).click();
     await expect(b1).toHaveText("clipboard-marker");
+    for (const label of ["复制","粘贴"]) checkedControl("表格", "开始", label);
     await ribbon.getByRole("button", { name: "撤销", exact: true }).click();
     await expect(b1).toHaveText("");
     await expect(a1).toHaveText("clipboard-marker");
@@ -82,6 +84,7 @@ test.describe("Spreadsheet home tab coverage", () => {
     await page.getByTitle("数字格式", { exact: true }).click();
     await page.getByRole("option", { name: "日期（2026-09-01）", exact: true }).click();
     await expect(a1).toHaveText("2026-09-02");
+    checkedControl("表格", "开始 · 数字格式", "日期（2026-09-01）");
     await expect(page.getByRole("option")).toHaveCount(0);
     await page.getByTitle("数字格式", { exact: true }).click();
     await expect(page.getByRole("option", { name: "日期（2026-09-01）", exact: true })).toHaveAttribute("aria-selected", "true");
@@ -153,6 +156,7 @@ test.describe("Spreadsheet home tab coverage", () => {
 
     // A3 出现公式计算结果 30（服务端求值投影）。
     await expect(page.locator("[data-cell='2:0']")).toHaveText("30", { timeout: 10_000 });
+    checkedControl("表格", "开始", "求和");
     // 公式栏确认是 =SUM。
     await page.locator("[data-cell='2:0']").click();
     await expect(page.locator("input.ss__formula-input")).toHaveValue(/=SUM\(A1:A2\)/, { timeout: 10_000 });

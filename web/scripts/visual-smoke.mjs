@@ -52,7 +52,8 @@ async function evaluate(cdp, expression) {
 async function waitFor(cdp, expression) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    if (await evaluate(cdp, expression)) return;
+    // Return only the predicate result. DOM nodes cannot be serialized by value.
+    if (await evaluate(cdp, `Boolean(${expression})`)) return;
     await delay(100);
   }
   throw new Error(`等待浏览器条件超时：${expression}`);
@@ -78,7 +79,7 @@ try {
       tables: document.querySelectorAll('[data-table-grid]').length,
       horizontalOverflow: root.scrollWidth > root.clientWidth + 1,
       verticalOverflow: root.scrollHeight > root.clientHeight + 1,
-      toolbar: Boolean(document.querySelector('[data-toolbar-root], [role=toolbar]')),
+      toolbar: Boolean(document.querySelector('[data-toolbar-root], [role=toolbar], .doc-ribbon [role=tabpanel]')),
     };
   })()`);
   if (manifest.horizontalOverflow) throw new Error("视觉 smoke 发现全局横向溢出");

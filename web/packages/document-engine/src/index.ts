@@ -8,6 +8,7 @@
 
 import type {
   DocumentBlock,
+  ListLevel,
   DocumentMutation,
   DocumentCommand,
   SnapshotEnvelope,
@@ -103,6 +104,22 @@ export async function createDocumentEngine(
   return new DocumentEngineAdapter(await loadBinding());
 }
 
+let numberingProjection: ((raw: string) => string) | undefined;
+export function projectListLabels(levels: ListLevel[], depths: number[]): string[] | undefined {
+  if (!numberingProjection) return undefined;
+  return JSON.parse(numberingProjection(JSON.stringify([levels,depths]))) as string[];
+}
+
+export type WordArtGlyph = { text: string; transform: string; advance: number };
+let wordArtProjection: ((raw: string) => string) | undefined;
+
+/** The app loads this binding before mounting an editable document. Cold
+ * preview surfaces can wait for loadWasmDocumentEngine if still undefined. */
+export function projectWordArt(raw: Record<string, unknown>): WordArtGlyph[] | null | undefined {
+  if (!wordArtProjection) return undefined;
+  return JSON.parse(wordArtProjection(JSON.stringify(raw))) as WordArtGlyph[] | null;
+}
+
 let wasmBindingPromise: Promise<DocumentEngineBinding> | null = null;
 
 /**
@@ -119,6 +136,8 @@ export function loadWasmDocumentEngine(): Promise<DocumentEngineBinding> {
       await module.default({
         module_or_path: new URL("../wasm/oo_document_wasm_bg.wasm", import.meta.url),
       });
+      wordArtProjection = module.projectWordArt;
+      numberingProjection = module.projectListLabels;
       return module;
     });
   }
@@ -184,7 +203,7 @@ export class DocumentEngineSession {
       const blockId = item.blockId;
       const level = item.level;
       const text = item.text;
-      if (typeof blockId !== "string" || !blockId || !isNonNegativeInteger(level) || level < 1 || level > 6 || typeof text !== "string") {
+      if (typeof blockId !== "string" || !blockId || !isNonNegativeInteger(level) || level < 1 || level > 9 || typeof text !== "string") {
         throw new Error(`目录项目 ${index} 无效`);
       }
       return { blockId, level, text };

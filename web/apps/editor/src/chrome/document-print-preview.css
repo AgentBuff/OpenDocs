@@ -10,14 +10,14 @@
   border: 1px solid var(--oo-color-border);
   border-radius: 8px;
   color: var(--oo-color-text);
-  background: var(--oo-color-canvas);
+  background: var(--oo-color-editor-bg, var(--oo-color-canvas));
 }
 
 .document-preview[open] { display: flex; flex-direction: column; }
-.document-preview::backdrop { background: rgb(20 24 31 / 50%); }
+.document-preview::backdrop { background: var(--oo-color-overlay); }
 .document-preview__toolbar {
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-  gap: 8px; padding: 8px 12px; background: var(--oo-color-surface);
+  gap: 8px; padding: 8px 12px; background: var(--oo-color-stage, var(--oo-color-surface));
   border-bottom: 1px solid var(--oo-color-border);
 }
 .document-preview__actions, .document-preview__toolbar nav { display: flex; align-items: center; gap: 8px; }
@@ -29,21 +29,29 @@
   overflow: hidden; background: white; color: #202124; box-shadow: 0 2px 10px #0002;
 }
 .document-preview__band {
-  position: absolute; display: block; align-content: center; overflow: hidden; white-space: pre-wrap;
+  position: absolute; display: block; align-content: center; text-align: center; overflow: hidden; white-space: pre-wrap;
   font-size: 12px;
 }
-.document-preview__slice { overflow: hidden; }
+/* Clip adjacent pages vertically. Negative indents can extend into the paper margins. */
+.document-preview__slice { overflow: visible clip; }
 .document-preview__measure {
   position: absolute; inset: 0 auto auto 0; width: 0; height: 0;
   overflow: hidden; visibility: hidden; pointer-events: none;
 }
 .document-preview__flow {
   display: flow-root; box-sizing: border-box; margin: 0; padding: 0; border: 0;
-  font-size: 16px; color: #202124; line-height: 1.5; overflow-wrap: anywhere;
+  font-size: var(--oo-document-body-size); color: #202124; line-height: 1.5; overflow-wrap: anywhere;
 }
 .document-preview__flow p { min-height: 1lh; }
 .document-preview__flow pre { white-space: pre-wrap; tab-size: 4; }
 .document-preview__flow table { border-collapse: collapse; max-width: 100%; }
 .document-preview__flow td, .document-preview__flow th { border: 1px solid #b8bdc3; padding: 4px 6px; }
 .document-preview__flow img { max-width: 100%; max-height: var(--preview-body-height); object-fit: contain; }
+.document-preview__flow .page-column-grid > div { display: flow-root; }
+.document-preview__flow .page-column-grid [data-block-id] { break-before: auto !important; break-inside: auto !important; }
+.document-preview__flow .page-column-grid figure { margin-inline: 0; }
+.document-preview__flow .page-column-grid table { width: 100%; table-layout: fixed; }
 @media print { .document-preview[open] { display: none; } }
+
+.document-preview__viewport [data-toc-page] { cursor: pointer; }
+.document-preview__viewport [data-toc-page]:is(:hover, :focus-visible) { background-color: rgb(108 153 240 / 14%); }

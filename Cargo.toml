@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/oo-schema",
+    "crates/oo-xml",
     "crates/oo-protocol",
     "crates/oo-document",
     "crates/oo-document-wasm",
@@ -18,11 +19,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+oo-xml = { path = "crates/oo-xml" }
 oo-schema = { path = "crates/oo-schema" }
 oo-spreadsheet = { path = "crates/oo-spreadsheet" }
 oo-protocol = { path = "crates/oo-protocol" }
@@ -35,7 +37,10 @@ oo-mindmap = { path = "crates/oo-mindmap" }
 oo-whiteboard = { path = "crates/oo-whiteboard" }
 
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
+quick-xml = "0.41"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+lopdf = { version = "0.42", default-features = false }
 thiserror = "2"
 sha2 = "0.10"
 hex = "0.4"

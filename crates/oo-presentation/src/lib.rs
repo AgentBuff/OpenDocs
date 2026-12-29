@@ -5,6 +5,8 @@
 //! journal. The engine deliberately stores inverse mutations for only the affected entities rather
 //! than cloning a whole deck for each command.
 
+pub mod export;
+mod slide_numbers;
 pub mod v5_projection;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -947,6 +949,7 @@ enum InverseMutation {
     SetLayout(SlideLayout),
     RemoveSlide {
         slide_id: String,
+        previous_keys: Vec<(usize, String)>,
     },
     RestoreSlide {
         slide: Slide,
@@ -955,6 +958,7 @@ enum InverseMutation {
     MoveSlide {
         slide_id: String,
         index: usize,
+        previous_keys: Vec<(usize, String)>,
     },
     RemoveNodeAndRestorePositions {
         slide_id: String,
@@ -1034,6 +1038,7 @@ enum InverseMutation {
     SetTextFrame {
         slide_id: String,
         node_id: String,
+        slide_number: Option<oo_schema::presentation_v5::SlideNumberField>,
         frame: TextFrame,
     },
     SetImageConfig {
@@ -1209,7 +1214,9 @@ impl PresentationEngine {
                 }
             }
         }
-        if let Err(error) = self.deck.validate() {
+        if let Err(error) = slide_numbers::refresh(&mut self.deck, &mut inverses, &mut mutations)
+            .and_then(|()| self.deck.validate())
+        {
             rollback(&mut self.deck, inverses)?;
             return Err(error.into());
         }
@@ -1477,6 +1484,7 @@ fn apply_command(
             Ok((
                 InverseMutation::RemoveSlide {
                     slide_id: id.clone(),
+                    previous_keys: reconcile_slide_order(&mut deck.slides),
                 },
                 PresentationMutation::SlideInserted { slide_id: id },
             ))
@@ -1498,6 +1506,7 @@ fn apply_command(
                 InverseMutation::MoveSlide {
                     slide_id: slide_id.clone(),
                     index: old_index,
+                    previous_keys: reconcile_slide_order(&mut deck.slides),
                 },
                 PresentationMutation::SlideMoved { slide_id },
             ))
@@ -1532,6 +1541,7 @@ fn apply_command(
             Ok((
                 InverseMutation::RemoveSlide {
                     slide_id: slide_id.clone(),
+                    previous_keys: reconcile_slide_order(&mut deck.slides),
                 },
                 PresentationMutation::SlideDuplicated {
                     source_slide_id,
@@ -2110,9 +2120,11 @@ fn apply_command(
             let SceneNodeKind::Text(text) = &mut slide.nodes[index].kind else {
                 return Err(PresentationEngineError::NotTextNode(node_id));
             };
+            let slide_number = slide_numbers::rebase(text, &body.text);
             let previous = std::mem::replace(&mut text.frame.body, body);
             Ok((
                 InverseMutation::SetTextFrame {
+                    slide_number,
                     slide_id: slide_id.clone(),
                     node_id: node_id.clone(),
                     frame: TextFrame {
@@ -2135,9 +2147,11 @@ fn apply_command(
             let SceneNodeKind::Text(text) = &mut slide.nodes[index].kind else {
                 return Err(PresentationEngineError::NotTextNode(node_id));
             };
+            let slide_number = slide_numbers::rebase(text, &frame.body.text);
             let previous = std::mem::replace(&mut text.frame, frame);
             Ok((
                 InverseMutation::SetTextFrame {
+                    slide_number,
                     slide_id: slide_id.clone(),
                     node_id: node_id.clone(),
                     frame: previous,
@@ -2474,13 +2488,22 @@ fn apply_inverse(deck: &mut Deck, inverse: InverseMutation) -> Result<(), Presen
             let index = layout_index(deck, &layout.id)?;
             deck.layouts[index] = layout;
         }
-        InverseMutation::RemoveSlide { slide_id } => {
+        InverseMutation::RemoveSlide {
+            slide_id,
+            previous_keys,
+        } => {
+            restore_slide_keys(&mut deck.slides, previous_keys);
             deck.slides.remove(slide_index(deck, &slide_id)?);
         }
         InverseMutation::RestoreSlide { slide, index } => {
             deck.slides.insert(index.min(deck.slides.len()), slide)
         }
-        InverseMutation::MoveSlide { slide_id, index } => {
+        InverseMutation::MoveSlide {
+            slide_id,
+            index,
+            previous_keys,
+        } => {
+            restore_slide_keys(&mut deck.slides, previous_keys);
             let current = slide_index(deck, &slide_id)?;
             let slide = deck.slides.remove(current);
             deck.slides.insert(index.min(deck.slides.len()), slide);
@@ -2634,6 +2657,7 @@ fn apply_inverse(deck: &mut Deck, inverse: InverseMutation) -> Result<(), Presen
             *table_mut(slide_mut(deck, &slide_id)?, &node_id)? = table;
         }
         InverseMutation::SetTextFrame {
+            slide_number,
             slide_id,
             node_id,
             frame,
@@ -2643,6 +2667,7 @@ fn apply_inverse(deck: &mut Deck, inverse: InverseMutation) -> Result<(), Presen
             let SceneNodeKind::Text(text) = &mut slide.nodes[index].kind else {
                 return Err(PresentationEngineError::NotTextNode(node_id));
             };
+            text.slide_number = slide_number;
             text.frame = frame;
         }
         InverseMutation::SetImageConfig {
@@ -2701,6 +2726,57 @@ fn rollback(
         apply_inverse(deck, inverse)?;
     }
     Ok(())
+}
+
+// The outline and PPTX use array order, while offline projections read orderKey.
+// Keep an already ordered import intact. Only journal keys changed by a
+// positional edit. A missing key must still fail normal schema validation.
+fn reconcile_slide_order(slides: &mut [Slide]) -> Vec<(usize, String)> {
+    if slides
+        .windows(2)
+        .all(|pair| pair[0].order_key < pair[1].order_key)
+        || slides.iter().any(|slide| slide.order_key.trim().is_empty())
+    {
+        return Vec::new();
+    }
+    // Appending a template whose keys sort before an existing page must
+    // leave that page byte-for-byte intact. Increment the trailing counter
+    // instead of continually extending the key for every appended page.
+    let (last, prefix) = slides.split_last_mut().expect("unordered pair exists");
+    if prefix
+        .windows(2)
+        .all(|pair| pair[0].order_key < pair[1].order_key)
+    {
+        let previous = &prefix.last().expect("unordered pair exists").order_key;
+        let (base, next) = previous
+            .rsplit_once('~')
+            .and_then(|(base, suffix)| {
+                if suffix.len() != 16 || suffix.bytes().any(|c| c.is_ascii_uppercase()) {
+                    return None;
+                }
+                let n = u64::from_str_radix(suffix, 16).ok()?.checked_add(1)?;
+                Some((base, n))
+            })
+            .unwrap_or((previous.as_str(), 0));
+        let key = format!("{base}~{next:016x}");
+        return vec![(prefix.len(), std::mem::replace(&mut last.order_key, key))];
+    }
+    let mut changed = Vec::new();
+    for (index, slide) in slides.iter_mut().enumerate() {
+        let key = order_key(index);
+        if slide.order_key != key {
+            changed.push((index, std::mem::replace(&mut slide.order_key, key)));
+        }
+    }
+    changed
+}
+
+// Inverses run in reverse transaction order. The indices refer to the array
+// immediately after the edit, before the inverse removes or moves a slide.
+fn restore_slide_keys(slides: &mut [Slide], previous: Vec<(usize, String)>) {
+    for (index, key) in previous {
+        slides[index].order_key = key;
+    }
 }
 
 fn slide_index(deck: &Deck, id: &str) -> Result<usize, PresentationEngineError> {
@@ -3606,6 +3682,7 @@ mod tests {
             locked: false,
             opacity: 1.0,
             kind: SceneNodeKind::Text(TextNode {
+                slide_number: None,
                 frame: TextFrame {
                     body: PresentationRichText::default(),
                     vertical_align: TextVerticalAlign::Top,
@@ -3723,6 +3800,215 @@ mod tests {
                 commands,
             })
             .unwrap()
+    }
+
+    #[test]
+    fn template_append_keeps_existing_slides_unchanged_and_keys_bounded() {
+        let original = Deck {
+            slides: vec![slide("ui-original")],
+            ..deck()
+        };
+        let mut engine = PresentationEngine::new(original.clone(), 0).unwrap();
+        run(
+            &mut engine,
+            (1..=40)
+                .map(|index| PresentationCommand::CreateSlide {
+                    slide: slide(&format!("tpl-{index}")),
+                    index,
+                })
+                .collect(),
+        );
+        let pages = &engine.deck().slides;
+        assert_eq!(pages[0], original.slides[0]);
+        assert!(pages
+            .windows(2)
+            .all(|pair| pair[0].order_key < pair[1].order_key));
+        assert_eq!(pages[1].order_key.len(), pages[40].order_key.len());
+        engine.undo(engine.revision()).unwrap();
+        assert_eq!(engine.deck(), &original);
+    }
+
+    #[test]
+    fn slide_number_fields_reflow_with_styles_and_history_without_touching_literal_digits() {
+        use oo_schema::presentation_v5::{
+            PresentationTextRun, PresentationTextStyle, SlideNumberField,
+        };
+        let mut original = deck();
+        for n in 1..=10 {
+            let mut s = slide(&format!("s{n:02}"));
+            let mut node = text_node("number", "a");
+            let SceneNodeKind::Text(text) = &mut node.kind else {
+                unreachable!()
+            };
+            let end = 2 + n.to_string().len();
+            text.frame.body = PresentationRichText::plain(format!("🌙第{n}页\n2026"));
+            text.frame.body.runs = vec![
+                PresentationTextRun {
+                    start: 0,
+                    end: 2,
+                    style: Default::default(),
+                },
+                PresentationTextRun {
+                    start: 2,
+                    end,
+                    style: PresentationTextStyle {
+                        bold: true,
+                        ..Default::default()
+                    },
+                },
+                PresentationTextRun {
+                    start: end,
+                    end: end + 6,
+                    style: Default::default(),
+                },
+            ];
+            text.slide_number = Some(SlideNumberField { start: 2, end });
+            s.nodes.push(node);
+            original.slides.push(s);
+        }
+        let mut engine = PresentationEngine::new(original.clone(), 0).unwrap();
+        let result = run(
+            &mut engine,
+            vec![PresentationCommand::MoveSlide {
+                slide_id: "s10".into(),
+                index: 8,
+            }],
+        );
+        assert!(result.dirty_thumbnail_ids.contains(&"s09".to_string()));
+        assert!(result.dirty_thumbnail_ids.contains(&"s10".to_string()));
+        for i in [8, 9] {
+            assert_eq!(engine.deck().slides[i].nodes, original.slides[i].nodes);
+        }
+        let moved = engine.deck().clone();
+        engine.undo(1).unwrap();
+        assert_eq!(engine.deck(), &original);
+        engine.redo(2).unwrap();
+        assert_eq!(engine.deck(), &moved);
+        run(
+            &mut engine,
+            vec![PresentationCommand::DeleteSlide {
+                slide_id: "s01".into(),
+            }],
+        );
+        assert_eq!(engine.deck().slides[8].nodes, original.slides[8].nodes);
+        let rewrite = |s: &str| PresentationCommand::SetTextContent {
+            slide_id: "s09".into(),
+            node_id: "number".into(),
+            body: PresentationRichText::plain(s),
+        };
+        run(&mut engine, vec![rewrite("🌙新标题第9页\n2026")]);
+        let field = |engine: &PresentationEngine| {
+            let SceneNodeKind::Text(t) = &engine.deck().slides[8].nodes[0].kind else {
+                unreachable!()
+            };
+            t.slide_number
+        };
+        assert_eq!(field(&engine), Some(SlideNumberField { start: 5, end: 6 }));
+        run(&mut engine, vec![rewrite("🌙新标题第6页\n2026")]);
+        assert_eq!(field(&engine), None);
+        engine.undo(engine.revision()).unwrap();
+        assert_eq!(field(&engine), Some(SlideNumberField { start: 5, end: 6 }));
+    }
+
+    #[test]
+    fn invalid_field_rolls_back_order_and_already_renumbered_slides() {
+        use oo_schema::presentation_v5::SlideNumberField;
+        let mut s = slide("s1");
+        let mut node = text_node("n", "a");
+        let SceneNodeKind::Text(text) = &mut node.kind else {
+            unreachable!()
+        };
+        text.frame.body = PresentationRichText::plain("1");
+        text.slide_number = Some(SlideNumberField { start: 0, end: 1 });
+        s.nodes.push(node.clone());
+        let original = Deck {
+            slides: vec![s],
+            ..deck()
+        };
+        let mut engine = PresentationEngine::new(original.clone(), 0).unwrap();
+        let SceneNodeKind::Text(t) = &mut node.kind else {
+            unreachable!()
+        };
+        t.slide_number = Some(SlideNumberField {
+            start: 0,
+            end: usize::MAX,
+        });
+        let mut bad = slide("bad");
+        bad.nodes.push(node);
+        assert!(engine
+            .execute(PresentationCommandBatch {
+                base_revision: 0,
+                commands: vec![
+                    PresentationCommand::CreateSlide {
+                        slide: slide("before"),
+                        index: 0
+                    },
+                    PresentationCommand::CreateSlide {
+                        slide: bad,
+                        index: 2
+                    },
+                ]
+            })
+            .is_err());
+        assert_eq!(engine.deck(), &original);
+        assert_eq!(engine.revision(), 0);
+    }
+
+    #[test]
+    fn slide_positions_and_keys_agree_after_edits_undo_redo_and_rollback() {
+        let original = Deck {
+            slides: vec![slide("a"), slide("b")],
+            ..deck()
+        };
+        let mut engine = PresentationEngine::new(original.clone(), 0).unwrap();
+        let commands = vec![
+            PresentationCommand::CreateSlide {
+                slide: slide("z"),
+                index: 1,
+            },
+            PresentationCommand::MoveSlide {
+                slide_id: "b".into(),
+                index: 0,
+            },
+            PresentationCommand::DuplicateSlide {
+                source_slide_id: "a".into(),
+                slide_id: "copy".into(),
+                order_key: "last".into(),
+                name: "copy".into(),
+                node_id_map: vec![],
+                animation_id_map: vec![],
+                index: 1,
+            },
+        ];
+        let mut rejected = commands.clone();
+        rejected.push(PresentationCommand::DeleteSlide {
+            slide_id: "missing".into(),
+        });
+        assert!(engine
+            .execute(PresentationCommandBatch {
+                base_revision: 0,
+                commands: rejected
+            })
+            .is_err());
+        assert_eq!(engine.deck(), &original);
+        run(&mut engine, commands);
+        let edited = engine.deck().clone();
+        assert_eq!(
+            edited
+                .slides
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "copy", "a", "z"]
+        );
+        assert!(edited
+            .slides
+            .windows(2)
+            .all(|pair| pair[0].order_key < pair[1].order_key));
+        engine.undo(engine.revision()).unwrap();
+        assert_eq!(engine.deck(), &original);
+        engine.redo(engine.revision()).unwrap();
+        assert_eq!(engine.deck(), &edited);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  borderPresetCommand,
   clearCellCommand,
   createSheetCommand,
   deleteSheetCommand,
@@ -9,6 +10,7 @@ import {
   formatRangeCommands,
   insertColumnsCommand,
   insertRowsCommand,
+  shiftCellsCommand,
   mergeAlignment,
   mergeFill,
   mergeFontStyle,
@@ -25,6 +27,13 @@ import type { CellStyle } from "@open-office/schema/artifact";
 const EMPTY: CellStyle = { numberFormat: null, font: null, fill: null, alignment: null, borders: null };
 
 describe("spreadsheet semantic commands", () => {
+  it.each(["right", "down", "left", "up"] as const)("keeps the full selection for a %s shift", direction => {
+    const range = { startRow: 1, endRow: 2, startColumn: 3, endColumn: 5 };
+    expect(shiftCellsCommand("s1", range, direction)).toEqual({
+      typeId: "spreadsheet.shiftCells", payload: { type: "shiftCells", sheetId: "s1", range, direction },
+    });
+  });
+
   it("maps setCell to the canonical typeId and camelCase payload", () => {
     const command = setCellCommand("s1", 4, 2, "hello");
     expect(command.typeId).toBe("spreadsheet.setCell");
@@ -58,6 +67,28 @@ describe("spreadsheet semantic commands", () => {
       typeId: "spreadsheet.clearCell",
       payload: { type: "clearCell", sheetId: "s1", row: 1, column: 1 },
     });
+  });
+
+  it("clears only explicit font or fill fields", () => {
+    const font = mergeFontStyle(null, { family: "Inter", color: "#123456", italic: true });
+    expect(mergeFontStyle(font, { family: "" })).toMatchObject({ family: null, italic: true, color: "#123456" });
+    expect(mergeFontStyle(font, { color: null })).toMatchObject({ family: "Inter", color: null });
+    const fill = { foreground: "#000000", background: "#fafafa" };
+    expect(mergeFill(fill, { background: null })).toEqual({ ...fill, background: null });
+    expect(mergeFill(fill, {})).toEqual(fill);
+  });
+
+  it("limits a single edge to its outer row or column without altering the selection", () => {
+    const range = Object.freeze({ startRow: 2, startColumn: 4, endRow: 6, endColumn: 9 });
+    for (const [side, override, field] of [
+      ["top", { endRow: 2 }, "borderTop"], ["bottom", { startRow: 6 }, "borderBottom"],
+      ["left", { endColumn: 4 }, "borderLeft"], ["right", { startColumn: 9 }, "borderRight"],
+      ["outer", {}, "outerBorders"], ["all", {}, "borders"], ["none", {}, "borders"],
+    ] as const) {
+      expect(borderPresetCommand("s1", range, { side, style: "thin" })).toMatchObject({
+        typeId: "spreadsheet.formatRange", payload: { sheetId: "s1", range: { ...range, ...override }, fields: [field] },
+      });
+    }
   });
 
   it("maps formatting and metadata to their own commands", () => {

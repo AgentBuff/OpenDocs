@@ -1,13 +1,23 @@
+import { authFetch } from "../../auth/index.js";
+import { startFileDownload } from "../../interaction/fileDownload.js";
 import { canRecognizeImageLocally, recognizeImageText } from "../../ocr/localImageOcr.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { Icon, Toolbar, ToolbarButton, ToolbarGroup, ToolbarSeparator } from "@open-office/ui";
-import { defaultImageTransform, type ImageBlock, type ImageTransform, type RichText } from "@open-office/schema/artifact";
+import type { ImageBlock, ImageTransform, RichText } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { useManagedOverlay } from "../../interaction/OverlayCoordinator.js";
+import { fitCropToAspect } from "./ImageCropOverlay.js";
 
 type ImagePanel = "crop" | "flip" | "caption" | "alt" | null;
+
+const CROP_ASPECT_PRESETS: ReadonlyArray<{ id: string; label: string; ratio: number | null }> = [
+  { id: "free", label: "自由", ratio: null },
+  { id: "1:1", label: "1:1", ratio: 1 },
+  { id: "4:3", label: "4:3", ratio: 4 / 3 },
+  { id: "16:9", label: "16:9", ratio: 16 / 9 },
+];
 
 function cropIsDefault(transform: ImageTransform): boolean {
   const { crop } = transform;
@@ -19,7 +29,7 @@ function transformIsDefault(transform: ImageTransform): boolean {
 }
 
 async function compressAsset(assetUrl: string): Promise<File> {
-  const response = await fetch(assetUrl);
+  const response = await authFetch(assetUrl);
   if (!response.ok) throw new Error("无法读取图片资源");
   const source = await response.blob();
   const bitmap = await createImageBitmap(source);
@@ -30,11 +40,14 @@ async function compressAsset(assetUrl: string): Promise<File> {
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("浏览器不支持图片压缩");
-  context.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close();
+  try {
+    if (!context) throw new Error("浏览器不支持图片压缩");
+    context.drawImage(bitmap, 0, 0, width, height);
+  } finally {
+    bitmap.close();
+  }
   const compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", 0.78));
-  if (!compressed) throw new Error("图片压缩失败");
+  if (!compressed || compressed.type !== "image/webp") throw new Error("浏览器无法压缩为 WebP，已保留原图");
   if (compressed.size >= source.size) throw new Error("压缩后文件未变小，已保留原图");
   return new File([compressed], "compressed-image.webp", { type: "image/webp" });
 }
@@ -49,25 +62,39 @@ export function ImageBlockToolbar({
   image,
   assetUrl,
   session,
+  frameRef,
+  cropEditing,
   cropDraft,
+  cropAspectRatio,
+  onCropAspectRatioChange,
   onCropDraftChange,
   onCropEditingChange,
+  onRestore,
   onCropCommit,
 }: {
   blockId: string;
   image: ImageBlock;
   assetUrl: string;
   session: BlockSessionApi;
+  frameRef?: RefObject<HTMLElement | null>;
+  cropEditing: boolean;
   cropDraft: ImageTransform | null;
+  cropAspectRatio: number | null;
+  onCropAspectRatioChange: (ratio: number | null) => void;
   onCropDraftChange: (next: ImageTransform | null) => void;
   onCropEditingChange: (editing: boolean) => void;
+  onRestore: () => void;
   onCropCommit: (transform: ImageTransform) => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const suppressTextBlurCommitRef = useRef(false);
   const [panel, setPanel] = useState<ImagePanel>(null);
+  useEffect(() => {
+    if (!cropEditing && panel === "crop") {
+      setPanel(null);
+    }
+  }, [cropEditing, panel]);
   const [busy, setBusy] = useState(false);
-  const [transformDraft, setTransformDraft] = useState<ImageTransform | null>(null);
   const [captionDraft, setCaptionDraft] = useState(image.caption);
   const [altDraft, setAltDraft] = useState(image.alt);
   const canExtractText = canRecognizeImageLocally();
@@ -75,14 +102,11 @@ export function ImageBlockToolbar({
   const [ocrProgress, setOcrProgress] = useState<string | null>(null);
   useEffect(() => () => { ocrAbort.current?.abort(); }, []);
 
-  const transform = panel === "crop" ? cropDraft ?? image.transform : transformDraft ?? image.transform;
+  const transform = panel === "crop" ? cropDraft ?? image.transform : image.transform;
   const commitTransform = () => {
-    const draft = panel === "crop" ? cropDraft : transformDraft;
-    if (!draft) return;
-    setTransformDraft(null);
+    if (!cropDraft) return;
     onCropDraftChange(null);
-    if (panel === "crop") onCropCommit(draft);
-    else session.setImageConfig(blockId, { transform: draft });
+    onCropCommit(cropDraft);
   };
   const commitCaption = () => {
     const next = captionDraft.trim();
@@ -99,11 +123,7 @@ export function ImageBlockToolbar({
     rootRef.current?.closest<HTMLElement>(".block-image")?.focus({ preventScroll: true });
   }, []);
   const reset = () => {
-    session.setImageConfig(blockId, {
-      assetId: image.originalAssetId ?? image.assetId,
-      originalAssetId: null,
-      transform: defaultImageTransform(),
-    });
+    onRestore();
     setPanel(null);
   };
 
@@ -112,7 +132,7 @@ export function ImageBlockToolbar({
     anchor.href = assetUrl;
     anchor.download = "image";
     anchor.rel = "noopener";
-    anchor.click();
+    startFileDownload(anchor);
     anchor.remove();
   };
 
@@ -130,7 +150,7 @@ export function ImageBlockToolbar({
     const controller = new AbortController(); ocrAbort.current = controller;
     setBusy(true); setOcrProgress("正在读取图片…");
     try {
-      const response = await fetch(assetUrl, { signal: controller.signal });
+      const response = await authFetch(assetUrl, { signal: controller.signal });
       if (!response.ok) throw new Error("无法读取图片资源");
       const text = await recognizeImageText(await response.blob(), controller.signal, setOcrProgress);
       if (controller.signal.aborted) return;
@@ -153,7 +173,7 @@ export function ImageBlockToolbar({
     setBusy(true);
     try {
       const compressed = await compressAsset(assetUrl);
-      await session.replaceImageAsset(blockId, compressed);
+      await session.replaceImageAsset(blockId, compressed, image.assetId);
     } catch (error) {
       session.reportError(error);
     } finally {
@@ -177,19 +197,51 @@ export function ImageBlockToolbar({
     if (panel === "caption") commitCaption();
     if (panel === "alt") commitAlt();
     if (next === "crop") {
+      onCropAspectRatioChange(null);
       onCropDraftChange(image.transform);
       onCropEditingChange(true);
     }
-    if (next === "flip") setTransformDraft(image.transform);
     if (next === "caption" || next === "alt") suppressTextBlurCommitRef.current = false;
     if (next === "caption") setCaptionDraft(image.caption);
     if (next === "alt") setAltDraft(image.alt);
     setPanel(next);
   };
+  const cancelCrop = () => {
+    onCropAspectRatioChange(null);
+    onCropDraftChange(null);
+    onCropEditingChange(false);
+    setPanel(null);
+    rootRef.current?.closest<HTMLElement>(".block-image")?.focus({ preventScroll: true });
+  };
+  const applyCrop = () => {
+    commitTransform();
+    onCropAspectRatioChange(null);
+    onCropEditingChange(false);
+    setPanel(null);
+    rootRef.current?.closest<HTMLElement>(".block-image")?.focus({ preventScroll: true });
+  };
+  const resetCropDraft = () => {
+    onCropAspectRatioChange(null);
+    onCropDraftChange({
+      ...(cropDraft ?? image.transform),
+      crop: { top: 0, right: 0, bottom: 0, left: 0 },
+    });
+  };
+  const selectAspect = (ratio: number | null) => {
+    onCropAspectRatioChange(ratio);
+    if (ratio === null) return;
+    const rect = frameRef?.current?.getBoundingClientRect();
+    const nextCrop = fitCropToAspect(rect?.width ?? 400, rect?.height ?? 300, ratio);
+    onCropDraftChange({
+      ...(cropDraft ?? image.transform),
+      crop: nextCrop,
+    });
+  };
   const dismissPanel = useCallback((reason: "escape" | "outside-pointer") => {
     // An outside click/Escape cancels an unfinished object edit. Committed
     // toolbar actions still produce their semantic image command immediately.
     if (panel === "crop") {
+      onCropAspectRatioChange(null);
       onCropDraftChange(null);
       onCropEditingChange(false);
     }
@@ -199,21 +251,108 @@ export function ImageBlockToolbar({
     }
     if (panel === "caption") setCaptionDraft(image.caption);
     if (panel === "alt") setAltDraft(image.alt);
-    setTransformDraft(null);
     setPanel(null);
-  }, [image.alt, image.caption, onCropDraftChange, onCropEditingChange, panel, restoreImageFocus]);
+  }, [image.alt, image.caption, onCropAspectRatioChange, onCropDraftChange, onCropEditingChange, panel, restoreImageFocus]);
+  const excludedRefs = useMemo(
+    () => (frameRef ? [frameRef] : []),
+    [frameRef],
+  );
   useManagedOverlay({
     id: `image-tool-panel:${blockId}`,
     kind: "dialog",
     priority: 70,
     rootRef,
+    excludedRefs,
+    closeOnOutsidePointer: panel !== "crop",
     enabled: panel !== null,
     onDismiss: dismissPanel,
   });
   return (
     <div ref={rootRef}>
     {ocrProgress && <div role="status">{ocrProgress}<button type="button" onClick={() => { ocrAbort.current?.abort(); setOcrProgress(null); }}>取消识别</button></div>}
+    {panel === "crop" ? (
+      <div
+        className="block-image__crop-bar"
+        role="dialog"
+        aria-label="裁剪控制栏"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <span className="block-image__crop-bar-label">
+          <Icon name="crop" />
+          裁剪
+        </span>
+        <span className="block-image__crop-sep" aria-hidden="true" />
+        <div className="block-image__crop-ratios" role="group" aria-label="裁剪比例">
+          {CROP_ASPECT_PRESETS.map((preset) => {
+            const active = preset.ratio === null
+              ? cropAspectRatio === null
+              : cropAspectRatio !== null && Math.abs(cropAspectRatio - preset.ratio) < 0.01;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={`block-image__crop-ratio-btn${active ? " is-active" : ""}`}
+                onClick={() => selectAspect(preset.ratio)}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+        <span className="block-image__crop-sep" aria-hidden="true" />
+        <div className="block-image__crop-actions">
+          <button
+            type="button"
+            className="block-image__crop-action-btn"
+            disabled={cropIsDefault(transform)}
+            onClick={resetCropDraft}
+          >
+            重置
+          </button>
+          <button
+            type="button"
+            className="block-image__crop-action-btn"
+            onClick={cancelCrop}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="block-image__crop-action-btn block-image__crop-action-btn--primary"
+            onClick={applyCrop}
+          >
+            完成裁剪
+          </button>
+        </div>
+      </div>
+    ) : (
     <Toolbar className="block-image__toolbar" density="compact" aria-label="图片工具栏">
+      {!session.projection.findLocation(blockId)?.parentId && !session.projection.getBlock(blockId)?.children.length && (
+        <select
+          aria-label="图片环绕方式"
+          title="图片环绕方式"
+          value={image.placement.wrapSide ?? "none"}
+          disabled={busy}
+          onPointerDown={event => event.stopPropagation()}
+          onClick={event => event.stopPropagation()}
+          onKeyDown={event => event.stopPropagation()}
+          onChange={event => {
+            const side = event.currentTarget.value;
+            session.setImageConfig(blockId, {
+              placement: {
+                offsetX: side === "right" ? 0 : image.placement.offsetX,
+                offsetY: image.placement.offsetY,
+                ...(side === "left" || side === "right" ? { wrapSide: side } : {}),
+              },
+            });
+          }}
+        >
+          <option value="none">单独一行</option>
+          <option value="left">图片居左</option>
+          <option value="right">图片居右</option>
+        </select>
+      )}
       <ToolbarGroup aria-label="图片文件操作">
         <ToolbarButton aria-label="下载图片" title="下载图片" onClick={downloadAsset}>
           <Icon name="download" />
@@ -221,7 +360,7 @@ export function ImageBlockToolbar({
       </ToolbarGroup>
       <ToolbarSeparator />
       <ToolbarGroup aria-label="图片变换">
-        <ToolbarButton active={panel === "crop"} aria-label="裁剪图片" title="裁剪图片" onClick={() => openPanel("crop")}>
+        <ToolbarButton active={false} aria-label="裁剪图片" title="裁剪图片" onClick={() => openPanel("crop")}>
           <Icon name="crop" />
         </ToolbarButton>
         <ToolbarButton active={panel === "flip"} aria-label="翻转图片" title="翻转图片" onClick={() => openPanel("flip")}>
@@ -252,14 +391,12 @@ export function ImageBlockToolbar({
           <Icon name="delete" />
         </ToolbarButton>
       </ToolbarGroup>
-
       {panel === "flip" && (
         <div className="block-image__tool-panel block-image__flip-panel" role="dialog" aria-label="翻转图片">
           <button
             type="button"
             onClick={() => {
               const next = { ...transform, flipHorizontal: !transform.flipHorizontal };
-              setTransformDraft(null);
               session.setImageConfig(blockId, { transform: next });
             }}
           >
@@ -269,7 +406,6 @@ export function ImageBlockToolbar({
             type="button"
             onClick={() => {
               const next = { ...transform, flipVertical: !transform.flipVertical };
-              setTransformDraft(null);
               session.setImageConfig(blockId, { transform: next });
             }}
           >
@@ -340,6 +476,7 @@ export function ImageBlockToolbar({
         </div>
       )}
     </Toolbar>
+    )}
     </div>
   );
 }

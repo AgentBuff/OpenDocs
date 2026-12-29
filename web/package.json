@@ -1,12 +1,12 @@
 {
   "name": "open-office-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
   "engines": {
-    "node": ">=22",
+    "node": "^22.22.2 || ^24.15.0 || >=26",
     "pnpm": ">=10"
   },
   "scripts": {
@@ -15,6 +15,7 @@
     "build:mindmap-engine-wasm": "wasm-pack build ../crates/oo-mindmap-wasm --target web --out-dir ../../web/packages/mindmap-engine/wasm --no-pack",
     "build:wasm": "pnpm build:document-engine-wasm && pnpm build:mindmap-engine-wasm && pnpm build:artifact-engine-wasm",
     "build": "pnpm build:wasm && pnpm --filter @open-office/editor build",
+    "check:tencent-ribbon": "node scripts/tencent-document-ribbon.mjs",
     "architecture:check": "node scripts/architecture-gate.mjs",
     "contract:check": "node ../scripts/check-generated-api-contract.mjs",
     "test": "pnpm build:wasm && vitest run",
@@ -24,6 +25,9 @@
     "browser:visual-smoke": "node scripts/visual-smoke.mjs",
     "test:docs-integration": "pnpm build:document-engine-wasm && cargo build --locked -p oo-server --example docs_test_transport && vitest run --config vitest.docs-integration.config.ts",
     "test:e2e": "pnpm build:wasm && playwright test",
+    "test:e2e:watermark": "pnpm build:wasm && playwright test -c playwright.enforced.config.ts",
+    "test:e2e:p1": "pnpm build:wasm && node scripts/p1-regression.mjs",
+    "test:toolbar": "pnpm build:wasm && playwright test toolbar-inventory toolbar-workspace toolbar-history view-history.spec toolbar-modes toolbar-guard document/review-projection.spec version-browser spreadsheet/data-view spreadsheet/workbook spreadsheet/home-formatting spreadsheet/range-formatting spreadsheet/home-coverage spreadsheet/merged-cells spreadsheet/charts spreadsheet/pivot spreadsheet/insert-tools spreadsheet/formula-catalog spreadsheet/toolbar-layout spreadsheet/toolbar-panels spreadsheet/protection spreadsheet/headers.spec spreadsheet/range-window spreadsheet/reviews spreadsheet/links spreadsheet/shift spreadsheet/media spreadsheet/input-integrity spreadsheet/input-contextmenu spreadsheet/paste-fill document/history.spec document/block-menu.spec document/document-protection.spec document/insert-ribbon.spec document/cloud-files.spec document/references.spec document/page-semantics.spec document/page-options.spec document/section-bands.spec document/toc.spec document/column-pagination.spec document/paged-editor.spec document/watermark-collaboration.spec document/search-navigation document/search-statistics.spec document/attachment-pagination.spec document/export-integrity.spec document/document-selection.spec document/offline-collaboration.spec spreadsheet/offline-collaboration.spec offline-artifacts.spec document/home-tools document/phonetic.spec document/enclosure.spec document/linked-diagrams.spec document/shape-gallery.spec document/shape-group.spec document/shape-connector.spec document/floating-objects.spec document/word-art.spec document/outline-lists.spec document/paragraph-spacing.spec document/paragraph-measures.spec document/line-alignment.spec document/font-units.spec document/font-advanced.spec document/outline-level.spec document/text-box.spec document/video.spec document/quick-insert.spec document/appearance.spec document/full-adjust.spec document/plugins.spec document/batch-images document/compact-toolbar document/typing-style document/mixed-formatting document/character-formatting document/color-mixer.spec document/format-painter.spec document/paragraph-formatting document/context-actions document/context-settings document/table-inline-toolbar document/table-menus document/table-keyboard document/table-image document/body-mention document/image-wrap document/image-toolbar document/image-selection document/image-panel-focus document/ocr-local document/ocr-result.spec document/singleton-object.spec document/large-document-accessibility.spec whiteboard/ presentation/playback-toolbar presentation/insert.spec presentation/slide-numbers.spec presentation/text-links.spec presentation/chart-data.spec presentation/image-crop.spec presentation/home.spec presentation/text-object.spec presentation/pptx-fidelity.spec presentation/timeline-presenter.spec mindmap/insert.spec mindmap/actions.spec mindmap/core.spec mindmap/draft-recovery.spec presentation/ribbon.spec document/file-actions.spec document/ribbon-actions.spec document/cross-paragraph-review.spec document/review-presence.spec presentation/edit-cancel.spec presentation/session-recovery.spec",
     "test:e2e:update": "pnpm build:wasm && playwright test --update-snapshots",
     "test:visual": "pnpm build:wasm && playwright test e2e/visual",
     "bench:editor": "node scripts/bench-editor.mjs",
@@ -34,7 +38,7 @@
     "@types/node": "^22.10.2",
     "jsdom": "^30.0.1",
     "typescript": "^5.7.2",
-    "vite": "^6.0.5",
-    "vitest": "^2.1.8"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

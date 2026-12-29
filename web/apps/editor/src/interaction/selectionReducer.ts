@@ -33,7 +33,7 @@ export function assertEditorSelection(selection: EditorSelection): EditorSelecti
       }
       return selection;
     case "object":
-      if (!isId(selection.blockId) || (selection.objectType !== "image" && selection.objectType !== "code" && selection.objectType !== "attachment")) {
+      if (!isId(selection.blockId) || (selection.objectType !== "image" && selection.objectType !== "code" && selection.objectType !== "attachment" && selection.objectType !== "extension")) {
         throw new Error("无效的对象选区");
       }
       return selection;

@@ -39,6 +39,12 @@ pub async fn submit_transaction(
     let _write_guard = state.write_lock.lock().await;
     let (meta, snapshot) =
         transaction_kernel::load_target(&state, &user, &id, ArtifactKind::Whiteboard).await?;
+    if matches!(&snapshot.payload,ArtifactPayload::Whiteboard(board) if board.pdf_pages().is_some())
+    {
+        return Err(AppError::BadRequest(
+            "PDF 原件不可改写，请通过批注接口标注".into(),
+        ));
+    }
     if let Some(replay) = transaction_kernel::replay_if_committed(
         &state,
         &id,
@@ -90,6 +96,9 @@ pub async fn submit_transaction(
             commands,
         })
         .map_err(whiteboard_engine_error)?;
+    if engine.model().pdf_pages().is_some() {
+        return Err(AppError::BadRequest("PDF 只能通过文件导入创建".into()));
+    }
     let revision = change_set.revision;
 
     let artifact = artifact_for(
@@ -102,7 +111,7 @@ pub async fn submit_transaction(
     let version = i64::try_from(revision)
         .map_err(|_| AppError::Internal("Whiteboard revision 超出服务端范围".into()))?;
     let snapshot_key = crate::document_support::artifact_snapshot_key(&id, version);
-    state.store.put(&snapshot_key, &bytes).await?;
+    let digest = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes).await?;
     let referenced_assets = engine.model().asset_references();
 
     let blobs = db::get_artifact_blob_keys(&state.pool, &id)
@@ -121,7 +130,7 @@ pub async fn submit_transaction(
                 event_id: crate::events::transaction_event_id(
                     &id,
                     &transaction_id,
-                    revision as u64,
+                    revision,
                     &index.to_string(),
                 ),
                 type_id,
@@ -133,7 +142,7 @@ pub async fn submit_transaction(
 
     let committed = transaction_kernel::commit_candidate(
         &state,
-        &snapshot_key,
+        digest,
         db::ArtifactTransactionCommit {
             id: &id,
             expected_version,
@@ -236,6 +245,18 @@ async fn submit_history_transaction(
     let source = db::get_artifact_transaction(&state.pool, id, &entry.transaction_id)
         .await?
         .ok_or_else(|| AppError::Internal("Whiteboard history 缺少原始事务记录".into()))?;
+    if source.origin == "import" && source.commands_json == "[]" {
+        return crate::revision_restore::apply_history(
+            state,
+            user,
+            transaction,
+            &entry,
+            &source,
+            expected_undone,
+        )
+        .await
+        .map(Json);
+    }
     let source_base_revision = u64::try_from(source.base_version)
         .map_err(|_| AppError::Internal("Whiteboard history base revision 超出范围".into()))?;
     let command_records: Vec<CommandRecord> =
@@ -288,7 +309,7 @@ async fn submit_history_transaction(
     let bytes = serde_json::to_vec(&artifact)
         .map_err(|error| AppError::Internal(format!("序列化 Whiteboard Artifact 失败：{error}")))?;
     let snapshot_key = crate::document_support::artifact_snapshot_key(id, revision as i64);
-    state.store.put(&snapshot_key, &bytes).await?;
+    let digest = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes).await?;
 
     let changed_entities = entity_keys(&change_set.invalidation);
     let mut events = change_set
@@ -301,9 +322,9 @@ async fn submit_history_transaction(
                 .map_err(|error| AppError::Internal(format!("Mutation 序列化失败：{error}")))?;
             Ok(DomainEventRecord {
                 event_id: crate::events::transaction_event_id(
-                    &id,
-                    &transaction_id,
-                    revision as u64,
+                    id,
+                    transaction_id,
+                    revision,
                     &index.to_string(),
                 ),
                 type_id,
@@ -313,12 +334,7 @@ async fn submit_history_transaction(
         .collect::<Result<Vec<_>, AppError>>()?;
     transaction_kernel::stamp_events(&mut events, &user.id);
     events.push(DomainEventRecord {
-        event_id: crate::events::transaction_event_id(
-            &id,
-            &transaction_id,
-            revision as u64,
-            "history",
-        ),
+        event_id: crate::events::transaction_event_id(id, transaction_id, revision, "history"),
         type_id: "whiteboard.historyApplied".into(),
         payload: serde_json::json!({
             "action": match history.action {
@@ -335,7 +351,7 @@ async fn submit_history_transaction(
     let referenced_assets = engine.model().asset_references();
     let committed = transaction_kernel::commit_history_candidate(
         state,
-        &snapshot_key,
+        digest,
         db::ArtifactHistoryCommit {
             id,
             expected_version,
@@ -390,7 +406,8 @@ async fn load_whiteboard_from_snapshot_key(
     if meta.kind != ArtifactKind::Whiteboard {
         return Err(AppError::UnsupportedArtifact(meta.kind));
     }
-    let bytes = state.store.get(snapshot_key).await?;
+    let bytes =
+        crate::artifact_routes::registered_bytes(state, id, snapshot_key, "snapshot").await?;
     let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes).map_err(|error| {
         AppError::Internal(format!("历史 Whiteboard Artifact JSON 无效：{error}"))
     })?;
@@ -414,9 +431,11 @@ fn whiteboard_command_from_record(record: CommandRecord) -> Result<WhiteboardCom
     let command: WhiteboardCommand = serde_json::from_value(record.payload)
         .map_err(|error| AppError::BadRequest(format!("Whiteboard command 无效：{error}")))?;
     let expected_type_id = match &command {
+        WhiteboardCommand::InsertTopic { .. } => "whiteboard.insertTopic",
         WhiteboardCommand::AddElement { .. } => "whiteboard.addElement",
         WhiteboardCommand::UpdateElement { .. } => "whiteboard.updateElement",
         WhiteboardCommand::DeleteElement { .. } => "whiteboard.deleteElement",
+        WhiteboardCommand::ReorderElement { .. } => "whiteboard.reorderElement",
         WhiteboardCommand::SetCamera { .. } => "whiteboard.setCamera",
         WhiteboardCommand::PanCamera { .. } => "whiteboard.panCamera",
         WhiteboardCommand::ZoomCamera { .. } => "whiteboard.zoomCamera",

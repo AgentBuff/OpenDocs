@@ -1,3 +1,5 @@
+import { imageSize, reframed } from "./imageCrop.js";
+import { authFetch } from "../auth/index.js";
 import {
   type Dispatch,
   type MutableRefObject,
@@ -27,6 +29,7 @@ import {
   createMasterCommand,
   createShapeNode,
   createSlideCommand,
+  createTableNode,
   createTextNode,
   deleteLayoutCommand,
   deleteMasterCommand,
@@ -34,6 +37,7 @@ import {
   duplicatePresentationNode,
   duplicateSlideCommand,
   insertNodeCommand,
+  placeInsertedNode,
   groupNodesCommand,
   moveSlideCommand,
   multiNodeArrangeCommands,
@@ -50,7 +54,7 @@ import {
   type PresentationSubmit,
 } from "./usePresentationSession.js";
 
-const sdk = new OpenOfficeSdk();
+const sdk = new OpenOfficeSdk({ fetcher: authFetch });
 
 export interface PresentationActionOptions {
   artifactId: string;
@@ -69,6 +73,7 @@ export interface PresentationActionOptions {
   setTableSelection: Dispatch<SetStateAction<TableSelection | null>>;
   setSelectedNodeId: Dispatch<SetStateAction<string | null>>;
   setSelectedNodeIds: Dispatch<SetStateAction<readonly string[]>>;
+  startTextEdit: (nodeId: string) => void;
   setEditingNodeId: Dispatch<SetStateAction<string | null>>;
   setInspectorOpen: Dispatch<SetStateAction<boolean>>;
   setSlideInspectorOpen: Dispatch<SetStateAction<boolean>>;
@@ -92,6 +97,7 @@ export function usePresentationActions({
   setTableSelection,
   setSelectedNodeId,
   setSelectedNodeIds,
+  startTextEdit,
   setEditingNodeId,
   setInspectorOpen,
   setSlideInspectorOpen,
@@ -116,6 +122,15 @@ export function usePresentationActions({
     });
     try {
       const commands = presentationNodeUiRegistry.mapAction(action, { context, value });
+      const first = commands[0];
+      if (first?.type === "setImageConfig" && node.kind.type === "image") {
+        const transform = reframed(node.transform, node.kind.data, first.image);
+        if (transform !== node.transform) {
+          if (!availableCapabilities.has("presentation.setNodeTransform")) throw new Error("当前服务不支持裁剪后调整图片大小。");
+          const frame = presentationNodeUiRegistry.mapAction("node.transform", { context, value: transform });
+          return submit(presentationSemanticInputs([...commands, ...frame]));
+        }
+      }
       if (commands.length > 0) return submit(presentationSemanticInputs(commands));
       return Promise.resolve(true);
     } catch (reason) {
@@ -139,7 +154,7 @@ export function usePresentationActions({
       return;
     }
     if (action === "text.content") {
-      setEditingNodeId(selectedNode.id);
+      startTextEdit(selectedNode.id);
       return;
     }
     if (action === "node.lock") {
@@ -178,7 +193,7 @@ export function usePresentationActions({
       return;
     }
     setInspectorOpen(true);
-  }, [selectedNode, setEditingNodeId, setInspectorOpen, slide, submitNodeAction]);
+  }, [selectedNode, startTextEdit, setInspectorOpen, slide, submitNodeAction]);
 
   const submitTableAction = useCallback((action: BuiltinPresentationNodeAction, value?: unknown) => {
     if (!selectedNode || selectedNode.kind.type !== "table") return;
@@ -211,34 +226,52 @@ export function usePresentationActions({
     if (commands.length > 0) void submit(presentationSemanticInputs(commands));
   }, [nodes, selectedNodeIds, setSelectedNodeId, setSelectedNodeIds, slide, submit]);
 
+  const insertHere = useCallback((node: PresentationV5Node) => {
+    if (!slide || !data) return;
+    const placed = placeInsertedNode(node, nodes, data.deck.pageSpec);
+    void submit([insertNodeCommand(slide.slideId, placed, nodes.length)]).then(committed => {
+      if (committed) {
+        setSelectedNodeId(node.id);
+        setSelectedNodeIds([node.id]);
+      }
+    });
+  }, [data, nodes, setSelectedNodeId, setSelectedNodeIds, slide, submit]);
+
   const createText = useCallback(() => {
     if (!slide) return;
     const id = randomId("text");
-    void submit([insertNodeCommand(slide.slideId, createTextNode(id, `ui-${Date.now()}-${id}`), slide.nodes?.length ?? 0)]);
-  }, [slide, submit]);
+    insertHere(createTextNode(id, `ui-${Date.now()}-${id}`));
+  }, [insertHere, slide]);
 
   const createShape = useCallback((geometry: "rectangle" | "ellipse" | "line" | "arrow") => {
     if (!slide) return;
     const id = randomId("shape");
-    void submit([insertNodeCommand(slide.slideId, createShapeNode(id, `ui-${Date.now()}-${id}`, geometry), slide.nodes?.length ?? 0)]);
-  }, [slide, submit]);
+    insertHere(createShapeNode(id, `ui-${Date.now()}-${id}`, geometry));
+  }, [insertHere, slide]);
 
   const createConnector = useCallback(() => {
     if (!slide || !availableCapabilities.has("presentation.insertNode")) return;
     const id = randomId("connector");
-    void submit([insertNodeCommand(slide.slideId, createConnectorNode(id, `ui-${Date.now()}-${id}`), slide.nodes?.length ?? 0)]);
-  }, [availableCapabilities, slide, submit]);
+    insertHere(createConnectorNode(id, `ui-${Date.now()}-${id}`));
+  }, [availableCapabilities, insertHere, slide]);
 
-  const createChart = useCallback(() => {
+  const createChart = useCallback((chartType: "column" | "bar" | "line" | "pie" = "column") => {
     if (!slide || !availableCapabilities.has("presentation.insertNode") || !availableCapabilities.has("presentation.setChartSpec")) return;
     const id = randomId("chart");
-    void submit([insertNodeCommand(slide.slideId, createChartNode(id, `ui-${Date.now()}-${id}`), slide.nodes?.length ?? 0)]);
-  }, [availableCapabilities, slide, submit]);
+    insertHere(createChartNode(id, `ui-${Date.now()}-${id}`, chartType));
+  }, [availableCapabilities, insertHere, slide]);
 
-  const insertImageFile = useCallback(async (file: File) => {
+  const createTable = useCallback((rows = 3, columns = 3) => {
+    if (!slide || !availableCapabilities.has("presentation.insertNode")) return;
+    const id = randomId("table");
+    insertHere(createTableNode(id, `ui-${Date.now()}-${id}`, rows, columns));
+  }, [availableCapabilities, insertHere, slide]);
+
+  const insertImageFile = useCallback(async (file: File, replace?: PresentationV5Node) => {
     if (!slide || !data || saving) return;
-    if (!availableCapabilities.has("presentation.registerAsset") || !availableCapabilities.has("presentation.insertNode")) {
-      setError("当前服务尚未声明图片插入能力。");
+    if (replace && (replace.kind.type !== "image" || replace.locked)) return;
+    if (!availableCapabilities.has("presentation.registerAsset") || !availableCapabilities.has(replace ? "presentation.setImageConfig" : "presentation.insertNode")) {
+      setError("当前服务不支持上传图片。");
       return;
     }
     if (!file.type.startsWith("image/")) {
@@ -249,22 +282,32 @@ export function usePresentationActions({
     setError(null);
     let uploaded: Awaited<ReturnType<typeof sdk.api.uploadAsset>> | null = null;
     try {
+      const size = await imageSize(file);
       uploaded = await sdk.api.uploadAsset(artifactId, file, file.name);
       const asset = {
         assetId: uploaded.assetId,
         digest: uploaded.checksum,
         mimeType: uploaded.contentType,
-        width: null,
-        height: null,
+        ...size,
         originalAssetId: null,
       };
-      const nodeId = randomId("image");
-      const node = createImageNode(nodeId, `ui-${Date.now()}-${nodeId}`, asset);
-      const committed = await submit([
-        registerPresentationAssetCommand(asset),
-        insertNodeCommand(slide.slideId, node, slide.nodes?.length ?? 0),
-      ], "local", slide.slideId);
-      if (!committed) await sdk.api.deleteAsset(artifactId, uploaded.assetId).catch(() => undefined);
+      const nodeId = replace?.id ?? randomId("image");
+      const commands = [registerPresentationAssetCommand(asset)];
+      if (replace?.kind.type === "image") {
+        const previous = replace.kind.data;
+        const image = { ...previous, assetId: asset.assetId, originalAssetId: previous.originalAssetId ?? previous.assetId };
+        commands.push(...presentationSemanticInputs([{ type: "setImageConfig", slideId: slide.slideId, nodeId, image }]));
+      } else {
+        const node = placeInsertedNode(createImageNode(nodeId, `ui-${Date.now()}-${nodeId}`, asset), nodes, data.deck.pageSpec);
+        commands.push(insertNodeCommand(slide.slideId, node, slide.nodes?.length ?? 0));
+      }
+      const committed = await submit(commands, "local", slide.slideId);
+      if (committed) {
+        setSelectedNodeId(nodeId);
+        setSelectedNodeIds([nodeId]);
+      } else {
+        await sdk.api.deleteAsset(artifactId, uploaded.assetId).catch(() => undefined);
+      }
     } catch (reason) {
       if (uploaded) await sdk.api.deleteAsset(artifactId, uploaded.assetId).catch(() => undefined);
       setError(presentationErrorMessage(reason));
@@ -272,14 +315,14 @@ export function usePresentationActions({
       setSaving(false);
       if (imageInput.current) imageInput.current.value = "";
     }
-  }, [artifactId, availableCapabilities, data, saving, setError, setSaving, slide, submit]);
+  }, [artifactId, availableCapabilities, data, nodes, saving, setError, setSaving, setSelectedNodeId, setSelectedNodeIds, slide, submit]);
 
   const requestImageInsert = useCallback(() => imageInput.current?.click(), []);
 
   const createSlide = useCallback(() => {
     const index = data?.slides.length ?? 0;
     const id = randomId("slide");
-    void submit([createSlideCommand(id, `ui-${Date.now()}-${id}`, index)]);
+    void submit([createSlideCommand(id, `ui-${Date.now()}-${id}`, index)], "local", id);
   }, [data?.slides.length, submit]);
 
   const createMaster = useCallback(() => {
@@ -378,10 +421,13 @@ export function usePresentationActions({
     setDeckInspectorOpen(true);
   }, [data, setDeckInspectorOpen, setEditingNodeId, setInspectorOpen, setSelectedNodeId, setSelectedNodeIds, setSlideInspectorOpen]);
 
-  const saveText = useCallback(async (node: PresentationV5Node, body: PresentationV5RichText) => {
+  const saveText = useCallback(async (node: PresentationV5Node, body: PresentationV5RichText, align?: "top" | "middle" | "bottom") => {
     if (!slide || node.kind.type !== "text") return false;
-    if (JSON.stringify(node.kind.data.frame.body) === JSON.stringify(body)
-      || await submitNodeAction(node, "text.content", body)) {
+    const frame = node.kind.data.frame;
+    const saved = align && align !== frame.verticalAlign
+      ? await submitNodeAction(node, "text.frame", { ...frame, body, verticalAlign: align })
+      : JSON.stringify(frame.body) === JSON.stringify(body) || await submitNodeAction(node, "text.content", body);
+    if (saved) {
       setEditingNodeId((current) => current === node.id ? null : current);
       return true;
     }
@@ -398,6 +444,7 @@ export function usePresentationActions({
     createShape,
     createConnector,
     createChart,
+    createTable,
     insertImageFile,
     requestImageInsert,
     createSlide,

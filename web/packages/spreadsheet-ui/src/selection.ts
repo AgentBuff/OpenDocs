@@ -253,7 +253,8 @@ function quoteClipboardField(value: string, delimiter: string): string {
   return value.includes(delimiter) || /[\n\r"]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-function parseDelimitedMatrix(text: string, delimiter: string): string[][] {
+// Typed tables must decide how to interpret each raw string from its destination field.
+export function parseDelimitedMatrix(text: string, delimiter: string, strict = false): string[][] {
   const rows: string[][] = [[""]];
   let quoted = false;
   for (let index = 0; index < text.length; index += 1) {
@@ -262,11 +263,12 @@ function parseDelimitedMatrix(text: string, delimiter: string): string[][] {
       if (character === '"' && text[index + 1] === '"') { rows.at(-1)![rows.at(-1)!.length - 1] += '"'; index += 1; }
       else if (character === '"') quoted = false;
       else rows.at(-1)![rows.at(-1)!.length - 1] += character;
-    } else if (character === '"') quoted = true;
+    } else if (character === '"' && (!strict || rows.at(-1)!.at(-1) === "")) quoted = true;
     else if (character === delimiter) rows.at(-1)!.push("");
     else if (character === "\n") rows.push([""]);
     else rows.at(-1)![rows.at(-1)!.length - 1] += character;
   }
+  if (strict && quoted) throw new Error("粘贴内容中有未闭合的引号");
   return rows;
 }
 
@@ -325,4 +327,76 @@ export function pasteTargets(clipboard: ClipboardGrid, origin: CellCoordinate, b
     }
   }
   return targets;
+}
+
+/** Preserve each area's source origin so the engine translates its formulas
+ * independently. Same-row selections pack horizontally, others stack by row.
+ * Never read or materialize the gaps between disconnected selections. */
+export function spreadsheetClipboardLayout(parts: readonly SpreadsheetClipboardProjection[]) {
+  const first = parts[0];
+  const horizontal = first?.sourceOrigin && parts.every(part =>
+    part.sourceOrigin?.row === first.sourceOrigin?.row && part.rowCount === first.rowCount);
+  let row = 0, column = 0;
+  return parts.map(source => {
+    const placement = { row, column, source };
+    if (horizontal) column += source.columnCount;
+    else row += source.rowCount;
+    return placement;
+  });
+}
+
+export function serializeSpreadsheetAreas(parts: readonly SpreadsheetClipboardProjection[]): string {
+  if (parts.length <= 1 || spreadsheetClipboardLayout(parts)[1].row > 0)
+    return parts.map(serializeSpreadsheetClipboard).join("\n");
+  // Serialize once so embedded quoted line breaks stay in the correct field.
+  const layout = spreadsheetClipboardLayout(parts);
+  return serializeSpreadsheetClipboard({
+    rowCount: parts[0].rowCount,
+    columnCount: parts.reduce((sum, part) => sum + part.columnCount, 0),
+    cells: layout.flatMap(({ column, source }) => source.cells.map(cell =>
+      ({ ...cell, columnOffset: column + cell.columnOffset }))),
+  });
+}
+
+export function spreadsheetAreasOverlap(areas: readonly GridRange[]) {
+  return areas.some((a, i) => areas.slice(0, i).some(b =>
+    a.startRow <= b.endRow && a.endRow >= b.startRow &&
+    a.startColumn <= b.endColumn && a.endColumn >= b.startColumn));
+}
+
+export function spreadsheetReadingOrder(areas: readonly GridRange[]) {
+  return [...areas].sort((a, b) => a.startRow - b.startRow || a.startColumn - b.startColumn);
+}
+
+export function planSpreadsheetPaste(
+  sources: readonly SpreadsheetClipboardProjection[], targets: readonly GridRange[],
+  focus: CellCoordinate, bounds: { rows: number; columns: number },
+) {
+  if (!sources.length || (targets.length > 1 && sources.length !== 1 && sources.length !== targets.length))
+    throw new Error("粘贴时请选择一个目标，或与复制区域数量相同的目标。");
+  const multi = targets.length > 1 || sources.length > 1;
+  const placements = targets.length > 1
+    ? spreadsheetReadingOrder(targets).map((area, i) => ({
+        row: area.startRow, column: area.startColumn, source: sources.length === 1 ? sources[0] : sources[i],
+      }))
+    : spreadsheetClipboardLayout(sources).map(({row,column,source}) =>
+        ({row:focus.row+row, column:focus.column+column, source}));
+  let total = 0;
+  const plans = placements.map(({row, column, source}) => {
+    const rowCount = Math.min(source.rowCount, bounds.rows - row);
+    const columnCount = Math.min(source.columnCount, bounds.columns - column);
+    if (rowCount <= 0 || columnCount <= 0 ||
+        (multi && (rowCount !== source.rowCount || columnCount !== source.columnCount)))
+      throw new Error("粘贴超出工作表范围，未修改任何内容。");
+    total += rowCount * columnCount;
+    if (multi && total > 100_000) throw new Error("多区域粘贴合计最多支持 100,000 个单元格。");
+    const area = { startRow:row, startColumn:column, endRow:row+rowCount-1, endColumn:column+columnCount-1 };
+    const clipped = rowCount === source.rowCount && columnCount === source.columnCount ? source : {
+      ...source, rowCount, columnCount,
+      cells: source.cells.filter(cell => cell.rowOffset < rowCount && cell.columnOffset < columnCount),
+    };
+    return { area, source: clipped };
+  });
+  if (spreadsheetAreasOverlap(plans.map(plan => plan.area))) throw new Error("粘贴目标重叠，未修改任何内容。");
+  return plans;
 }

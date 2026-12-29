@@ -97,8 +97,17 @@ impl Deck {
                     .expect("validated master"),
             )?;
         }
-        for slide in &self.slides {
+        for (index, slide) in self.slides.iter().enumerate() {
             slide.validate(&layouts_by_id, &asset_ids)?;
+            for node in &slide.nodes {
+                if let SceneNodeKind::Text(text) = &node.kind {
+                    if let Some(field) = text.slide_number {
+                        if field.digits(&text.frame.body)? != (index + 1).to_string() {
+                            return invalid(format!("幻灯片 {} 的页码字段与顺序不一致", slide.id));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -628,6 +637,12 @@ impl SceneNodeKind {
             Self::Connector(connector) => connector.validate(node_id, nodes),
             Self::Embed(embed) => {
                 non_empty(&embed.source, "presentation embed source")?;
+                if let Some(tip) = &embed.tooltip {
+                    validate_presentation_link(&embed.source, Some(tip))?;
+                }
+                if let Some(id) = embed.attachment_asset_id() {
+                    validate_asset_ref(node_id, id, assets)?;
+                }
                 if let Some(poster) = &embed.poster_asset_id {
                     validate_asset_ref(node_id, poster, assets)?;
                 }
@@ -724,6 +739,36 @@ impl Stroke {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextNode {
     pub frame: TextFrame,
+    /// A single native slide-number field, with a materialized value for search and rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide_number: Option<SlideNumberField>,
+}
+
+/// Half-open Unicode scalar offsets, matching PresentationTextRun.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SlideNumberField {
+    pub start: usize,
+    pub end: usize,
+}
+impl SlideNumberField {
+    pub fn digits(self, body: &PresentationRichText) -> Result<&str, SchemaValidationError> {
+        if self.start >= self.end || self.end - self.start > 20 {
+            return invalid("页码字段区间无效");
+        }
+        let byte = body
+            .text
+            .char_indices()
+            .nth(self.start)
+            .map(|(offset, _)| offset);
+        let value = byte.and_then(|i| body.text.get(i..i + (self.end - self.start)));
+        match value {
+            Some(value) if !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit()) => {
+                Ok(value)
+            }
+            _ => invalid("页码字段必须指向正整数"),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -769,7 +814,7 @@ impl PresentationRichText {
         }
     }
 
-    fn validate(&self, owner: &str) -> Result<(), SchemaValidationError> {
+    pub fn validate(&self, owner: &str) -> Result<(), SchemaValidationError> {
         let text_len = self.text.chars().count();
         if self.runs.is_empty() {
             self.validate_paragraphs(owner, text_len)?;
@@ -893,6 +938,8 @@ pub struct PresentationTextRun {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PresentationTextStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<PresentationLink>,
     #[serde(default)]
     pub bold: bool,
     #[serde(default)]
@@ -908,8 +955,45 @@ pub struct PresentationTextStyle {
     #[serde(default)]
     pub color: Option<ColorRef>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PresentationLink {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
+}
+
+/// Internal targets are identifiers or one of four navigation actions, never URLs to open.
+pub fn is_slide_link(url: &str) -> bool {
+    if let Some(id) = url.strip_prefix("#slide:") {
+        return !id.is_empty()
+            && id.len() <= 512
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.:".contains(&c));
+    }
+    matches!(
+        url,
+        "#action:nextslide" | "#action:previousslide" | "#action:firstslide" | "#action:lastslide"
+    )
+}
+
+fn validate_presentation_link(
+    url: &str,
+    tooltip: Option<&str>,
+) -> Result<(), SchemaValidationError> {
+    if (!is_slide_link(url) && crate::web_link(url).is_none())
+        || tooltip.is_some_and(|s| !crate::valid_link_tooltip(s))
+    {
+        return invalid("幻灯片链接地址或屏幕提示无效");
+    }
+    Ok(())
+}
 impl PresentationTextStyle {
     fn validate(&self, owner: &str) -> Result<(), SchemaValidationError> {
+        if let Some(link) = &self.link {
+            validate_presentation_link(&link.url, link.tooltip.as_deref())?;
+        }
         if self
             .font_family
             .as_ref()
@@ -1264,10 +1348,20 @@ pub struct GroupNode {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmbedNode {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
     pub source: String,
     #[serde(default)]
     pub poster_asset_id: Option<String>,
 }
+
+impl EmbedNode {
+    /// Local attachments refer to a registered Deck asset, independent of the poster.
+    pub fn attachment_asset_id(&self) -> Option<&str> {
+        self.source.strip_prefix("agentbuff-asset:")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExtensionNode {
@@ -1535,6 +1629,7 @@ fn migrate_legacy_node_kind(
             None | Some(Value::String(_)) => {
                 report_unmapped_attrs(legacy_node, &["name", "text"], report);
                 SceneNodeKind::Text(TextNode {
+                    slide_number: None,
                     frame: TextFrame {
                         body: PresentationRichText::plain(
                             legacy_node
@@ -1842,6 +1937,7 @@ mod tests {
                     locked: false,
                     opacity: 1.0,
                     kind: SceneNodeKind::Text(TextNode {
+                        slide_number: None,
                         frame: TextFrame {
                             body: PresentationRichText::default(),
                             vertical_align: TextVerticalAlign::Middle,
@@ -1878,6 +1974,7 @@ mod tests {
     fn rejects_invalid_typed_node_payloads_and_references() {
         let mut value = deck();
         value.slides[0].nodes[0].kind = SceneNodeKind::Text(TextNode {
+            slide_number: None,
             frame: TextFrame {
                 body: PresentationRichText {
                     text: "Hello".into(),

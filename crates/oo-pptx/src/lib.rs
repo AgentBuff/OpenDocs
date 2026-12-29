@@ -5,6 +5,9 @@
 //! this adapter are returned in a loss report by inspection rather than silently converted to a
 //! generic attribute bag.
 
+mod charts;
+mod links;
+mod pictures;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{Cursor, Read, Write},
@@ -13,12 +16,13 @@ use std::{
 
 use oo_schema::presentation_v5::{
     AnimationEntry, AnimationPreset, AnimationTrigger, AssetRef, ColorRef, ConnectorEndpoint,
-    ConnectorNode, Deck, DeckTheme, GroupNode, HorizontalAlign, ImageNode, Insets, NodeTransform,
-    Paint, Point, PresentationListStyle, PresentationParagraph, PresentationRichText,
+    ConnectorNode, Deck, DeckTheme, GroupNode, HorizontalAlign, Insets, NodeTransform, Paint,
+    Point, PresentationLink, PresentationListStyle, PresentationParagraph, PresentationRichText,
     PresentationTextRun, PresentationTextStyle, Rgba, SceneNode, SceneNodeKind, ShapeGeometry,
-    ShapeNode, ShapeStyle, Slide, SlideBackground, SlideLayout, SlideMaster, SlideTransition,
-    TableCell, TableCellStyle, TableNode, TextAutoFit, TextFrame, TextHorizontalAlign, TextNode,
-    TextVerticalAlign, ThemeColorToken, ThemeFontToken, Timeline, TransitionKind,
+    ShapeNode, ShapeStyle, Slide, SlideBackground, SlideLayout, SlideMaster, SlideNumberField,
+    SlideTransition, TableCell, TableCellStyle, TableNode, TextAutoFit, TextFrame,
+    TextHorizontalAlign, TextNode, TextVerticalAlign, ThemeColorToken, ThemeFontToken, Timeline,
+    TransitionKind,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -74,6 +78,26 @@ pub struct PptxUnsupported {
 #[serde(rename_all = "camelCase")]
 pub struct PptxLossReport {
     pub unsupported: Vec<PptxUnsupported>,
+}
+
+impl PptxLossReport {
+    /// Summarizes unmapped capabilities into a compact ASCII header value (`capability:count,...`)
+    /// matching `oo-docx` (`x-docx-losses`) and `oo-mindmap` (`x-mindmap-losses`).
+    pub fn header_summary(&self) -> Option<String> {
+        if self.unsupported.is_empty() {
+            return None;
+        }
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for item in &self.unsupported {
+            *counts.entry(item.capability.as_str()).or_insert(0) += 1;
+        }
+        let summary = counts
+            .into_iter()
+            .map(|(capability, count)| format!("{capability}:{count}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        Some(summary)
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct PptxImportResult {
@@ -205,15 +229,28 @@ pub fn semantic_diff(expected: &Deck, actual: &Deck) -> PptxSemanticDiff {
 }
 
 /// Inspect package-level hazards and capabilities before parsing.  This is intentionally
-/// conservative: macros, OLE packages, external relationships and unknown binary payloads are
+/// conservative: macros, OLE packages, non-web external relationships and unknown binary payloads are
 /// reported instead of entering canonical scene state.
 pub fn inspect_pptx(bytes: &[u8]) -> Result<PptxLossReport, PptxError> {
+    let report = inspect_archive(bytes)?;
+    if report
+        .unsupported
+        .iter()
+        .any(|v| v.capability == "ole" && v.part.ends_with(".xlsx"))
+        && open_archive(bytes)?.by_name(PRESENTATION_PART).is_ok()
+    {
+        return Ok(parse_pptx_with_report(bytes)?.loss_report);
+    }
+    Ok(report)
+}
+
+fn inspect_archive(bytes: &[u8]) -> Result<PptxLossReport, PptxError> {
     let mut archive = open_archive(bytes)?;
     let mut report = PptxLossReport::default();
     for index in 0..archive.len() {
         let name = {
             let part = archive.by_index(index)?;
-            part.name().to_owned()
+            part.name()?.into_owned()
         };
         if name.contains("../") || name.starts_with('/') {
             return Err(PptxError::InvalidStructure(format!(
@@ -253,7 +290,8 @@ pub fn inspect_pptx(bytes: &[u8]) -> Result<PptxLossReport, PptxError> {
 }
 
 pub fn parse_pptx_with_report(bytes: &[u8]) -> Result<PptxImportResult, PptxError> {
-    let mut report = inspect_pptx(bytes)?;
+    let mut report = inspect_archive(bytes)?;
+    let mut chart_import = charts::Import::default();
     let mut archive = open_archive(bytes)?;
     if archive.by_name(PRESENTATION_PART).is_err() {
         return Err(PptxError::MissingPart(PRESENTATION_PART));
@@ -296,7 +334,8 @@ pub fn parse_pptx_with_report(bytes: &[u8]) -> Result<PptxImportResult, PptxErro
                     .or_insert(imported);
             }
         }
-        let mut slide = parse_slide(&xml, slide_index, &rels, &image_assets, &mut report)?;
+        let charts = chart_import.slide(&mut archive, &rels, &mut report);
+        let mut slide = parse_slide(&xml, slide_index, &rels, &image_assets, charts, &mut report)?;
         slide.id = stable_part_id("slide", part);
         slide.order_key = format!("{slide_index:08}");
         slide.layout_id = layout_id;
@@ -517,10 +556,12 @@ fn semantic_node_value(node: &SceneNode, assets: &HashMap<&str, &AssetRef>) -> s
             "flipV": image.flip_v,
             "caption": image.caption,
         }),
+        SceneNodeKind::Chart(chart) => serde_json::json!({"type":"chart","data":chart}),
         SceneNodeKind::Table(table) => serde_json::json!({ "type": "table", "data": table }),
         SceneNodeKind::Connector(connector) => {
             serde_json::json!({ "type": "connector", "data": connector })
         }
+        SceneNodeKind::Embed(embed) => serde_json::json!({"type":"embed","data":embed}),
         // The writer reports these variants as unsupported. Keeping their typed values in the
         // diff still makes a caller's accidental lossy round-trip immediately visible.
         other => serde_json::json!({ "type": "unsupported", "data": other }),
@@ -706,13 +747,20 @@ fn parse_relationships(
                 let kind = attr(&event, b"Type").ok_or_else(|| {
                     PptxError::InvalidStructure(format!("{source_part} relationship 缺少 Type"))
                 })?;
-                if attr(&event, b"TargetMode").as_deref() == Some("External") {
+                let external = attr(&event, b"TargetMode").as_deref() == Some("External");
+                if external
+                    && !(source_part.starts_with("ppt/slides/") && links::external_link(&event))
+                {
                     continue;
                 }
                 let target = attr(&event, b"Target").ok_or_else(|| {
                     PptxError::InvalidStructure(format!("{source_part} relationship 缺少 Target"))
                 })?;
-                let target = normalize_target(source_part, &target)?;
+                let target = if external {
+                    target
+                } else {
+                    normalize_target(source_part, &target)?
+                };
                 if relations
                     .insert(id.clone(), Relationship { kind, target })
                     .is_some()
@@ -742,7 +790,9 @@ fn inspect_relationships(
             Event::Empty(event) | Event::Start(event)
                 if local_name(event.name().as_ref()) == b"Relationship" =>
             {
-                if attr(&event, b"TargetMode").as_deref() == Some("External") {
+                if attr(&event, b"TargetMode").as_deref() == Some("External")
+                    && !(part.starts_with("ppt/slides/_rels/") && links::external_link(&event))
+                {
                     report.unsupported.push(report_item(
                         PptxReportKind::Unsupported,
                         "externalRelationship",
@@ -783,7 +833,10 @@ fn report_unmapped_slide_relationships(
     report: &mut PptxLossReport,
 ) {
     for relationship in relationships.values() {
-        if relationship.kind.ends_with("/image")
+        if relationship.kind == charts::REL
+            || links::web_target(relationship)
+            || links::slide_target(relationship)
+            || relationship.kind.ends_with("/image")
             || relationship.kind.ends_with("/slideLayout")
             || relationship.kind.ends_with("/notesSlide")
         {
@@ -1099,7 +1152,7 @@ fn theme_color_token(name: &[u8]) -> Option<ThemeColorToken> {
 
 fn parse_hex_color(value: &str) -> Option<Rgba> {
     let value = value.trim_start_matches('#');
-    if value.len() != 6 {
+    if value.len() != 6 || !value.is_ascii() {
         return None;
     }
     Some(Rgba {
@@ -1245,9 +1298,11 @@ fn parse_notes_body_text(xml: &[u8]) -> Result<(Option<String>, bool, bool), Ppt
                     _ => {}
                 }
             }
-            Event::Text(text) if shape.as_ref().is_some_and(|shape| shape.in_text) => {
+            text @ (Event::Text(_) | Event::GeneralRef(_))
+                if shape.as_ref().is_some_and(|shape| shape.in_text) =>
+            {
                 if let Some(paragraph) = shape.as_mut().and_then(|shape| shape.paragraph.as_mut()) {
-                    paragraph.push_str(&text.unescape()?);
+                    paragraph.push_str(&oo_xml::text(&text)?);
                 }
             }
             Event::End(event) => {
@@ -1303,13 +1358,17 @@ struct SlideNodeDraft {
     geometry: ShapeGeometry,
     text: String,
     runs: Vec<PresentationTextRun>,
+    shape_link: Option<PresentationLink>,
     active_run: Option<ActiveTextRun>,
+    slide_number: Option<SlideNumberField>,
+    reading_number: bool,
     paragraphs: Vec<PresentationParagraph>,
     active_paragraph: Option<ActiveParagraph>,
     vertical_align: TextVerticalAlign,
     padding: Insets,
     auto_fit: TextAutoFit,
     embed_relationship: Option<String>,
+    picture: pictures::Picture,
     is_picture: bool,
     is_group: bool,
     sequence: usize,
@@ -1342,13 +1401,17 @@ impl Default for SlideNodeDraft {
             geometry: ShapeGeometry::Rectangle,
             text: String::new(),
             runs: Vec::new(),
+            shape_link: None,
             active_run: None,
+            slide_number: None,
+            reading_number: false,
             paragraphs: Vec::new(),
             active_paragraph: None,
             vertical_align: TextVerticalAlign::Top,
             padding: Insets::default(),
             auto_fit: TextAutoFit::None,
             embed_relationship: None,
+            picture: Default::default(),
             is_picture: false,
             is_group: false,
             sequence: 0,
@@ -1556,6 +1619,21 @@ fn take_valid_text_runs(
             start: cursor,
             end: length,
             style: PresentationTextStyle::default(),
+        });
+    }
+    // A single styled run must be split around a:fld on export. Restore its
+    // original span where the field shares the style of its neighbours.
+    if let Some(field) = draft.slide_number {
+        complete.dedup_by(|right, left| {
+            if left.end == right.start
+                && (right.start == field.start || right.start == field.end)
+                && left.style == right.style
+            {
+                left.end = right.end;
+                true
+            } else {
+                false
+            }
         });
     }
     if complete
@@ -1969,13 +2047,34 @@ fn parse_slide_timeline(
     Ok(Timeline { entries })
 }
 
+fn parse_click(
+    event: &quick_xml::events::BytesStart<'_>,
+    draft: Option<&mut SlideNodeDraft>,
+    inside_properties: bool,
+    links: &mut links::SlideLinks<'_>,
+    report: &mut PptxLossReport,
+) {
+    // Graphic frames (tables) are handled separately.
+    let Some(draft) = draft else { return };
+    if let Some(run) = draft.active_run.as_mut() {
+        links.read(event, &mut run.style.link, report);
+    } else if inside_properties && !draft.is_picture && !draft.is_group {
+        links.read(event, &mut draft.shape_link, report);
+    } else {
+        links.unsupported(report);
+    }
+}
+
 fn parse_slide(
     xml: &[u8],
     slide_index: usize,
     relationships: &HashMap<String, Relationship>,
     assets: &HashMap<String, AssetRef>,
+    mut charts: HashMap<String, oo_schema::presentation_v5::ChartSpec>,
     report: &mut PptxLossReport,
 ) -> Result<Slide, PptxError> {
+    let mut links = links::SlideLinks::new(relationships, slide_index);
+    let mut inside_properties = false;
     let transition = parse_slide_transition(xml, slide_index, report)?;
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().trim_text(false);
@@ -1985,23 +2084,55 @@ fn parse_slide(
     let mut sequence = 0usize;
     let mut in_text = false;
     let mut slide_name = String::new();
-    let mut root_group_seen = false;
-    let mut root_group_started = false;
+    // Every pass uses the same byte offsets, so graphic frames and connectors
+    // return to their original parent and z-order alongside ordinary shapes.
+    let mut deferred_parents = HashMap::new();
     loop {
         match reader.read_event_into(&mut buffer)? {
             Event::Start(event) => {
                 let event_name = event.name().as_ref().to_vec();
                 let local = local_name(&event_name);
+                if let Some(draft) = stack.last_mut().filter(|d| d.is_picture) {
+                    pictures::read(draft, local, &event, report)?;
+                } else if local == b"xfrm" {
+                    if let Some(draft) = stack.last_mut() {
+                        draft.transform.rotation =
+                            parse_coordinate(&event, b"rot", 0.0)? / 60_000.0;
+                    }
+                }
                 match local {
+                    b"hlinkClick" => parse_click(
+                        &event,
+                        stack.last_mut(),
+                        inside_properties,
+                        &mut links,
+                        report,
+                    ),
                     b"cSld" if stack.is_empty() => {
                         slide_name = attr(&event, b"name").unwrap_or_default();
                     }
-                    b"spTree" => root_group_seen = true,
-                    b"sp" | b"pic" | b"grpSp" => {
-                        if local == b"grpSp" && root_group_seen && !root_group_started {
-                            root_group_started = true;
-                            continue;
+                    b"cxnSp" => {
+                        deferred_parents.insert(
+                            format!("{:08}", reader.buffer_position()),
+                            stack.last().filter(|p| p.is_group).map(|p| p.id.clone()),
+                        );
+                        reader.read_to_end(event.name())?;
+                    }
+                    b"graphicFrame" => {
+                        let offset = reader.buffer_position();
+                        let parent = stack.last().filter(|p| p.is_group).map(|p| p.id.clone());
+                        if let Some(mut node) =
+                            charts::frame(&mut reader, slide_index, sequence, &mut charts, report)?
+                        {
+                            node.parent_id = parent;
+                            node.order_key = format!("{offset:08}");
+                            nodes.push(node);
+                            sequence += 1;
+                        } else {
+                            deferred_parents.insert(format!("{offset:08}"), parent);
                         }
+                    }
+                    b"sp" | b"pic" | b"grpSp" => {
                         let parent_id = stack
                             .last()
                             .and_then(|parent| parent.is_group.then(|| parent.id.clone()));
@@ -2010,7 +2141,7 @@ fn parse_slide(
                             parent_id,
                             is_picture: local == b"pic",
                             is_group: local == b"grpSp",
-                            sequence,
+                            sequence: reader.buffer_position() as usize,
                             transform: default_transform(sequence),
                             geometry: ShapeGeometry::Rectangle,
                             ..Default::default()
@@ -2018,6 +2149,7 @@ fn parse_slide(
                         sequence += 1;
                     }
                     b"cNvPr" => {
+                        inside_properties = true;
                         if let Some(draft) = stack.last_mut() {
                             draft.name = attr(&event, b"name");
                             if let Some(id) = attr(&event, b"id") {
@@ -2055,8 +2187,20 @@ fn parse_slide(
                             draft.embed_relationship = attr(&event, b"embed");
                         }
                     }
-                    b"r" => {
+                    b"r" | b"fld" => {
                         if let Some(draft) = stack.last_mut() {
+                            if local == b"fld" {
+                                draft.reading_number = attr(&event, b"type")
+                                    .is_some_and(|kind| kind.eq_ignore_ascii_case("slidenum"))
+                                    && draft.slide_number.is_none();
+                                if !draft.reading_number {
+                                    report_text_run_unsupported(
+                                        report,
+                                        slide_index,
+                                        "额外页码或其他文本字段按缓存文字保留",
+                                    );
+                                }
+                            }
                             if draft.active_run.is_some() {
                                 report_text_run_unsupported(
                                     report,
@@ -2202,7 +2346,40 @@ fn parse_slide(
             Event::Empty(event) => {
                 let event_name = event.name().as_ref().to_vec();
                 let local = local_name(&event_name);
-                if local == b"cNvPr" {
+                if let Some(draft) = stack.last_mut().filter(|d| d.is_picture) {
+                    pictures::read(draft, local, &event, report)?;
+                } else if local == b"xfrm" {
+                    if let Some(draft) = stack.last_mut() {
+                        draft.transform.rotation =
+                            parse_coordinate(&event, b"rot", 0.0)? / 60_000.0;
+                    }
+                }
+                if local == b"hlinkClick" {
+                    parse_click(
+                        &event,
+                        stack.last_mut(),
+                        inside_properties,
+                        &mut links,
+                        report,
+                    );
+                } else if local == b"fld" {
+                    if let Some(draft) = stack.last_mut() {
+                        if draft.slide_number.is_none()
+                            && attr(&event, b"type")
+                                .is_some_and(|kind| kind.eq_ignore_ascii_case("slidenum"))
+                        {
+                            let start = draft.text.chars().count();
+                            let number = (slide_index + 1).to_string();
+                            draft.text.push_str(&number);
+                            draft.slide_number = Some(SlideNumberField {
+                                start,
+                                end: start + number.len(),
+                            });
+                        } else {
+                            report_text_run_unsupported(report, slide_index, "未支持的空文本域");
+                        }
+                    }
+                } else if local == b"cNvPr" {
                     if let Some(draft) = stack.last_mut() {
                         draft.name = attr(&event, b"name");
                         if let Some(id) = attr(&event, b"id") {
@@ -2333,19 +2510,33 @@ fn parse_slide(
                     );
                 }
             }
-            Event::Text(value) if in_text => {
+            value @ (Event::Text(_) | Event::GeneralRef(_)) if in_text => {
                 if let Some(draft) = stack.last_mut() {
-                    draft.text.push_str(&value.unescape()?);
+                    if !draft.reading_number {
+                        draft.text.push_str(&oo_xml::text(&value)?);
+                    }
                 }
             }
             Event::End(event) => {
                 let event_name = event.name().as_ref().to_vec();
                 let local = local_name(&event_name);
+                if local == b"cNvPr" {
+                    inside_properties = false;
+                }
                 if local == b"t" {
                     in_text = false;
                 }
-                if local == b"r" {
+                if local == b"r" || local == b"fld" {
                     if let Some(draft) = stack.last_mut() {
+                        if local == b"fld" && std::mem::take(&mut draft.reading_number) {
+                            let start = draft.text.chars().count();
+                            let number = (slide_index + 1).to_string();
+                            draft.text.push_str(&number);
+                            draft.slide_number = Some(SlideNumberField {
+                                start,
+                                end: start + number.len(),
+                            });
+                        }
                         let Some(run) = draft.active_run.take() else {
                             report_text_run_unsupported(
                                 report,
@@ -2376,13 +2567,35 @@ fn parse_slide(
                     }
                 }
                 if matches!(local, b"sp" | b"pic" | b"grpSp") {
-                    if local == b"grpSp" && stack.is_empty() && root_group_started {
-                        root_group_started = false;
-                        continue;
-                    }
                     let Some(mut draft) = stack.pop() else {
                         continue;
                     };
+                    if let Some(link) = draft.shape_link.take() {
+                        // A card has the same click action on the entire shape and its plain caption.
+                        // Never collapse a styled or partially linked text box into a card.
+                        if draft.name.as_deref() == Some(&draft.text)
+                            && draft.slide_number.is_none()
+                            && draft.runs.len() == 1
+                            && draft.runs[0].start == 0
+                            && draft.runs[0].end == draft.text.chars().count()
+                            && draft.runs[0].style
+                                == (PresentationTextStyle {
+                                    link: Some(link.clone()),
+                                    ..Default::default()
+                                })
+                        {
+                            nodes.push(scene_node_from_draft(
+                                draft,
+                                SceneNodeKind::Embed(oo_schema::presentation_v5::EmbedNode {
+                                    source: link.url,
+                                    tooltip: link.tooltip,
+                                    poster_asset_id: None,
+                                }),
+                            ));
+                            continue;
+                        }
+                        links.unsupported(report);
+                    }
                     if draft.is_picture {
                         let Some(rel_id) = draft.embed_relationship.as_deref() else {
                             report.unsupported.push(report_item(
@@ -2414,23 +2627,17 @@ fn parse_slide(
                             ));
                             continue;
                         };
-                        nodes.push(scene_node_from_draft(
-                            draft,
-                            SceneNodeKind::Image(ImageNode {
-                                asset_id: asset.asset_id.clone(),
-                                original_asset_id: None,
-                                crop: Default::default(),
-                                flip_h: false,
-                                flip_v: false,
-                                caption: None,
-                            }),
-                        ));
+                        let image = draft.picture.image(asset.asset_id.clone());
+                        nodes.push(scene_node_from_draft(draft, SceneNodeKind::Image(image)));
                     } else if draft.is_group {
                         nodes.push(scene_node_from_draft(
                             draft,
                             SceneNodeKind::Group(GroupNode {}),
                         ));
                     } else if !draft.text.is_empty() {
+                        if pictures::take_caption(nodes.last_mut(), &draft) {
+                            continue;
+                        }
                         let text = std::mem::take(&mut draft.text);
                         let runs = take_valid_text_runs(&mut draft, &text, report, slide_index);
                         let body = rich_text_with_runs_and_paragraphs(
@@ -2441,9 +2648,11 @@ fn parse_slide(
                         let vertical_align = draft.vertical_align;
                         let padding = draft.padding.clone();
                         let auto_fit = draft.auto_fit;
+                        let slide_number = draft.slide_number;
                         nodes.push(scene_node_from_draft(
                             draft,
                             SceneNodeKind::Text(TextNode {
+                                slide_number,
                                 frame: TextFrame {
                                     body,
                                     vertical_align,
@@ -2472,13 +2681,29 @@ fn parse_slide(
         }
         buffer.clear();
     }
+    for id in charts.keys() {
+        charts::unsupported(report, id, "图表引用未绑定到幻灯片对象");
+    }
     // Tables and connectors live in DrawingML containers (`p:graphicFrame` and `p:cxnSp`),
     // rather than `p:sp`.  They are intentionally parsed by dedicated, typed readers: letting
     // the generic shape reader see their text would flatten a grid or a connection into a
     // misleading text/shape node.
-    nodes.extend(parse_supported_tables(xml, slide_index, report)?);
+    let first_deferred = nodes.len();
+    nodes.extend(parse_supported_tables(
+        xml,
+        slide_index,
+        &mut links,
+        report,
+    )?);
+    links.finish(report);
     nodes.extend(parse_supported_connectors(xml, slide_index, report)?);
+    for node in &mut nodes[first_deferred..] {
+        node.parent_id = deferred_parents.remove(&node.order_key).flatten();
+    }
     nodes.sort_by(|left, right| left.order_key.cmp(&right.order_key));
+    for (index, node) in nodes.iter_mut().enumerate() {
+        node.order_key = format!("{index:08}");
+    }
     let timeline = parse_slide_timeline(xml, slide_index, &nodes, report)?;
 
     Ok(Slide {
@@ -2528,6 +2753,7 @@ struct TableImportDraft {
 fn parse_supported_tables(
     xml: &[u8],
     slide_index: usize,
+    links: &mut links::SlideLinks<'_>,
     report: &mut PptxLossReport,
 ) -> Result<Vec<SceneNode>, PptxError> {
     let mut reader = Reader::from_reader(xml);
@@ -2537,6 +2763,7 @@ fn parse_supported_tables(
     let mut table: Option<TableImportDraft> = None;
     let mut in_text = false;
     let mut sequence = 50_000usize;
+    let mut frame_offset = 0;
     let mut nodes = Vec::new();
 
     loop {
@@ -2545,6 +2772,7 @@ fn parse_supported_tables(
                 let name = event.name().as_ref().to_vec();
                 match local_name(&name) {
                     b"graphicFrame" => {
+                        frame_offset = reader.buffer_position();
                         graphic = Some((
                             format!("slide-{}-table-{}", slide_index + 1, sequence),
                             None,
@@ -2711,7 +2939,21 @@ fn parse_supported_tables(
                             });
                         }
                     }
+                    b"hlinkClick" => {
+                        if let Some(table) = table.as_mut() {
+                            if let Some(run) = table
+                                .current_cell
+                                .as_mut()
+                                .and_then(|cell| cell.active_run.as_mut())
+                            {
+                                links.read(&event, &mut run.style.link, report);
+                            } else {
+                                links.unsupported(report);
+                            }
+                        }
+                    }
                     b"rPr" => {
+                        // table
                         if let Some(cell) =
                             table.as_mut().and_then(|table| table.current_cell.as_mut())
                         {
@@ -2787,7 +3029,21 @@ fn parse_supported_tables(
                             };
                         }
                     }
+                    b"hlinkClick" => {
+                        if let Some(table) = table.as_mut() {
+                            if let Some(run) = table
+                                .current_cell
+                                .as_mut()
+                                .and_then(|cell| cell.active_run.as_mut())
+                            {
+                                links.read(&event, &mut run.style.link, report);
+                            } else {
+                                links.unsupported(report);
+                            }
+                        }
+                    }
                     b"rPr" => {
+                        // table
                         if let Some(cell) =
                             table.as_mut().and_then(|table| table.current_cell.as_mut())
                         {
@@ -2842,9 +3098,9 @@ fn parse_supported_tables(
                     _ => {}
                 }
             }
-            Event::Text(value) if in_text => {
+            value @ (Event::Text(_) | Event::GeneralRef(_)) if in_text => {
                 if let Some(cell) = table.as_mut().and_then(|table| table.current_cell.as_mut()) {
-                    cell.content.push_str(&value.unescape()?);
+                    cell.content.push_str(&oo_xml::text(&value)?);
                 }
             }
             Event::End(event) => {
@@ -2893,7 +3149,9 @@ fn parse_supported_tables(
                     }
                     b"tbl" => {
                         let Some(table) = table.take() else { continue };
-                        if let Some(node) = finish_table_import(table, slide_index, report) {
+                        if let Some(node) =
+                            finish_table_import(table, slide_index, frame_offset, report)
+                        {
                             nodes.push(node);
                         }
                     }
@@ -2911,6 +3169,7 @@ fn parse_supported_tables(
 fn finish_table_import(
     table: TableImportDraft,
     slide_index: usize,
+    frame_offset: u64,
     report: &mut PptxLossReport,
 ) -> Option<SceneNode> {
     let columns = table.columns.len();
@@ -2969,7 +3228,7 @@ fn finish_table_import(
     Some(SceneNode {
         id: table.id,
         parent_id: None,
-        order_key: format!("{:08}", 50_000 + slide_index),
+        order_key: format!("{frame_offset:08}"),
         name: table.name,
         alt_text: None,
         layout_placeholder_id: None,
@@ -3028,12 +3287,14 @@ fn parse_supported_connectors(
     let mut current: Option<(String, Option<String>, NodeTransform, bool)> = None;
     let mut nodes = Vec::new();
     let mut sequence = 60_000usize;
+    let mut offset = 0;
     loop {
         match reader.read_event_into(&mut buffer)? {
             Event::Start(event) | Event::Empty(event) => {
                 let name = event.name().as_ref().to_vec();
                 match local_name(&name) {
                     b"cxnSp" => {
+                        offset = reader.buffer_position();
                         current = Some((
                             format!("slide-{}-connector-{}", slide_index + 1, sequence),
                             None,
@@ -3080,7 +3341,7 @@ fn parse_supported_connectors(
                     nodes.push(SceneNode {
                         id,
                         parent_id: None,
-                        order_key: format!("{:08}", sequence),
+                        order_key: format!("{offset:08}"),
                         name,
                         alt_text: None,
                         layout_placeholder_id: None,
@@ -3137,7 +3398,7 @@ fn scene_node_from_draft(draft: SlideNodeDraft, kind: SceneNodeKind) -> SceneNod
         parent_id: draft.parent_id,
         order_key: format!("{:08}", draft.sequence),
         name: draft.name,
-        alt_text: None,
+        alt_text: draft.picture.description,
         layout_placeholder_id: None,
         transform: draft.transform,
         visible: true,
@@ -3271,7 +3532,7 @@ fn report_unsupported_export_fields(deck: &Deck, report: &mut PptxLossReport) {
 }
 
 fn report_unsupported_node_export_fields(node: &SceneNode, report: &mut PptxLossReport) {
-    if node.alt_text.is_some() {
+    if node.alt_text.is_some() && !matches!(node.kind, SceneNodeKind::Image(_)) {
         report.unsupported.push(report_item(
             PptxReportKind::Unsupported,
             "nodeAltText",
@@ -3301,6 +3562,23 @@ fn report_unsupported_node_export_fields(node: &SceneNode, report: &mut PptxLoss
     match &node.kind {
         SceneNodeKind::Text(text) => {
             report_unsupported_text_runs(node, &text.frame.body, report);
+            if let Some(field) = text.slide_number {
+                if text
+                    .frame
+                    .body
+                    .runs
+                    .iter()
+                    .any(|r| r.start > field.start && r.start < field.end)
+                {
+                    report.unsupported.push(report_item(
+                        PptxReportKind::Unsupported,
+                        "slideNumberStyle",
+                        &node.id,
+                        "同一页码字段内的不同样式将采用首位数字的样式",
+                        None,
+                    ));
+                }
+            }
         }
         SceneNodeKind::Shape(shape) if shape.style != ShapeStyle::default() => {
             report.unsupported.push(report_item(
@@ -3311,31 +3589,15 @@ fn report_unsupported_node_export_fields(node: &SceneNode, report: &mut PptxLoss
                 Some("使用无 fill/无 stroke 的基础 shape，或等待 style writer"),
             ));
         }
-        SceneNodeKind::Image(image)
-            if image.crop != Default::default()
-                || image.flip_h
-                || image.flip_v
-                || image.caption.is_some()
-                || image.original_asset_id.is_some() =>
-        {
+        SceneNodeKind::Image(image) if image.original_asset_id.is_some() => {
             report.unsupported.push(report_item(
                 PptxReportKind::Unsupported,
                 "imageConfig",
                 &node.id,
-                "writer 尚未写出 crop/flip/caption/originalAsset",
-                Some("使用原始图片配置，或等待 image config writer"),
+                "PPTX 仅写出当前图片，未写出可恢复的旧原图",
+                Some("保留原始文稿以便恢复旧原图"),
             ));
         }
-        // ChartSpec is canonical and editable, but the PPTX adapter does not
-        // yet own a chart-part writer.  Keep that loss explicit rather than
-        // emitting a visually plausible shape or silently dropping series.
-        SceneNodeKind::Chart(_) => report.unsupported.push(report_item(
-            PptxReportKind::Unsupported,
-            "chartSpec",
-            &node.id,
-            "writer 尚未生成可交换的 OOXML chart part；不会静默丢弃 categories 或 series",
-            Some("使用 write_pptx_with_report 获取 loss report，或等待 chart-part writer"),
-        )),
         SceneNodeKind::Table(table) if !table_is_lossless_pptx_subset(table) => {
             report.unsupported.push(report_item(
                 PptxReportKind::Unsupported,
@@ -3359,8 +3621,24 @@ fn report_unsupported_node_export_fields(node: &SceneNode, report: &mut PptxLoss
         SceneNodeKind::Shape(_)
         | SceneNodeKind::Image(_)
         | SceneNodeKind::Group(_)
+        | SceneNodeKind::Chart(_)
         | SceneNodeKind::Table(_)
         | SceneNodeKind::Connector(_) => {}
+        SceneNodeKind::Embed(embed)
+            if (oo_schema::web_link(&embed.source).is_some()
+                || oo_schema::presentation_v5::is_slide_link(&embed.source))
+                && embed.poster_asset_id.is_none()
+                && node
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| !n.trim().is_empty() && !n.contains(['\r', '\n'])) => {}
+        SceneNodeKind::Embed(_) => report.unsupported.push(report_item(
+            PptxReportKind::Unsupported,
+            "embedCard",
+            &node.id,
+            "网页链接导出为可点击文字。在线文档和本地附件仅保留文字说明",
+            Some("在原演示文稿中访问在线文档和下载附件"),
+        )),
         kind => report.unsupported.push(report_item(
             PptxReportKind::Unsupported,
             "sceneNode",
@@ -3466,8 +3744,23 @@ impl ExportPackage {
             ));
         }
         let mut binary_parts = Vec::new();
+        let mut charts = charts::Parts::default();
+        let slide_numbers: HashMap<_, _> = deck
+            .slides
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.as_str(), i + 1))
+            .collect();
         for (index, slide) in deck.slides.iter().enumerate() {
-            let (xml, rels) = slide_xml(slide, index, assets, &mut binary_parts, report);
+            let (xml, rels) = slide_xml(
+                slide,
+                index,
+                &slide_numbers,
+                assets,
+                &mut binary_parts,
+                &mut charts,
+                report,
+            );
             xml_parts.push((format!("ppt/slides/slide{}.xml", index + 1), xml));
             xml_parts.push((
                 format!("ppt/slides/_rels/slide{}.xml.rels", index + 1),
@@ -3484,8 +3777,9 @@ impl ExportPackage {
                 ));
             }
         }
+        xml_parts.extend(charts.xml);
         Ok(Self {
-            content_types: content_types(deck),
+            content_types: content_types(deck, &charts.types),
             xml_parts,
             binary_parts,
         })
@@ -3531,22 +3825,33 @@ fn relationships_xml(rels: &str) -> String {
 fn slide_xml(
     slide: &Slide,
     slide_index: usize,
+    slide_numbers: &HashMap<&str, usize>,
     assets: &PptxAssetSource,
     binary_parts: &mut Vec<(String, Vec<u8>)>,
+    charts: &mut charts::Parts,
     report: &mut PptxLossReport,
 ) -> (String, String) {
     let mut nodes = String::new();
     let mut relationships = String::new();
     {
         let mut context = SlideExportContext {
+            slide_index,
+            slide_numbers,
             all_nodes: &slide.nodes,
             assets,
             binary_parts,
+            charts,
             relationships: &mut relationships,
-            image_index: 1,
+            link_index: 1,
             report,
         };
-        for node in slide.nodes.iter().filter(|node| node.parent_id.is_none()) {
+        let mut roots = slide
+            .nodes
+            .iter()
+            .filter(|node| node.parent_id.is_none())
+            .collect::<Vec<_>>();
+        roots.sort_by_key(|node| &node.order_key);
+        for node in roots {
             append_node_xml(node, &mut nodes, &mut context);
         }
     }
@@ -3661,23 +3966,49 @@ fn notes_slide_rels(slide_index: usize) -> String {
 }
 
 struct SlideExportContext<'a> {
+    slide_numbers: &'a HashMap<&'a str, usize>,
+    slide_index: usize,
+    charts: &'a mut charts::Parts,
     all_nodes: &'a [SceneNode],
     assets: &'a PptxAssetSource,
     binary_parts: &'a mut Vec<(String, Vec<u8>)>,
     relationships: &'a mut String,
-    image_index: usize,
+    link_index: usize,
     report: &'a mut PptxLossReport,
 }
 
 fn append_node_xml(node: &SceneNode, output: &mut String, context: &mut SlideExportContext<'_>) {
     match &node.kind {
-        SceneNodeKind::Text(text) => output.push_str(&text_xml(node, &text.frame)),
+        SceneNodeKind::Text(text) => output.push_str(&text_xml(node, text, context)),
+        SceneNodeKind::Chart(chart) => charts::append(node, chart, output, context),
+        SceneNodeKind::Embed(embed) => {
+            let label = xml_escaped(node.name.as_deref().unwrap_or("链接"));
+            let (action, suffix) = if oo_schema::web_link(&embed.source).is_some()
+                || oo_schema::presentation_v5::is_slide_link(&embed.source)
+            {
+                (
+                    context.click_xml(&embed.source, embed.tooltip.as_deref()),
+                    "",
+                )
+            } else if embed.attachment_asset_id().is_some() {
+                (String::new(), "（请在原演示文稿中下载）")
+            } else {
+                (String::new(), "（请在原演示文稿中打开）")
+            };
+            output.push_str(&format!(
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="{}" name="{label}">{action}</p:cNvPr><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr>{action}</a:rPr><a:t>{label}{suffix}</a:t></a:r></a:p></p:txBody></p:sp>"#,
+                numeric_id(&node.id), xfrm_xml(node)));
+        }
         SceneNodeKind::Shape(shape) => output.push_str(&shape_xml(node, shape.geometry)),
         SceneNodeKind::Group(_) => {
-            let children = context
+            let mut siblings = context
                 .all_nodes
                 .iter()
                 .filter(|candidate| candidate.parent_id.as_deref() == Some(&node.id))
+                .collect::<Vec<_>>();
+            siblings.sort_by_key(|node| &node.order_key);
+            let children = siblings
+                .into_iter()
                 .map(|candidate| {
                     let mut child = String::new();
                     append_node_xml(candidate, &mut child, context);
@@ -3707,16 +4038,22 @@ fn append_node_xml(node: &SceneNode, output: &mut String, context: &mut SlideExp
                 ));
                 return;
             };
+            // Package part names must be unique across all slides.
+            let image_index = context.binary_parts.len() + 1;
+            let metadata = pictures::parameters(node.alt_text.as_deref());
+            let source_rect = pictures::source_rect(&image.crop, &node.id, context.report);
             context.binary_parts.push((
-                format!("ppt/media/image{}.{}", context.image_index, extension),
+                format!("ppt/media/image{}.{}", image_index, extension),
                 bytes.clone(),
             ));
-            context.relationships.push_str(&format!("<Relationship Id=\"rIdImage{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image{}.{}\"/>", context.image_index, context.image_index, extension));
-            output.push_str(&format!("<p:pic><p:nvPicPr><p:cNvPr id=\"{}\" name=\"{}\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rIdImage{}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>", numeric_id(&node.id), xml_escaped(&node.name.clone().unwrap_or_default()), context.image_index, xfrm_xml(node)));
-            context.image_index += 1;
+            context.relationships.push_str(&format!("<Relationship Id=\"rIdImage{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image{}.{}\"/>", image_index, image_index, extension));
+            output.push_str(&format!("<p:pic><p:nvPicPr><p:cNvPr id=\"{}\" name=\"{}\"{metadata}/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"rIdImage{}\"/>{source_rect}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>", numeric_id(&node.id), xml_escaped(&node.name.clone().unwrap_or_default()), image_index, xfrm_xml(node)));
+            if let Some(caption) = image.caption.as_deref().filter(|s| !s.is_empty()) {
+                output.push_str(&pictures::caption_xml(node, caption));
+            }
         }
         SceneNodeKind::Table(table) if table_is_lossless_pptx_subset(table) => {
-            output.push_str(&table_xml(node, table));
+            output.push_str(&table_xml(node, table, context));
         }
         SceneNodeKind::Connector(connector)
             if connector_is_lossless_pptx_subset(node, connector) =>
@@ -3739,7 +4076,7 @@ fn connector_xml(node: &SceneNode) -> String {
     )
 }
 
-fn table_xml(node: &SceneNode, table: &TableNode) -> String {
+fn table_xml(node: &SceneNode, table: &TableNode, context: &mut SlideExportContext<'_>) -> String {
     let column_width = node.transform.width / table.columns as f64;
     let row_height = node.transform.height / table.rows as f64;
     let grid = (0..table.columns)
@@ -3754,7 +4091,7 @@ fn table_xml(node: &SceneNode, table: &TableNode) -> String {
                         .iter()
                         .find(|cell| cell.row == row && cell.column == column)
                         .expect("validated strict table contains every cell");
-                    table_cell_xml(cell)
+                    table_cell_xml(cell, context)
                 })
                 .collect::<String>();
             format!("<a:tr h=\"{}\">{cells}</a:tr>", row_height.round())
@@ -3768,7 +4105,7 @@ fn table_xml(node: &SceneNode, table: &TableNode) -> String {
     )
 }
 
-fn table_cell_xml(cell: &TableCell) -> String {
+fn table_cell_xml(cell: &TableCell, context: &mut SlideExportContext<'_>) -> String {
     let anchor = match cell.style.vertical_align {
         TextVerticalAlign::Top => "t",
         TextVerticalAlign::Middle => "ctr",
@@ -3783,14 +4120,18 @@ fn table_cell_xml(cell: &TableCell) -> String {
     for paragraph in &mut content.paragraphs {
         paragraph.alignment = alignment;
     }
-    let body = rich_text_paragraph_xml(&content);
+    let body = rich_text_paragraph_xml(&content, None, context);
     format!(
         "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{body}</a:txBody><a:tcPr anchor=\"{anchor}\">{}</a:tcPr></a:tc>",
         paint_xml(&cell.style.fill),
     )
 }
 
-fn rich_text_paragraph_xml(body: &PresentationRichText) -> String {
+fn rich_text_paragraph_xml(
+    body: &PresentationRichText,
+    field: Option<(SlideNumberField, &str)>,
+    context: &mut SlideExportContext<'_>,
+) -> String {
     let runs = if body.runs.is_empty() {
         vec![PresentationTextRun {
             start: 0,
@@ -3827,7 +4168,20 @@ fn rich_text_paragraph_xml(body: &PresentationRichText) -> String {
                     let start = run.start.max(paragraph.start);
                     let end = run.end.min(content_end);
                     (start < end).then(|| {
-                        text_run_xml(&chars[start..end].iter().collect::<String>(), &run.style)
+                        let action=run.style.link.as_ref().map(|l|context.click_xml(&l.url,l.tooltip.as_deref())).unwrap_or_default();
+                        let style=text_run_properties_xml(&run.style,&action);
+                        let plain = |from: usize, to: usize| text_run_xml(&chars[from..to].iter().collect::<String>(), &style);
+                        let Some((field, id)) = field.filter(|(f,_)| f.start < end && start < f.end) else {
+                            return plain(start,end);
+                        };
+                        let mut xml = String::new();
+                        if start < field.start { xml.push_str(&plain(start,field.start)); }
+                        if start <= field.start {
+                            let digits: String = chars[field.start..field.end].iter().collect();
+                            xml.push_str(&format!(r#"<a:fld id="{id}" type="slidenum">{style}<a:t>{digits}</a:t></a:fld>"#));
+                        }
+                        if end > field.end { xml.push_str(&plain(field.end,end)); }
+                        xml
                     })
                 })
                 .collect::<String>();
@@ -3904,8 +4258,16 @@ fn numeric_id(id: &str) -> u32 {
 }
 
 fn xfrm_xml(node: &SceneNode) -> String {
+    let flips = match &node.kind {
+        SceneNodeKind::Image(image) => format!(
+            r#" flipH="{}" flipV="{}""#,
+            u8::from(image.flip_h),
+            u8::from(image.flip_v)
+        ),
+        _ => String::new(),
+    };
     format!(
-        "<a:xfrm rot=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>",
+        "<a:xfrm rot=\"{}\"{flips}><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>",
         (node.transform.rotation * 60_000.0).round(),
         node.transform.x.round(),
         node.transform.y.round(),
@@ -3914,8 +4276,29 @@ fn xfrm_xml(node: &SceneNode) -> String {
     )
 }
 
-fn text_xml(node: &SceneNode, frame: &TextFrame) -> String {
-    let content = rich_text_paragraph_xml(&frame.body);
+fn text_xml(node: &SceneNode, text: &TextNode, context: &mut SlideExportContext<'_>) -> String {
+    let slide_index = context.slide_index;
+    let frame = &text.frame;
+    let field = text.slide_number.map(|range| {
+        let h = hex::encode_upper(Sha256::digest(format!(
+            "slidenum:{slide_index}:{}",
+            node.id
+        )));
+        let id = format!(
+            "{{{}-{}-{}-{}-{}}}",
+            &h[..8],
+            &h[8..12],
+            &h[12..16],
+            &h[16..20],
+            &h[20..32]
+        );
+        (range, id)
+    });
+    let content = rich_text_paragraph_xml(
+        &frame.body,
+        field.as_ref().map(|(range, id)| (*range, id.as_str())),
+        context,
+    );
     let body_properties = text_body_properties_xml(frame);
     format!("<p:sp><p:nvSpPr><p:cNvPr id=\"{}\" name=\"{}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody>{body_properties}<a:lstStyle/>{content}</p:txBody></p:sp>", numeric_id(&node.id), xml_escaped(&node.name.clone().unwrap_or_default()), xfrm_xml(node))
 }
@@ -3940,8 +4323,7 @@ fn text_body_properties_xml(frame: &TextFrame) -> String {
     )
 }
 
-fn text_run_xml(text: &str, style: &PresentationTextStyle) -> String {
-    let properties = text_run_properties_xml(style);
+fn text_run_xml(text: &str, properties: &str) -> String {
     format!("<a:r>{properties}<a:t>{}</a:t></a:r>", xml_escaped(text))
 }
 
@@ -3965,7 +4347,7 @@ fn set_run_font(
     }
 }
 
-fn text_run_properties_xml(style: &PresentationTextStyle) -> String {
+fn text_run_properties_xml(style: &PresentationTextStyle, action: &str) -> String {
     let mut attributes = String::new();
     if style.bold {
         attributes.push_str(" b=\"1\"");
@@ -3991,7 +4373,7 @@ fn text_run_properties_xml(style: &PresentationTextStyle) -> String {
         })
         .unwrap_or_default();
     let color = style.color.as_ref().map(text_color_xml).unwrap_or_default();
-    format!("<a:rPr{attributes}>{color}{latin}</a:rPr>")
+    format!("<a:rPr{attributes}>{color}{latin}{action}</a:rPr>")
 }
 
 fn text_color_xml(color: &ColorRef) -> String {
@@ -4051,7 +4433,7 @@ fn xml_escape(source: &str, output: &mut String) {
 }
 
 const ROOT_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/></Relationships>";
-fn content_types(deck: &Deck) -> String {
+fn content_types(deck: &Deck, charts: &str) -> String {
     let slides = deck.slides.iter().enumerate().map(|(index, _)| format!("<Override PartName=\"/ppt/slides/slide{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>", index + 1)).collect::<String>();
     let notes_slides = deck
         .slides
@@ -4065,12 +4447,13 @@ fn content_types(deck: &Deck) -> String {
     } else {
         "<Override PartName=\"/ppt/notesMasters/notesMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml\"/>"
     };
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Default Extension=\"gif\" ContentType=\"image/gif\"/><Default Extension=\"webp\" ContentType=\"image/webp\"/><Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>{slides}{notes_slides}{notes_master}</Types>")
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Default Extension=\"gif\" ContentType=\"image/gif\"/><Default Extension=\"webp\" ContentType=\"image/webp\"/><Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>{slides}{notes_slides}{notes_master}{charts}</Types>")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oo_schema::presentation_v5::ImageNode;
     use oo_schema::presentation_v5::{ChartNode, ChartSeries, ChartSpec, ChartType};
 
     fn package(parts: impl IntoIterator<Item = (String, Vec<u8>)>) -> Vec<u8> {
@@ -4086,10 +4469,13 @@ mod tests {
 
     #[test]
     fn office_font_fields_use_a_family_name_for_all_scripts() {
-        let xml = text_run_properties_xml(&PresentationTextStyle {
-            font_family: Some("\"Noto Serif SC\", serif".into()),
-            ..PresentationTextStyle::default()
-        });
+        let xml = text_run_properties_xml(
+            &PresentationTextStyle {
+                font_family: Some("\"Noto Serif SC\", serif".into()),
+                ..PresentationTextStyle::default()
+            },
+            "",
+        );
         for script in ["latin", "ea", "cs"] {
             assert!(xml.contains(&format!("<a:{script} typeface=\"Noto Serif SC\"/>")));
         }
@@ -4205,6 +4591,7 @@ mod tests {
             locked: false,
             opacity: 1.0,
             kind: SceneNodeKind::Text(TextNode {
+                slide_number: None,
                 frame: TextFrame {
                     body: PresentationRichText::plain(text),
                     vertical_align: TextVerticalAlign::Top,
@@ -4213,6 +4600,52 @@ mod tests {
                 },
             }),
         }
+    }
+
+    #[test]
+    fn web_cards_export_clickable_text_without_exposing_internal_targets() {
+        let mut slide = Slide {
+            id: "s".into(),
+            order_key: "a".into(),
+            name: "Links".into(),
+            layout_id: None,
+            background: Default::default(),
+            notes: None,
+            transition: None,
+            timeline: Default::default(),
+            nodes: Vec::new(),
+        };
+        for (i, source) in [
+            "https://example.com/?a=1&b=2",
+            "?doc=secret",
+            "file:///tmp/private",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut node = text_node(&format!("node-{i}"), "");
+            node.name = Some("A & B".into());
+            node.kind = SceneNodeKind::Embed(oo_schema::presentation_v5::EmbedNode {
+                tooltip: None,
+                source: source.to_string(),
+                poster_asset_id: None,
+            });
+            slide.nodes.push(node);
+        }
+        let (xml, rels) = slide_xml(
+            &slide,
+            0,
+            &Default::default(),
+            &Default::default(),
+            &mut vec![],
+            &mut Default::default(),
+            &mut Default::default(),
+        );
+        assert_eq!(xml.matches("a:hlinkClick").count(), 2);
+        assert!(xml.contains("A &amp; B"));
+        assert!(rels.contains("https://example.com/?a=1&amp;b=2"));
+        assert_eq!(rels.matches("TargetMode=\"External\"").count(), 1);
+        assert!(!rels.contains("private") && !rels.contains("secret"));
     }
 
     #[test]
@@ -4486,8 +4919,7 @@ mod tests {
         assert!(matches!(write_pptx(&deck), Err(PptxError::LossyExport(_))));
     }
 
-    #[test]
-    fn chart_spec_export_is_reported_and_strict_export_rejects_it() {
+    fn chart_fixture() -> Deck {
         let chart = SceneNode {
             id: "chart".into(),
             parent_id: None,
@@ -4512,7 +4944,7 @@ mod tests {
                 },
             }),
         };
-        let deck = Deck {
+        Deck {
             theme: DeckTheme {
                 id: "theme".into(),
                 ..Default::default()
@@ -4529,14 +4961,136 @@ mod tests {
                 timeline: Default::default(),
             }],
             ..Default::default()
-        };
-        let exported = write_pptx_with_report(&deck).unwrap();
-        assert!(exported
-            .loss_report
-            .unsupported
-            .iter()
-            .any(|item| item.capability == "chartSpec"));
-        assert!(matches!(write_pptx(&deck), Err(PptxError::LossyExport(_))));
+        }
+    }
+
+    #[test]
+    fn charts_preserve_all_families_series_colors_and_layer_order() {
+        let mut deck: Deck = serde_json::from_str(include_str!(
+            "../../../fixtures/presentation/pptx/strict-table-connector-deck.json"
+        ))
+        .unwrap();
+        let nodes = &mut deck.slides[0].nodes;
+        let mut group = chart_fixture().slides.remove(0).nodes.remove(0);
+        group.id = "group".into();
+        group.kind = SceneNodeKind::Group(GroupNode {});
+        group.order_key = "00000002".into();
+        nodes.push(group);
+        for (i, kind) in [
+            ChartType::Column,
+            ChartType::Bar,
+            ChartType::Line,
+            ChartType::Pie,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut chart = chart_fixture().slides.remove(0).nodes.remove(0);
+            chart.id = format!("chart-{i}");
+            chart.transform.rotation = 12.5;
+            chart.order_key = format!("{:08}", i + 3);
+            if i < 2 {
+                chart.parent_id = Some("group".into());
+            }
+            let SceneNodeKind::Chart(data) = &mut chart.kind else {
+                unreachable!()
+            };
+            data.spec.chart_type = kind;
+            data.spec.title = (i != 2).then(|| "成本 & <费用>".into());
+            data.spec.categories = vec!["甲,乙".into(), "=B2".into()];
+            if kind != ChartType::Pie {
+                data.spec.series[0].color = Some(ColorRef::Rgba(Rgba {
+                    r: 36,
+                    g: 88,
+                    b: 211,
+                    a: if i == 0 { 255 } else { 112 },
+                }));
+                data.spec.series.push(ChartSeries {
+                    name: "费用 & <调整>".into(),
+                    values: vec![-3.25, 0.],
+                    color: Some(ColorRef::Theme(ThemeColorToken::Accent3)),
+                });
+            }
+            nodes.push(chart);
+        }
+        let mut caption = text_node("caption", "本页说明");
+        caption.order_key = "00000007".into();
+        nodes.push(caption);
+        let bytes = write_pptx(&deck).unwrap();
+        assert!(inspect_pptx(&bytes).unwrap().unsupported.is_empty());
+        let imported = parse_pptx(&bytes).unwrap();
+        let diff = semantic_diff(&deck, &imported);
+        assert!(diff.is_equivalent(), "{diff:?}");
+    }
+
+    #[test]
+    fn strict_chart_import_rejects_conflicting_data_and_unmapped_parts() {
+        let bytes = write_pptx(&chart_fixture()).unwrap();
+        let mut archive = open_archive(&bytes).unwrap();
+        let mut parts = BTreeMap::new();
+        for name in archive
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect::<Vec<_>>()
+        {
+            parts.insert(
+                name.clone(),
+                read_part(&mut archive, &name, MAX_XML_PART_BYTES).unwrap(),
+            );
+        }
+        for (part, before, after) in [
+            ("ppt/charts/chart1.xml", "<c:v>10</c:v>", "<c:v>99</c:v>"),
+            (
+                "ppt/charts/chart1.xml",
+                "Sheet1!$B$2:$B$3",
+                "Sheet1!$C$2:$C$3",
+            ),
+            ("ppt/charts/chart1.xml", "clustered", "stacked"),
+            ("ppt/charts/chart1.xml", "idx=\"1\"", "idx=\"0\""),
+            (
+                "ppt/charts/chart1.xml",
+                "ptCount val=\"2\"",
+                "ptCount val=\"4294967295\"",
+            ),
+            ("ppt/charts/chart1.xml", "2458D3", "A上海"),
+            (
+                "ppt/charts/_rels/chart1.xml.rels",
+                "../embeddings/chart1.xlsx",
+                "missing.xlsx",
+            ),
+            (
+                "ppt/charts/_rels/chart1.xml.rels",
+                "Target=\"../embeddings/chart1.xlsx\"",
+                "TargetMode=\"External\" Target=\"https://example.test/book.xlsx\"",
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                "r:id=\"rIdChart1\"",
+                "r:id=\"missing\"",
+            ),
+        ] {
+            let mut changed = parts.clone();
+            let item = changed.get_mut(part).unwrap();
+            let xml = std::str::from_utf8(item).unwrap();
+            assert!(xml.contains(before));
+            *item = xml.replacen(before, after, 1).into_bytes();
+            let data = package(changed);
+            let report = parse_pptx_with_report(&data).unwrap().loss_report;
+            assert!(
+                report
+                    .unsupported
+                    .iter()
+                    .any(|entry| entry.capability == "chart"),
+                "{part}: {after}"
+            );
+            assert!(parse_pptx(&data).is_err());
+        }
+        parts.insert("ppt/embeddings/extra.xlsx".into(), vec![]);
+        let extra = package(parts);
+        let report = inspect_pptx(&extra).unwrap();
+        assert_eq!(report.unsupported.len(), 1);
+        assert_eq!(report.unsupported[0].part, "ppt/embeddings/extra.xlsx");
+        assert!(parse_pptx(&extra).is_err());
     }
 
     #[test]
@@ -4552,6 +5106,257 @@ mod tests {
         let imported = parse_pptx_with_report(&exported.bytes).unwrap();
         assert!(imported.loss_report.unsupported.is_empty());
         assert!(semantic_diff(&deck, &imported.deck).is_equivalent());
+    }
+
+    #[test]
+    fn strict_links_roundtrip_as_two_different_native_targets_with_unicode_tips() {
+        let mut deck: Deck = serde_json::from_str(include_str!(
+            "../../../fixtures/presentation/v5/minimal-deck.json"
+        ))
+        .unwrap();
+        let mut node = text_node("text", "🎨去看吧");
+        let SceneNodeKind::Text(text) = &mut node.kind else {
+            unreachable!()
+        };
+        text.frame.body.runs = vec![
+            (0, 1, None),
+            (
+                1,
+                3,
+                Some(PresentationLink {
+                    url: "https://example.org/view?a=1&b=2#here".into(),
+                    tooltip: Some("看 \"明细\" & <图>".into()),
+                }),
+            ),
+            (3, 4, None),
+        ]
+        .into_iter()
+        .map(|(start, end, link)| PresentationTextRun {
+            start,
+            end,
+            style: PresentationTextStyle {
+                bold: link.is_some(),
+                link,
+                ..Default::default()
+            },
+        })
+        .collect();
+        let mut card = text_node("card", "");
+        card.order_key = "z".into();
+        card.name = Some("资料 & 详情".into());
+        card.kind = SceneNodeKind::Embed(oo_schema::presentation_v5::EmbedNode {
+            source: "https://example.org/other".into(),
+            tooltip: Some("🎨 简介".into()),
+            poster_asset_id: None,
+        });
+        deck.slides[0].layout_id = None;
+        deck.slides[0].nodes = vec![node, card];
+        let mut deck = Deck {
+            slides: deck.slides,
+            ..Deck::default()
+        };
+        let bytes = write_pptx(&deck).unwrap();
+        let result = parse_pptx_with_report(&bytes).unwrap();
+        assert!(
+            result.loss_report.unsupported.is_empty(),
+            "{:?}",
+            result.loss_report
+        );
+        assert!(
+            semantic_diff(&deck, &result.deck).is_equivalent(),
+            "{:?}",
+            semantic_diff(&deck, &result.deck)
+        );
+        let SceneNodeKind::Text(text) = &mut deck.slides[0].nodes[0].kind else {
+            unreachable!()
+        };
+        text.frame.body.runs[1].style.link.as_mut().unwrap().url = "?doc=private".into();
+        assert!(deck.validate().is_err());
+    }
+
+    #[test]
+    fn slide_links_are_native_and_follow_the_target_after_reordering() {
+        let mut fixture: Deck = serde_json::from_str(include_str!(
+            "../../../fixtures/presentation/v5/minimal-deck.json"
+        ))
+        .unwrap();
+        let mut source = fixture.slides.remove(0);
+        source.layout_id = None;
+        source.nodes.clear();
+        let mut target = source.clone();
+        target.id = "destination".into();
+        target.order_key = "00".into();
+        source.order_key = "01".into();
+        for (index, url) in [
+            "#slide:destination",
+            "#action:nextslide",
+            "#action:previousslide",
+            "#action:firstslide",
+            "#action:lastslide",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut node = text_node(&format!("node-{index}"), "");
+            node.order_key = format!("{index}");
+            node.name = Some(format!("定位{index}"));
+            node.kind = SceneNodeKind::Embed(oo_schema::presentation_v5::EmbedNode {
+                source: url.into(),
+                tooltip: Some("跳转".into()),
+                poster_asset_id: None,
+            });
+            source.nodes.push(node);
+        }
+        let deck = Deck {
+            slides: vec![target, source],
+            ..Default::default()
+        };
+        let result = parse_pptx_with_report(&write_pptx(&deck).unwrap()).unwrap();
+        assert!(
+            result.loss_report.unsupported.is_empty(),
+            "{:?}",
+            result.loss_report
+        );
+        let mut actual: Vec<String> = result.deck.slides[1]
+            .nodes
+            .iter()
+            .map(|n| match &n.kind {
+                SceneNodeKind::Embed(embed) => embed.source.clone(),
+                SceneNodeKind::Text(text) => text.frame.body.runs[0]
+                    .style
+                    .link
+                    .as_ref()
+                    .unwrap()
+                    .url
+                    .clone(),
+                _ => panic!("unexpected node"),
+            })
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual,
+            vec![
+                "#action:firstslide".to_string(),
+                "#action:lastslide".into(),
+                "#action:nextslide".into(),
+                "#action:previousslide".into(),
+                format!("#slide:{}", result.deck.slides[0].id)
+            ]
+        );
+        for invalid in [
+            "#slide:",
+            "#slide:../x",
+            "#action:runprogram",
+            "#action:nextslide?x",
+        ] {
+            assert!(!oo_schema::presentation_v5::is_slide_link(invalid));
+        }
+    }
+
+    #[test]
+    fn links_require_a_valid_web_relationship_and_an_explicit_click() {
+        let valid = "https://example.org/view";
+        for (target, action) in [
+            (valid, ""),
+            (valid, "action=\"ppaction://noaction\""),
+            ("file:///tmp/a", ""),
+            ("https://u:p@example.org/", ""),
+            ("?doc=x", ""),
+            ("agentbuff-asset:local", ""),
+        ] {
+            let rel = format!(
+                r#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{target}" TargetMode="External"/></Relationships>"#
+            );
+            let rels = parse_relationships(rel.as_bytes(), "ppt/slides/slide1.xml").unwrap();
+            let xml = format!(
+                r#"<p:sp><p:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rId1" {action}></a:hlinkClick></a:rPr><a:t>打开</a:t></a:r></a:p></p:txBody></p:sp>"#
+            );
+            let mut report = PptxLossReport::default();
+            let slide = parse_slide(
+                xml.as_bytes(),
+                0,
+                &rels,
+                &HashMap::new(),
+                HashMap::new(),
+                &mut report,
+            )
+            .unwrap();
+            let SceneNodeKind::Text(t) = &slide.nodes[0].kind else {
+                panic!()
+            };
+            let ok = target == valid && action.is_empty();
+            assert_eq!(report.unsupported.is_empty(), ok);
+            assert_eq!(t.frame.body.runs.iter().any(|r| r.style.link.is_some()), ok);
+            if ok {
+                let mut unused = PptxLossReport::default();
+                let _ = parse_slide(
+                    b"<p:sld/>",
+                    0,
+                    &rels,
+                    &HashMap::new(),
+                    HashMap::new(),
+                    &mut unused,
+                )
+                .unwrap();
+                assert!(!unused.unsupported.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn slide_number_roundtrips_as_a_native_field_and_ignores_cached_digits() {
+        let mut node = text_node("number", "📚第1页 2026");
+        let SceneNodeKind::Text(t) = &mut node.kind else {
+            unreachable!()
+        };
+        t.slide_number = Some(SlideNumberField { start: 2, end: 3 });
+        t.frame.body.runs.push(PresentationTextRun {
+            start: 0,
+            end: t.frame.body.text.chars().count(),
+            style: PresentationTextStyle {
+                bold: true,
+                font_size: Some(12.0),
+                ..Default::default()
+            },
+        });
+        let deck = Deck {
+            slides: vec![Slide {
+                id: "s1".into(),
+                order_key: "a".into(),
+                name: String::new(),
+                layout_id: None,
+                background: SlideBackground::None,
+                notes: None,
+                transition: None,
+                nodes: vec![node],
+                timeline: Default::default(),
+            }],
+            ..Deck::default()
+        };
+        let bytes = write_pptx(&deck).unwrap();
+        let imported = parse_pptx_with_report(&bytes).unwrap();
+        assert!(imported.loss_report.unsupported.is_empty());
+        assert_eq!(
+            imported.deck.slides[0].nodes[0].kind,
+            deck.slides[0].nodes[0].kind
+        );
+        let xml=br#"<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Page </a:t></a:r><a:fld type="slidenum"><a:rPr b="1"/><a:t>999</a:t></a:fld><a:r><a:t> of 20</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+        let mut report = PptxLossReport::default();
+        let parsed = parse_slide(
+            xml,
+            9,
+            &HashMap::new(),
+            &HashMap::new(),
+            HashMap::new(),
+            &mut report,
+        )
+        .unwrap();
+        let SceneNodeKind::Text(t) = &parsed.nodes[0].kind else {
+            unreachable!()
+        };
+        assert_eq!(t.frame.body.text, "Page 10 of 20");
+        assert_eq!(t.slide_number, Some(SlideNumberField { start: 5, end: 7 }));
+        assert!(t.frame.body.runs[1].style.bold);
     }
 
     #[test]
@@ -4688,15 +5493,22 @@ mod tests {
             original_asset_id: None,
         };
         let mut image = text_node("image", "");
+        image.alt_text = Some(r#"年度 "销售" & 季报"#.into());
+        image.transform.rotation = -24.25;
         image.kind = SceneNodeKind::Image(ImageNode {
             asset_id: asset.asset_id.clone(),
             original_asset_id: None,
-            crop: Default::default(),
-            flip_h: false,
-            flip_v: false,
-            caption: None,
+            crop: oo_schema::presentation_v5::ImageCrop {
+                left: 0.23125,
+                right: 0.1,
+                top: 0.07,
+                bottom: 0.34,
+            },
+            flip_h: true,
+            flip_v: true,
+            caption: Some("演示 <图>".into()),
         });
-        let deck = Deck {
+        let mut deck = Deck {
             theme: DeckTheme {
                 id: "theme".into(),
                 ..Default::default()
@@ -4715,6 +5527,11 @@ mod tests {
             }],
             ..Default::default()
         };
+        let mut second = deck.slides[0].clone();
+        second.id = "second".into();
+        second.nodes[0].id = "another".into();
+        second.order_key = "00000001".into();
+        deck.slides.push(second);
         let bytes = write_pptx_with_assets(
             &deck,
             &BTreeMap::from([("asset-image".into(), image_bytes)]),

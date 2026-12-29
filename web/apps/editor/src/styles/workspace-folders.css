@@ -1,0 +1,118 @@
+.workspace-folders {
+  margin: 0 0 18px;
+  color: var(--oo-color-text);
+}
+.workspace-folders header,
+.workspace-folders header > div,
+.workspace-folders nav,
+.folder-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.workspace-folders header { justify-content: space-between; margin: 8px 0 12px; }
+.workspace-folders nav { gap: 2px; font-size: 14px; color: var(--oo-color-text-secondary); }
+.workspace-folders nav button {
+  font: inherit;
+  cursor: pointer;
+  padding: 5px 6px;
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.workspace-folders nav > :last-child { color: var(--oo-color-text); font-weight: 600; }
+.workspace-folders nav button:hover, .folder-menu button:hover, .folder-menu button:focus-visible {
+  background: var(--oo-color-surface-hover);
+  color: var(--oo-color-accent);
+}
+.folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+}
+.folder-tile {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  padding-right: 8px;
+  background: var(--oo-color-surface);
+  border: 1px solid var(--oo-color-border-soft);
+  border-radius: 12px;
+}
+.folder-tile:is(:hover,:focus-within) { border-color: var(--oo-color-accent); }
+.folder-tile button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+.folder-tile button:first-child { flex: 1; }
+.folder-tile button:last-child { color: var(--oo-color-text-secondary); padding: 8px; }
+.folder-tile button:last-child:hover { background: var(--oo-color-surface-hover); }
+.folder-tile svg { flex-shrink: 0; width: 30px; height: 30px; color: #bb7b14; fill: #ffcf69; }
+.folder-tile span { min-width: 0; }
+.folder-tile strong { display: block; font-weight: 550; font-size: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.folder-tile small { display: block; color: var(--oo-color-text-secondary); margin-top: 4px; font-size: 12px; }
+.folder-menu, .folder-dialog {
+  background: var(--oo-color-surface);
+  color: var(--oo-color-text);
+  border: 1px solid var(--oo-color-border);
+  box-shadow: 0 16px 54px #11182724;
+  border-radius: 14px;
+}
+.folder-menu { position: fixed; z-index: 200; width: 160px; padding: 6px; }
+.folder-menu button {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font-size: 14px;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+}
+.folder-menu button:last-child, .folder-dialog [role=alert] { color: var(--oo-color-danger); }
+.folder-dialog {
+  margin: auto;
+  width: min(440px, calc(100vw - 28px));
+  max-height: 85dvh;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.folder-dialog::backdrop { background: rgb(15 18 27 / 38%); }
+.folder-dialog form { display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.folder-dialog h2 { margin: 0; font-size: 18px; }
+.folder-dialog label, .folder-dialog p, .folder-dialog ul { margin: 0; font-size: 14px; line-height: 1.65; }
+.folder-dialog ul { padding-left: 18px; max-height: 36dvh; overflow: auto; }
+.folder-dialog :is(input,select) {
+  display: block;
+  box-sizing: border-box;
+  margin-top: 6px;
+  width: 100%;
+  background: var(--oo-color-surface);
+  color: inherit;
+  border: 1px solid var(--oo-color-border);
+  padding: 9px;
+  font: inherit;
+  border-radius: 8px;
+}
+.folder-dialog footer { justify-content: flex-end; }
+.folder-dialog .folder-danger { background: var(--oo-color-danger); color: white; }
+.home .table__col--actions .table-action-btn { padding: 0 5px; white-space: nowrap; }
+.home .doc-card__foot-right .btn { padding-inline: 5px; }
+@media (max-width: 1260px) {
+  .home .table__col--actions .table-action-btn { padding: 0 2px; }
+  .home .mode-tab-rail { flex-wrap: wrap; }
+}

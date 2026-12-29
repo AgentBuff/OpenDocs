@@ -4,15 +4,15 @@
 //! 服务端都通过 [`DocumentCommandBatch`] 进入同一条原子路径；排版层只消费提交后的
 //! [`oo_schema::DocumentModel`]，不会在渲染器里复制一套 block 业务状态。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oo_schema::{
-    AttachmentBlock, BlockAlignment, BlockData, BlockId, BlockPresentation, CodeBlockConfig, Color,
-    DocumentBlock, DocumentBlockKind, DocumentBookmark, DocumentCaption, DocumentCrossReference,
-    DocumentModel, DocumentNote, DocumentPageSemantics, DocumentSection, ImageBlock,
-    ImageTransform, InlineLink, InlineRun, InlineStyle, LinkBlock, ListPresentation, PageSetup,
-    ParagraphStyleRef, RichText, SchemaValidationError, TableBlock, TableBorder, TableCell,
-    TableColumn, TableRange, TableRow, TodoBlock, VerticalAlign,
+    AttachmentBlock, BlockAlignment, BlockData, BlockExtension, BlockId, BlockPresentation,
+    CodeBlockConfig, Color, DocumentBlock, DocumentBlockKind, DocumentBookmark, DocumentCaption,
+    DocumentCrossReference, DocumentModel, DocumentNote, DocumentPageSemantics, DocumentSection,
+    ImageBlock, ImageTransform, InlineLink, InlineRun, InlineStyle, LinkBlock, ListPresentation,
+    PageSetup, ParagraphStyleRef, RichText, SchemaValidationError, TableBlock, TableBorder,
+    TableCell, TableColumn, TableRange, TableRow, TodoBlock, VerticalAlign,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -21,12 +21,22 @@ use crate::search::{
     find_text, replace_rich_text_matches, DocumentSearchOptions, DocumentTextTarget,
 };
 
+/// Normal text and unformatted table cells share Word's 11 pt body default.
+pub const BODY_FONT_SIZE_PT: f32 = 11.0;
+
 mod change;
+pub mod export;
+pub mod lists;
 mod mutation;
+mod paragraph_join;
+pub use paragraph_join::join_paragraphs;
 pub mod print_projection;
+pub mod quick_styles;
 pub mod search;
+pub mod shape;
 mod store;
 pub mod table_grid;
+pub mod word_art;
 
 pub use change::{ChangeSet, MutationJournal};
 pub use mutation::{Mutation, RemovedBlock};
@@ -146,6 +156,14 @@ pub fn document_command_registry() -> &'static [DocumentCommandDescriptor] {
             scope: "document",
         },
         DocumentCommandDescriptor {
+            type_id: "document.setDefaultTabStop",
+            scope: "document.page",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.setPageAppearance",
+            scope: "document.page",
+        },
+        DocumentCommandDescriptor {
             type_id: "document.upsertSection",
             scope: "document.page",
         },
@@ -187,6 +205,10 @@ pub fn document_command_registry() -> &'static [DocumentCommandDescriptor] {
         },
         DocumentCommandDescriptor {
             type_id: "document.setCodeConfig",
+            scope: "document",
+        },
+        DocumentCommandDescriptor {
+            type_id: "document.setExtensionData",
             scope: "document",
         },
         DocumentCommandDescriptor {
@@ -359,6 +381,12 @@ pub enum DocumentCommand {
     SetPageSetup {
         page_setup: Option<PageSetup>,
     },
+    SetDefaultTabStop {
+        twips: Option<u16>,
+    },
+    SetPageAppearance {
+        appearance: Option<oo_schema::DocumentPageAppearance>,
+    },
     UpsertSection {
         section: DocumentSection,
         index: usize,
@@ -410,6 +438,10 @@ pub enum DocumentCommand {
         block_id: BlockId,
         config: CodeBlockConfig,
     },
+    SetExtensionData {
+        block_id: BlockId,
+        data: BlockExtension,
+    },
     /// Patch persistent image state. Image transformations, derived assets and
     /// captions are image-domain data, never a renderer-local style map.
     SetImageConfig {
@@ -444,6 +476,8 @@ pub enum DocumentCommand {
         kind: DocumentBlockKind,
     },
     ReplaceTableCellText {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<oo_schema::TableCellImage>>,
         block_id: BlockId,
         row_id: String,
         cell_id: String,
@@ -498,7 +532,7 @@ pub enum DocumentCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DocumentNoteKind {
     Footnote,
@@ -511,7 +545,11 @@ pub struct ImageBlockPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_id: Option<String>,
     /// `Some(None)` clears the restore target after the original is restored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub original_asset_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<ImageTransform>,
@@ -550,17 +588,41 @@ pub struct TableCellFormatPatch {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableBorderPatch {
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub top: Option<Option<TableBorder>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub right: Option<Option<TableBorder>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub bottom: Option<Option<TableBorder>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub left: Option<Option<TableBorder>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub diagonal_down: Option<Option<TableBorder>>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub diagonal_up: Option<Option<TableBorder>>,
 }
 
@@ -631,38 +693,157 @@ pub enum TableBorderPreset {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockPresentationPatch {
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub align: Option<Option<BlockAlignment>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub list: Option<Option<ListPresentation>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
-    pub indent_start: Option<Option<u8>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub indent_start: Option<Option<f32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub indent_end: Option<Option<f32>>,
     /// First-line indent in `em` units. Applied independently from the
     /// `indentStart` block margin so a paragraph can wear both at once.
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub first_line_indent: Option<Option<f32>>,
     /// Hanging indent in `em` units. Rendered as `text-indent: -hanging em`
     /// on the first line so the rest of the paragraph keeps its margin while
     /// the first line projects left.
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub hanging_indent: Option<Option<f32>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
-    pub spacing_before: Option<Option<f32>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
-    pub spacing_after: Option<Option<f32>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
-    pub line_height: Option<Option<f32>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub spacing_before: Option<Option<oo_schema::ParagraphSpacing>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub spacing_after: Option<Option<oo_schema::ParagraphSpacing>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub line_height: Option<Option<oo_schema::LineHeight>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub outline_level: Option<Option<u8>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub keep_next: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub widow_control: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub contextual_spacing: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub tab_stops: Option<Option<Vec<oo_schema::ParagraphTabStop>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub snap_to_grid: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub kinsoku: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub wrap_latin: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub auto_space_latin: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub auto_space_digits: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub text_alignment: Option<Option<oo_schema::LineTextAlignment>>,
+
     /// Named paragraph style reference; this is separate from direct formatting so style
     /// selection can be cleared without mutating the other presentation fields.
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub named_style: Option<Option<ParagraphStyleRef>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub page_break_before: Option<Option<bool>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub keep_lines: Option<Option<bool>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
     pub word_break: Option<Option<bool>>,
 }
 
@@ -704,43 +885,217 @@ impl TextRange {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineStylePatch {
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub bold: Option<Option<bool>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub italic: Option<Option<bool>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub underline: Option<Option<bool>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub underline_style: Option<Option<oo_schema::UnderlineStyle>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub underline_color: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub double_strike: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub enclosure: Option<Option<oo_schema::CharacterEnclosure>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub phonetic: Option<Option<String>>,
+    /// A dense scalar-aligned patch. One journal entry even for long paragraphs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phonetic_readings: Option<Vec<Option<String>>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub font_caps: Option<Option<oo_schema::FontCaps>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub letter_spacing: Option<Option<f32>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub char_scale: Option<Option<u16>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tri_state"
+    )]
+    pub snap_to_grid: Option<Option<bool>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub strikethrough: Option<Option<bool>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub font_family: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub western_font_family: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub font_size: Option<Option<f32>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    /// Relative change applied independently to each run in the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size_step: Option<i8>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub color: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub highlight: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shading: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub vertical_align: Option<Option<VerticalAlign>>,
-    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub link: Option<Option<InlineLink>>,
 }
 
 impl InlineStylePatch {
+    /// Reset character presentation, retaining the link and all paragraph/cell properties.
+    pub fn clear_format() -> Self {
+        Self {
+            bold: Some(None),
+            italic: Some(None),
+            underline: Some(None),
+            underline_style: Some(None),
+            underline_color: Some(None),
+            double_strike: Some(None),
+            enclosure: Some(None),
+            phonetic: Some(None),
+            phonetic_readings: None,
+            font_caps: Some(None),
+            letter_spacing: Some(None),
+            char_scale: Some(None),
+            snap_to_grid: Some(None),
+            strikethrough: Some(None),
+            font_family: Some(None),
+            western_font_family: Some(None),
+            font_size: Some(None),
+            color: Some(None),
+            highlight: Some(None),
+            shading: Some(None),
+            vertical_align: Some(None),
+            link: None,
+            font_size_step: None,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.bold.is_none()
             && self.italic.is_none()
             && self.underline.is_none()
+            && self.underline_style.is_none()
+            && self.underline_color.is_none()
+            && self.double_strike.is_none()
+            && self.enclosure.is_none()
+            && self.phonetic.is_none()
+            && self.phonetic_readings.is_none()
+            && self.font_caps.is_none()
+            && self.letter_spacing.is_none()
+            && self.char_scale.is_none()
+            && self.snap_to_grid.is_none()
             && self.strikethrough.is_none()
             && self.font_family.is_none()
+            && self.western_font_family.is_none()
             && self.font_size.is_none()
+            && self.font_size_step.is_none()
             && self.color.is_none()
             && self.highlight.is_none()
+            && self.shading.is_none()
             && self.vertical_align.is_none()
             && self.link.is_none()
     }
 
-    fn validate(&self) -> Result<(), DocumentEngineError> {
+    fn validate_range(&self, range: &TextRange) -> Result<(), DocumentEngineError> {
+        self.validate()?;
+        if self
+            .phonetic_readings
+            .as_ref()
+            .is_some_and(|items| items.len() != range.end.saturating_sub(range.start))
+        {
+            return Err(DocumentEngineError::InvalidInlinePatch(
+                "读音数量与选区长度不匹配".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate an inline patch independently before storing a proposed edit.
+    pub fn validate(&self) -> Result<(), DocumentEngineError> {
+        oo_schema::validate_character_metrics(
+            self.letter_spacing.flatten(),
+            self.char_scale.flatten(),
+        )
+        .map_err(|e| DocumentEngineError::InvalidInlinePatch(e.to_string()))?;
         if let Some(Some(link)) = &self.link {
             link.validate()?;
         }
@@ -749,18 +1104,51 @@ impl InlineStylePatch {
                 "至少设置或清除一个行内样式字段".into(),
             ));
         }
-        // fontFamily 是自由 CSS 栈字符串，不参与颜色校验。
         if self
-            .font_family
+            .phonetic
             .as_ref()
-            .and_then(|item| item.as_ref())
-            .is_some_and(|text| text.trim().is_empty())
+            .and_then(|v| v.as_deref())
+            .is_some_and(|v| !oo_schema::valid_phonetic(v))
+        {
+            return Err(DocumentEngineError::InvalidInlinePatch("注音无效".into()));
+        }
+        if let Some(readings) = &self.phonetic_readings {
+            if self.phonetic.is_some()
+                || readings.is_empty()
+                || readings
+                    .iter()
+                    .flatten()
+                    .any(|s| !oo_schema::valid_phonetic(s))
+            {
+                return Err(DocumentEngineError::InvalidInlinePatch(
+                    "逐字注音无效".into(),
+                ));
+            }
+        }
+        if let Some(step) = self.font_size_step {
+            if !matches!(step, -1 | 1) || self.font_size.is_some() {
+                return Err(DocumentEngineError::InvalidInlinePatch(
+                    "fontSizeStep 只能为 -1 或 1，不能与 fontSize 同时使用".into(),
+                ));
+            }
+        }
+        // fontFamily 是自由 CSS 栈字符串，不参与颜色校验。
+        if [&self.font_family, &self.western_font_family]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|text| text.trim().is_empty())
         {
             return Err(DocumentEngineError::InvalidInlinePatch(
-                "fontFamily 不能是空字符串".into(),
+                "fontFamily / westernFontFamily 不能是空字符串".into(),
             ));
         }
-        for (name, value) in [("color", &self.color), ("highlight", &self.highlight)] {
+        for (name, value) in [
+            ("color", &self.color),
+            ("highlight", &self.highlight),
+            ("shading", &self.shading),
+            ("underlineColor", &self.underline_color),
+        ] {
             if value
                 .as_ref()
                 .and_then(|item| item.as_ref())
@@ -798,20 +1186,30 @@ impl BlockPresentationPatch {
     fn validate(&self) -> Result<(), DocumentEngineError> {
         if self
             .indent_start
-            .as_ref()
-            .and_then(|value| value.as_ref())
-            .is_some_and(|value| *value > 20)
+            .flatten()
+            .is_some_and(|v| !(-20.0..=20.0).contains(&v))
+            || self
+                .indent_end
+                .flatten()
+                .is_some_and(|v| !(-20.0..=1000.).contains(&v))
         {
             return Err(DocumentEngineError::InvalidBlockPresentation(
-                "indentStart 必须在 0 到 20 之间".into(),
+                "indentStart 或 indentEnd 超出缩进范围".into(),
+            ));
+        }
+        if [self.spacing_before, self.spacing_after]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|s| !s.valid())
+        {
+            return Err(DocumentEngineError::InvalidBlockPresentation(
+                "段前或段后间距无效".into(),
             ));
         }
         for (name, value) in [
-            ("indentEnd", &self.indent_end),
             ("firstLineIndent", &self.first_line_indent),
             ("hangingIndent", &self.hanging_indent),
-            ("spacingBefore", &self.spacing_before),
-            ("spacingAfter", &self.spacing_after),
         ] {
             if value
                 .as_ref()
@@ -823,14 +1221,19 @@ impl BlockPresentationPatch {
                 )));
             }
         }
+        if self.outline_level.flatten().is_some_and(|level| level > 9) {
+            return Err(DocumentEngineError::InvalidBlockPresentation(
+                "大纲级别必须为正文或 1 至 9 级".into(),
+            ));
+        }
         if self
             .line_height
             .as_ref()
             .and_then(|value| value.as_ref())
-            .is_some_and(|number| !number.is_finite() || *number <= 0.0 || *number > 10.0)
+            .is_some_and(|number| !number.valid())
         {
             return Err(DocumentEngineError::InvalidBlockPresentation(
-                "lineHeight 必须大于 0 且不超过 10".into(),
+                "行距倍数或磅值超出可用范围".into(),
             ));
         }
         if self
@@ -860,6 +1263,9 @@ struct ChangeTracker {
     changed_blocks: HashSet<BlockId>,
     changed_containers: HashSet<BlockId>,
     structure_changed: bool,
+    deleted_blocks: HashSet<BlockId>,
+    deleted_root_positions: HashMap<BlockId, usize>,
+    edited_text_blocks: HashSet<BlockId>,
 }
 
 impl DocumentEngine {
@@ -934,6 +1340,8 @@ impl DocumentEngine {
             }
         }
 
+        self.reconcile_page_semantics_after_batch(&mut journal, &mut changes);
+
         if let Err(error) = self.store.model.validate() {
             self.rollback(&journal);
             return Err(error.into());
@@ -1005,12 +1413,14 @@ impl DocumentEngine {
             }
             if let Mutation::SetPageSemantics { after, .. } = mutation {
                 let before = self.store.model.page_semantics.clone();
-                self.store.model.page_semantics = (**after).clone();
-                applied.push(Mutation::SetPageSemantics {
-                    before: Box::new(before),
-                    after: after.clone(),
-                });
-                changes.structure_changed = true;
+                if before != **after {
+                    self.store.model.page_semantics = (**after).clone();
+                    applied.push(Mutation::SetPageSemantics {
+                        before: Box::new(before),
+                        after: after.clone(),
+                    });
+                    changes.structure_changed = true;
+                }
                 continue;
             }
             if let Mutation::Update {
@@ -1312,6 +1722,18 @@ impl DocumentEngine {
                 changes.structure_changed = true;
                 Ok(())
             }
+            DocumentCommand::SetDefaultTabStop { twips } => {
+                let before = self.store.model.page_semantics.clone();
+                self.store.model.page_semantics.default_tab_stop_twips = twips;
+                self.record_page_semantics(before, journal, changes);
+                Ok(())
+            }
+            DocumentCommand::SetPageAppearance { appearance } => {
+                let before = self.store.model.page_semantics.clone();
+                self.store.model.page_semantics.appearance = appearance;
+                self.record_page_semantics(before, journal, changes);
+                Ok(())
+            }
             DocumentCommand::UpsertSection { section, index } => {
                 self.upsert_section(section, index, journal, changes)
             }
@@ -1353,6 +1775,9 @@ impl DocumentEngine {
             DocumentCommand::SetCodeConfig { block_id, config } => {
                 self.set_code_config(block_id, config, journal, changes)
             }
+            DocumentCommand::SetExtensionData { block_id, data } => {
+                self.set_extension_data(block_id, data, journal, changes)
+            }
             DocumentCommand::SetImageConfig { block_id, patch } => {
                 self.set_image_config(block_id, patch, journal, changes)
             }
@@ -1387,7 +1812,15 @@ impl DocumentEngine {
                 row_id,
                 cell_id,
                 content,
-            } => self.replace_table_cell_text(block_id, row_id, cell_id, content, journal, changes),
+                images,
+            } => self.replace_table_cell_text(
+                block_id,
+                row_id,
+                cell_id,
+                (content, images),
+                journal,
+                changes,
+            ),
             DocumentCommand::PatchTableCellInlineRange {
                 block_id,
                 row_id,
@@ -1537,6 +1970,122 @@ impl DocumentEngine {
         Ok(())
     }
 
+    /// Reconciles page semantics once all commands in a batch have executed.
+    ///
+    /// Running after the command loop lets multi-command batches remap or delete notes/sections
+    /// in place (preserving original note ordering), while guaranteeing that standalone block
+    /// deletions or text shortenings never leave dangling footnote/endnote/section references.
+    fn reconcile_page_semantics_after_batch(
+        &mut self,
+        journal: &mut Vec<Mutation>,
+        changes: &mut ChangeTracker,
+    ) {
+        if changes.deleted_blocks.is_empty() && changes.edited_text_blocks.is_empty() {
+            return;
+        }
+        let still_deleted: HashSet<&str> = changes
+            .deleted_blocks
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !self.store.index.positions.contains_key(*id))
+            .collect();
+        let before = self.store.model.page_semantics.clone();
+        let mut modified = false;
+
+        if !still_deleted.is_empty() {
+            let fn_before = self.store.model.page_semantics.footnotes.len();
+            self.store
+                .model
+                .page_semantics
+                .footnotes
+                .retain(|note| !still_deleted.contains(note.anchor.block_id.as_str()));
+            if self.store.model.page_semantics.footnotes.len() != fn_before {
+                modified = true;
+            }
+
+            let en_before = self.store.model.page_semantics.endnotes.len();
+            self.store
+                .model
+                .page_semantics
+                .endnotes
+                .retain(|note| !still_deleted.contains(note.anchor.block_id.as_str()));
+            if self.store.model.page_semantics.endnotes.len() != en_before {
+                modified = true;
+            }
+
+            let mut claimed_starts: HashSet<String> = self
+                .store
+                .model
+                .page_semantics
+                .sections
+                .iter()
+                .filter(|section| !still_deleted.contains(section.start_block_id.as_str()))
+                .map(|section| section.start_block_id.clone())
+                .collect();
+            let root = &self.store.model.root;
+            let deleted_roots = &changes.deleted_root_positions;
+            self.store
+                .model
+                .page_semantics
+                .sections
+                .retain_mut(|section| {
+                    if !still_deleted.contains(section.start_block_id.as_str()) {
+                        return true;
+                    }
+                    modified = true;
+                    if let Some(&old_index) = deleted_roots.get(&section.start_block_id) {
+                        if let Some(next_id) = root.get(old_index) {
+                            if claimed_starts.insert(next_id.clone()) {
+                                section.start_block_id = next_id.clone();
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                });
+        }
+
+        if !changes.edited_text_blocks.is_empty() {
+            for note in self
+                .store
+                .model
+                .page_semantics
+                .footnotes
+                .iter_mut()
+                .chain(self.store.model.page_semantics.endnotes.iter_mut())
+            {
+                if note.anchor.row_id.is_some()
+                    || note.anchor.cell_id.is_some()
+                    || !changes.edited_text_blocks.contains(&note.anchor.block_id)
+                {
+                    continue;
+                }
+                let Some(max_len) = self
+                    .store
+                    .index
+                    .positions
+                    .get(&note.anchor.block_id)
+                    .and_then(|&pos| self.store.model.blocks.get(pos))
+                    .and_then(|block| block.content.as_ref())
+                    .map(|content| content.text.chars().count())
+                else {
+                    continue;
+                };
+                let next_start = note.anchor.start.min(max_len);
+                let next_end = note.anchor.end.min(max_len);
+                if next_start != note.anchor.start || next_end != note.anchor.end {
+                    note.anchor.start = next_start;
+                    note.anchor.end = next_end;
+                    modified = true;
+                }
+            }
+        }
+
+        if modified {
+            self.record_page_semantics(before, journal, changes);
+        }
+    }
+
     fn set_todo_checked(
         &mut self,
         block_id: BlockId,
@@ -1603,7 +2152,7 @@ impl DocumentEngine {
         journal: &mut Vec<Mutation>,
         changes: &mut ChangeTracker,
     ) -> Result<(), DocumentEngineError> {
-        patch.validate()?;
+        patch.validate_range(&range)?;
         let before = self.store.block(&block_id)?.clone();
         let current = self.store.block_mut(&block_id)?;
         let Some(content) = current.content.as_mut() else {
@@ -1700,6 +2249,39 @@ impl DocumentEngine {
         Ok(())
     }
 
+    fn set_extension_data(
+        &mut self,
+        block_id: BlockId,
+        data: BlockExtension,
+        journal: &mut Vec<Mutation>,
+        changes: &mut ChangeTracker,
+    ) -> Result<(), DocumentEngineError> {
+        let before = self.store.block(&block_id)?.clone();
+        let current = self.store.block_mut(&block_id)?;
+        let expected_type_id = match &current.kind {
+            DocumentBlockKind::Extension { type_id } => type_id.as_str(),
+            _ => return Err(DocumentEngineError::NotExtensionBlock(block_id)),
+        };
+        if data.type_id.trim().is_empty()
+            || data.type_id.chars().count() > 128
+            || data.type_id != expected_type_id
+        {
+            return Err(DocumentEngineError::NotExtensionBlock(block_id));
+        }
+        if data.type_id == "oo.control" {
+            data.prompt_formatting()?;
+        }
+        current.data = BlockData::Extension(data);
+        let after = current.clone();
+        journal.push(Mutation::Update {
+            block_id: block_id.clone(),
+            before: Box::new(before),
+            after: Box::new(after),
+        });
+        changes.changed_blocks.insert(block_id);
+        Ok(())
+    }
+
     fn set_image_config(
         &mut self,
         block_id: BlockId,
@@ -1750,7 +2332,8 @@ impl DocumentEngine {
             before: Box::new(before),
             after: Box::new(after),
         });
-        changes.changed_blocks.insert(block_id);
+        changes.changed_blocks.insert(block_id.clone());
+        changes.edited_text_blocks.insert(block_id);
         Ok(())
     }
 
@@ -1843,7 +2426,12 @@ impl DocumentEngine {
                         })?;
                     let content = replace_rich_text_matches(content, target_matches, replacement);
                     self.replace_table_cell_text(
-                        block_id, row_id, cell_id, content, journal, changes,
+                        block_id,
+                        row_id,
+                        cell_id,
+                        (content, None),
+                        journal,
+                        changes,
                     )?;
                 }
             }
@@ -1907,7 +2495,7 @@ impl DocumentEngine {
         block_id: BlockId,
         row_id: String,
         cell_id: String,
-        mut content: RichText,
+        (mut content, images): (RichText, Option<Vec<oo_schema::TableCellImage>>),
         journal: &mut Vec<Mutation>,
         changes: &mut ChangeTracker,
     ) -> Result<(), DocumentEngineError> {
@@ -1933,6 +2521,13 @@ impl DocumentEngine {
             .ok_or_else(|| {
                 DocumentEngineError::InvalidTableSelection(format!("不存在单元格 {cell_id}"))
             })?;
+        // Text-only edits keep the drawings in reading order. Removing just
+        // one of several drawings needs an explicit list from the editor.
+        if let Some(images) = images {
+            cell.images = images;
+        } else if !content.text.contains('\u{fffc}') {
+            cell.images.clear();
+        }
         if cell.content.text.is_empty() && !content.text.is_empty() && content.runs.is_empty() {
             if let Some(style) = &cell.style.default_text_style {
                 content.runs.push(InlineRun {
@@ -1966,7 +2561,7 @@ impl DocumentEngine {
             range,
             patch,
         } = request;
-        patch.validate()?;
+        patch.validate_range(&range)?;
         let before = self.store.block(&block_id)?.clone();
         let current = self.store.block_mut(&block_id)?;
         let BlockData::Table(table) = &mut current.data else {
@@ -2320,11 +2915,23 @@ impl DocumentEngine {
                     "bold"
                         | "italic"
                         | "underline"
+                        | "underlineStyle"
+                        | "underlineColor"
+                        | "enclosure"
+                        | "phonetic"
+                        | "fontCaps"
+                        | "doubleStrike"
+                        | "letterSpacing"
+                        | "charScale"
+                        | "snapToGrid"
                         | "strikethrough"
                         | "fontFamily"
+                        | "westernFontFamily"
                         | "fontSize"
+                        | "fontSizeStep"
                         | "color"
                         | "highlight"
+                        | "shading"
                         | "verticalAlign"
                         | "link"
                 ) {
@@ -2498,6 +3105,12 @@ impl DocumentEngine {
             parent_id: parent_id.clone(),
             index,
         });
+        changes.deleted_blocks.extend(subtree.iter().cloned());
+        if parent_id.is_none() {
+            changes
+                .deleted_root_positions
+                .insert(block_id.to_string(), index);
+        }
         changes.changed_blocks.extend(subtree);
         if let Some(parent_id) = parent_id {
             changes.changed_blocks.insert(parent_id.clone());
@@ -2531,7 +3144,8 @@ impl DocumentEngine {
             before: Box::new(before),
             after: Box::new(after),
         });
-        changes.changed_blocks.insert(block_id);
+        changes.changed_blocks.insert(block_id.clone());
+        changes.edited_text_blocks.insert(block_id);
         Ok(())
     }
 
@@ -2822,6 +3436,8 @@ pub enum DocumentEngineError {
     NotLinkBlock(BlockId),
     #[error("block {0} 不是代码块")]
     NotCodeBlock(BlockId),
+    #[error("block {0} 不是匹配的扩展块")]
+    NotExtensionBlock(BlockId),
     #[error("block {0} 不是图片")]
     NotImageBlock(BlockId),
     #[error("图片设置无效：{0}")]
@@ -3067,7 +3683,22 @@ fn apply_block_presentation_patch(
     apply_defaulted(&mut presentation.hanging_indent, patch.hanging_indent);
     apply_defaulted(&mut presentation.spacing_before, patch.spacing_before);
     apply_defaulted(&mut presentation.spacing_after, patch.spacing_after);
+    apply_defaulted(&mut presentation.tab_stops, patch.tab_stops);
     apply_defaulted(&mut presentation.line_height, patch.line_height);
+    apply_optional(&mut presentation.outline_level, patch.outline_level);
+    apply_optional(&mut presentation.keep_next, patch.keep_next);
+    apply_optional(&mut presentation.widow_control, patch.widow_control);
+    apply_optional(
+        &mut presentation.contextual_spacing,
+        patch.contextual_spacing,
+    );
+    apply_optional(&mut presentation.snap_to_grid, patch.snap_to_grid);
+    apply_optional(&mut presentation.kinsoku, patch.kinsoku);
+    apply_optional(&mut presentation.wrap_latin, patch.wrap_latin);
+    apply_optional(&mut presentation.auto_space_latin, patch.auto_space_latin);
+    apply_optional(&mut presentation.auto_space_digits, patch.auto_space_digits);
+    apply_optional(&mut presentation.text_alignment, patch.text_alignment);
+
     apply_optional(&mut presentation.named_style, patch.named_style);
     apply_defaulted(&mut presentation.page_break_before, patch.page_break_before);
     apply_defaulted(&mut presentation.keep_lines, patch.keep_lines);
@@ -3098,7 +3729,15 @@ fn patch_rich_text_runs(content: &mut RichText, range: TextRange, patch: InlineS
         let overlap_end = run.end.min(range.end);
         let mut selected_style = run.style.clone();
         apply_inline_style_patch(&mut selected_style, &patch);
-        push_inline_run(&mut next_runs, overlap_start, overlap_end, selected_style);
+        if let Some(readings) = &patch.phonetic_readings {
+            for i in overlap_start..overlap_end {
+                let mut style = selected_style.clone();
+                style.phonetic = readings[i - range.start].clone();
+                push_inline_run(&mut next_runs, i, i + 1, style);
+            }
+        } else {
+            push_inline_run(&mut next_runs, overlap_start, overlap_end, selected_style);
+        }
         if run.end > range.end {
             push_inline_run(&mut next_runs, range.end, run.end, run.style);
         }
@@ -3126,11 +3765,35 @@ fn apply_inline_style_patch(style: &mut InlineStyle, patch: &InlineStylePatch) {
     apply_bool(&mut style.bold, patch.bold);
     apply_bool(&mut style.italic, patch.italic);
     apply_bool(&mut style.underline, patch.underline);
+    apply_optional(&mut style.underline_style, patch.underline_style);
+    apply_optional_color(&mut style.underline_color, patch.underline_color.clone());
+    if !style.underline {
+        style.underline_color = None;
+        style.underline_style = None;
+    }
+    apply_optional(&mut style.letter_spacing, patch.letter_spacing);
+    apply_optional(&mut style.snap_to_grid, patch.snap_to_grid);
+    apply_optional(&mut style.char_scale, patch.char_scale);
     apply_bool(&mut style.strikethrough, patch.strikethrough);
+    apply_bool(&mut style.double_strike, patch.double_strike);
+    style.double_strike &= style.strikethrough;
+    apply_optional(&mut style.enclosure, patch.enclosure);
+    apply_optional(&mut style.phonetic, patch.phonetic.clone());
+    apply_optional(&mut style.font_caps, patch.font_caps);
     apply_optional(&mut style.font_family, patch.font_family.clone());
+    apply_optional(
+        &mut style.western_font_family,
+        patch.western_font_family.clone(),
+    );
     apply_optional(&mut style.font_size, patch.font_size);
+    if let Some(step) = patch.font_size_step {
+        let current = style.font_size.unwrap_or(BODY_FONT_SIZE_PT);
+        let min = current.min(1.0);
+        style.font_size = Some((current + f32::from(step)).clamp(min, 512.0));
+    }
     apply_optional_color(&mut style.color, patch.color.clone());
     apply_optional_color(&mut style.highlight, patch.highlight.clone());
+    apply_optional_color(&mut style.shading, patch.shading.clone());
     apply_optional(&mut style.vertical_align, patch.vertical_align.clone());
     apply_optional(&mut style.link, patch.link.clone());
 }
@@ -3502,7 +4165,7 @@ mod tests {
     #[test]
     fn command_registry_is_unique_and_engine_owned() {
         let registry = document_command_registry();
-        assert_eq!(registry.len(), 44);
+        assert_eq!(registry.len(), 47);
         let unique = registry
             .iter()
             .map(|descriptor| descriptor.type_id)
@@ -3699,6 +4362,7 @@ mod tests {
                     height: None,
                     cells: vec![
                         TableCell {
+                            images: Vec::new(),
                             id: "cell-a".into(),
                             content: RichText {
                                 text: "first".into(),
@@ -3711,6 +4375,7 @@ mod tests {
                             style: TableCellStyle::default(),
                         },
                         TableCell {
+                            images: Vec::new(),
                             id: "cell-b".into(),
                             content: RichText {
                                 text: "second".into(),
@@ -3745,6 +4410,36 @@ mod tests {
                 placement: Default::default(),
                 caption: String::new(),
             }),
+        }
+    }
+
+    #[test]
+    fn image_restore_and_border_edges_distinguish_missing_null_and_values_on_the_wire() {
+        for json in [
+            serde_json::json!({}),
+            serde_json::json!({"originalAssetId": null}),
+            serde_json::json!({"originalAssetId": "original"}),
+        ] {
+            let patch: ImageBlockPatch = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(patch).unwrap(), json);
+        }
+        for edge in [
+            "top",
+            "right",
+            "bottom",
+            "left",
+            "diagonalDown",
+            "diagonalUp",
+        ] {
+            for value in [
+                serde_json::Value::Null,
+                serde_json::json!({"style": "dashed", "color": "#123abc", "width": 1.5}),
+            ] {
+                let json = serde_json::json!({(edge): value});
+                let patch: TableBorderPatch = serde_json::from_value(json.clone()).unwrap();
+                patch.validate().unwrap();
+                assert_eq!(serde_json::to_value(patch).unwrap(), json);
+            }
         }
     }
 
@@ -3786,6 +4481,7 @@ mod tests {
                             lock_aspect_ratio: true,
                         }),
                         placement: Some(oo_schema::ImagePlacement {
+                            wrap_side: Some(oo_schema::ImageWrapSide::Left),
                             offset_x: 16.0,
                             offset_y: 8.0,
                         }),
@@ -3807,6 +4503,10 @@ mod tests {
         assert!(updated.size.lock_aspect_ratio);
         assert_eq!(updated.placement.offset_x, 16.0);
         assert_eq!(updated.placement.offset_y, 8.0);
+        assert_eq!(
+            updated.placement.wrap_side,
+            Some(oo_schema::ImageWrapSide::Left)
+        );
         assert_eq!(updated.alt, "蓝色数据图表");
         assert_eq!(updated.caption, "图 1：裁剪后的示例");
 
@@ -3817,6 +4517,11 @@ mod tests {
         assert_eq!(reverted.asset_id, "asset-original");
         assert_eq!(reverted.alt, "示例图片");
         assert!(reverted.caption.is_empty());
+        assert!(reverted.placement.wrap_side.is_none());
+        engine.redo().unwrap();
+        assert!(
+            matches!(&engine.model().blocks[0].data, BlockData::Image(image) if image.placement.wrap_side==Some(oo_schema::ImageWrapSide::Left))
+        );
     }
 
     #[test]
@@ -3964,11 +4669,14 @@ mod tests {
         assert_eq!(
             patch.list,
             Some(Some(ListPresentation {
+                continue_previous: false,
+                levels: None,
+                marker: None,
                 kind: ListKind::Ordered,
                 level: 2,
             }))
         );
-        assert_eq!(patch.indent_start, Some(Some(2)));
+        assert_eq!(patch.indent_start, Some(Some(2.0)));
         assert_eq!(patch.indent_end, Some(Some(3.5)));
 
         let clear_batch: DocumentCommandBatch = serde_json::from_value(serde_json::json!({
@@ -3985,6 +4693,328 @@ mod tests {
         };
         assert_eq!(patch.list, Some(None));
         assert_eq!(patch.indent_start, Some(None));
+    }
+
+    #[test]
+    fn outline_overrides_are_reversible_and_independent_of_block_style() {
+        use serde_json::json;
+        let mut engine = engine();
+        let patch = |id: &str, level: Option<u8>| {
+            serde_json::from_value::<DocumentCommand>(
+                json!({"type":"setBlockPresentation","blockId":id,"patch":{"outlineLevel":level}}),
+            )
+            .unwrap()
+        };
+        let mut heading = paragraph("h", "Heading");
+        heading.kind = DocumentBlockKind::Heading { level: 2 };
+        let p = paragraph("p", "Plain");
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![
+                    DocumentCommand::InsertBlock {
+                        block: heading.clone(),
+                        parent_id: None,
+                        index: 0,
+                    },
+                    DocumentCommand::InsertBlock {
+                        block: p.clone(),
+                        parent_id: None,
+                        index: 1,
+                    },
+                    patch("p", Some(9)),
+                    patch("h", Some(0)),
+                ],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        assert_eq!(before.blocks[0].kind, heading.kind);
+        assert_eq!(before.blocks[1].kind, p.kind);
+        let levels = |doc: &DocumentModel| {
+            crate::search::table_of_contents(doc)
+                .into_iter()
+                .map(|i| (i.text, i.level))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(levels(&before), vec![("Plain".to_owned(), 9)]);
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![patch("p", Some(1)), patch("h", Some(10))]
+            })
+            .is_err());
+        assert_eq!(engine.model(), &before);
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![patch("h", None), patch("p", None)],
+            })
+            .unwrap();
+        assert_eq!(levels(engine.model()), vec![("Heading".to_owned(), 2)]);
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &before);
+        engine.redo().unwrap();
+        assert_eq!(levels(engine.model()), vec![("Heading".to_owned(), 2)]);
+    }
+
+    #[test]
+    fn line_alignment_is_independent_reversible_and_rejects_unknown_settings() {
+        use serde_json::json;
+        let mut e = engine();
+        let command = |patch| {
+            serde_json::from_value::<DocumentCommand>(
+                json!({"type":"setBlockPresentation","blockId":"p","patch":patch}),
+            )
+        };
+        assert!(command(json!({"textAlignment":"middle"})).is_err());
+        let mut p = paragraph("p", "Mixed 示例");
+        p.presentation.align = oo_schema::BlockAlignment::Right;
+        e.execute(DocumentCommandBatch {
+            base_revision: 4,
+            commands: vec![
+                DocumentCommand::InsertBlock {
+                    block: p,
+                    parent_id: None,
+                    index: 0,
+                },
+                command(json!({"textAlignment":"center"})).unwrap(),
+            ],
+        })
+        .unwrap();
+        let prior = e.model().clone();
+        assert_eq!(
+            prior.blocks[0].presentation.text_alignment,
+            Some(oo_schema::LineTextAlignment::Center)
+        );
+        assert!(crate::export::export_html(&prior, "x").contains("vertical-align:middle"));
+        for (i, value) in [json!("auto"), json!(null)].into_iter().enumerate() {
+            e.execute(DocumentCommandBatch {
+                base_revision: 5 + i as u64,
+                commands: vec![command(json!({"textAlignment":value})).unwrap()],
+            })
+            .unwrap();
+            assert_eq!(
+                e.model().blocks[0].presentation.text_alignment,
+                (i == 0).then_some(oo_schema::LineTextAlignment::Auto)
+            );
+            assert_eq!(
+                e.model().blocks[0].presentation.align,
+                oo_schema::BlockAlignment::Right
+            );
+        }
+        e.undo().unwrap();
+        e.undo().unwrap();
+        assert_eq!(e.model(), &prior);
+        e.redo().unwrap();
+        assert_eq!(
+            e.model().blocks[0].presentation.text_alignment,
+            Some(oo_schema::LineTextAlignment::Auto)
+        );
+    }
+
+    #[test]
+    fn signed_indents_and_relative_gaps_are_atomic() {
+        use serde_json::json;
+        let mut e = engine();
+        let cmd = |patch| {
+            serde_json::from_value(
+                json!({"type":"setBlockPresentation","blockId":"p","patch":patch}),
+            )
+            .unwrap()
+        };
+        e.execute(DocumentCommandBatch{base_revision:4,commands:vec![
+            DocumentCommand::InsertBlock{block:paragraph("p","First"),parent_id:None,index:0},
+            cmd(json!({"indentStart":-0.5,"indentEnd":1.75,"spacingBefore":{"lineHundredths":125},"spacingAfter":"auto"}))
+        ]}).unwrap();
+        let before = e.model().clone();
+        let html = crate::export::export_html(&before, "test");
+        for css in [
+            "margin-left:-12px",
+            "margin-right:42px",
+            "margin-top:1.25lh",
+            "margin-bottom:0.5em",
+        ] {
+            assert!(html.contains(css), "{html}");
+        }
+        for bad in [
+            json!({"indentStart":-20.1}),
+            json!({"indentEnd":-21}),
+            json!({"spacingBefore":{"lineHundredths":6251}}),
+            json!({"spacingAfter":1001}),
+        ] {
+            assert!(e
+                .execute(DocumentCommandBatch {
+                    base_revision: 5,
+                    commands: vec![cmd(json!({"spacingBefore":4})), cmd(bad)]
+                })
+                .is_err());
+            assert_eq!(e.model(), &before);
+        }
+        e.execute(DocumentCommandBatch{base_revision:5,commands:vec![cmd(json!({"indentStart":null,"indentEnd":null,"spacingBefore":null,"spacingAfter":null}))]}).unwrap();
+        assert_eq!(
+            e.model().blocks[0].presentation,
+            BlockPresentation::default()
+        );
+    }
+
+    #[test]
+    fn physical_spacing_is_atomic_and_resets_to_single() {
+        use serde_json::json;
+        let mut engine = engine();
+        let command = |patch| {
+            serde_json::from_value(
+                json!({"type":"setBlockPresentation","blockId":"p","patch":patch}),
+            )
+            .unwrap()
+        };
+        engine.execute(DocumentCommandBatch{base_revision:4,commands:vec![
+            DocumentCommand::InsertBlock{block:paragraph("p","First"),parent_id:None,index:0},
+            command(json!({"lineHeight":{"rule":"exact","twips":365},"keepNext":true,"widowControl":true,"autoSpaceDigits":false}))
+        ]}).unwrap();
+        let before = engine.model().clone();
+        assert_eq!(before.blocks[0].presentation.keep_next, Some(true));
+        assert!(crate::export::export_html(&before, "spacing")
+            .contains("line-height:18.25pt;break-after:avoid;"));
+        for bad in [
+            json!(0.09),
+            json!({"rule":"atLeast","twips":0}),
+            json!({"rule":"exact","twips":31681}),
+        ] {
+            assert!(engine
+                .execute(DocumentCommandBatch {
+                    base_revision: 5,
+                    commands: vec![
+                        command(json!({"keepNext":false})),
+                        command(json!({"lineHeight":bad}))
+                    ]
+                })
+                .is_err());
+            assert_eq!(engine.model(), &before);
+        }
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![command(json!({"lineHeight":null,"keepNext":null}))],
+            })
+            .unwrap();
+        let p = &engine.model().blocks[0].presentation;
+        assert_eq!(p.line_height, oo_schema::LineHeight::Multiple(1.0));
+        assert_eq!(p.keep_next, None);
+        assert_eq!(p.auto_space_digits, Some(false));
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &before);
+    }
+
+    #[test]
+    fn nine_level_outline_is_one_undoable_presentation_batch() {
+        let mut engine = engine();
+        let mut commands = Vec::new();
+        let mut levels:Vec<_>=(1..=9).map(|k|serde_json::json!({"format":"decimal","pattern":(1..=k).map(|d|format!("%{d}.")).collect::<String>(),"start":1,"indent":0,"textIndent":332,"legal":false,"suffix":"tab","align":"left","bold":false,"italic":false})).collect();
+        levels[0]["format"] = "upperRoman".into();
+        levels[0]["start"] = 4.into();
+        levels[2]["legal"] = true.into();
+        for (i, depth) in [0, 1, 2, 1, 0, 1, 8].iter().enumerate() {
+            let id = format!("nested-{i}");
+            commands.push(DocumentCommand::InsertBlock {
+                block: paragraph(&id, "unmodified"),
+                parent_id: None,
+                index: i,
+            });
+            commands.push(serde_json::from_value(serde_json::json!({"type":"setBlockPresentation","blockId":id,"patch":{"list":{"kind":"ordered","level":depth,"levels":levels}}})).unwrap());
+        }
+        let before = engine.model().clone();
+        let result = engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands,
+            })
+            .unwrap();
+        assert_eq!(result.revision, 5);
+        let positions = crate::lists::positions(engine.model());
+        for (i, expected) in [
+            "IV.",
+            "IV.1.",
+            "4.1.1.",
+            "IV.2.",
+            "V.",
+            "V.1.",
+            "V.1.1.1.1.1.1.1.1.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(positions[format!("nested-{i}").as_str()].label(), *expected);
+        }
+        let snapshot = engine.model().clone();
+        levels[1]["pattern"] = "%3.".into();
+        let invalid=serde_json::from_value(serde_json::json!({"type":"setBlockPresentation","blockId":"nested-0","patch":{"list":{"kind":"ordered","level":0,"levels":levels}}})).unwrap();
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![invalid]
+            })
+            .is_err());
+        assert_eq!(&snapshot, engine.model());
+        engine.undo().unwrap();
+        assert_eq!(&before, engine.model());
+    }
+
+    #[test]
+    fn list_marker_changes_are_atomic_and_preserve_unrelated_paragraph_properties() {
+        let mut engine = engine();
+        let mut block = paragraph("p-1", "one");
+        block.presentation.align = BlockAlignment::Right;
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block,
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let change = |kind, marker| DocumentCommand::SetBlockPresentation {
+            block_id: "p-1".into(),
+            patch: BlockPresentationPatch {
+                list: Some(Some(ListPresentation {
+                    continue_previous: false,
+                    levels: None,
+                    kind,
+                    marker: Some(marker),
+                    level: 2,
+                })),
+                ..Default::default()
+            },
+        };
+        let set = change(ListKind::Ordered, oo_schema::ListMarker::UpperAlpha);
+        let wire = serde_json::to_value(&set).unwrap();
+        assert_eq!(
+            wire["patch"],
+            serde_json::json!({"list":{"kind":"ordered","level":2,"marker":"upperAlpha"}})
+        );
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![serde_json::from_value(wire).unwrap()],
+            })
+            .unwrap();
+        let expected = engine.model().clone();
+        assert_eq!(expected.blocks[0].presentation.align, BlockAlignment::Right);
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![
+                    change(ListKind::Bullet, oo_schema::ListMarker::Diamond),
+                    change(ListKind::Ordered, oo_schema::ListMarker::Star)
+                ]
+            })
+            .is_err());
+        assert_eq!(engine.model(), &expected);
+        engine.undo().unwrap();
+        assert!(engine.model().blocks[0].presentation.list.is_none());
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &expected);
     }
 
     #[test]
@@ -4009,11 +5039,14 @@ mod tests {
                     patch: BlockPresentationPatch {
                         align: Some(Some(BlockAlignment::Center)),
                         list: Some(Some(ListPresentation {
+                            continue_previous: false,
+                            levels: None,
+                            marker: None,
                             kind: ListKind::Ordered,
                             level: 1,
                         })),
-                        indent_start: Some(Some(2)),
-                        line_height: Some(Some(1.5)),
+                        indent_start: Some(Some(2.0)),
+                        line_height: Some(Some(oo_schema::LineHeight::Multiple(1.5))),
                         ..Default::default()
                     },
                 }],
@@ -4024,12 +5057,18 @@ mod tests {
         assert_eq!(
             block.presentation.list,
             Some(ListPresentation {
+                continue_previous: false,
+                levels: None,
+                marker: None,
                 kind: ListKind::Ordered,
                 level: 1,
             })
         );
-        assert_eq!(block.presentation.indent_start, 2);
-        assert_eq!(block.presentation.line_height, 1.5);
+        assert_eq!(block.presentation.indent_start, 2.);
+        assert_eq!(
+            block.presentation.line_height,
+            oo_schema::LineHeight::Multiple(1.5)
+        );
 
         let error = engine.execute(DocumentCommandBatch {
             base_revision: 6,
@@ -4037,7 +5076,7 @@ mod tests {
                 block_id: "p-1".into(),
                 patch: BlockPresentationPatch {
                     align: Some(Some(BlockAlignment::Right)),
-                    indent_start: Some(Some(21)),
+                    indent_start: Some(Some(21.0)),
                     ..Default::default()
                 },
             }],
@@ -4051,6 +5090,397 @@ mod tests {
             engine.model().blocks[0].presentation.align,
             BlockAlignment::Center
         );
+    }
+
+    #[test]
+    fn relative_font_size_keeps_mixed_runs_and_undo_history() {
+        let mut engine = engine();
+        let patch = |start, end, value| DocumentCommand::PatchInlineRange {
+            block_id: "p".into(),
+            range: TextRange { start, end },
+            patch: serde_json::from_value(value).unwrap(),
+        };
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![
+                    DocumentCommand::InsertBlock {
+                        block: paragraph("p", "A🙂中Bc"),
+                        parent_id: None,
+                        index: 0,
+                    },
+                    patch(1, 2, serde_json::json!({"fontSize":10.5,"bold":true})),
+                    patch(2, 3, serde_json::json!({"fontSize":120})),
+                    patch(3, 4, serde_json::json!({"fontSize":512})),
+                ],
+            })
+            .unwrap();
+        let before = engine.model().blocks.clone();
+        for invalid in [
+            serde_json::json!({"fontSizeStep":2}),
+            serde_json::json!({"fontSizeStep":0}),
+            serde_json::json!({"fontSizeStep":-1,"fontSize":null}),
+        ] {
+            assert!(engine
+                .execute(DocumentCommandBatch {
+                    base_revision: 5,
+                    commands: vec![patch(0, 4, invalid)]
+                })
+                .is_err());
+        }
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![patch(0, 4, serde_json::json!({"fontSizeStep":1}))],
+            })
+            .unwrap();
+        let after = engine.model().blocks.clone();
+        let runs = &after[0].content.as_ref().unwrap().runs;
+        assert_eq!(
+            runs.iter().map(|r| r.style.font_size).collect::<Vec<_>>(),
+            [Some(12.0), Some(11.5), Some(121.0), Some(512.0), None]
+        );
+        assert!(runs[1].style.bold);
+        let html = crate::export::export_html(engine.model(), "字号");
+        assert!(html.contains("font-size:11.5pt"));
+        assert!(html.contains("font-size:12pt"));
+        assert!(html.contains("body { font-size: 11pt;"));
+        engine.undo().unwrap();
+        assert_eq!(engine.model().blocks, before);
+        engine.redo().unwrap();
+        assert_eq!(engine.model().blocks, after);
+    }
+
+    #[test]
+    fn shading_is_independent_of_highlight_and_rollback_is_atomic() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("p", "前🙂后"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let patch = |value| DocumentCommand::PatchInlineRange {
+            block_id: "p".into(),
+            range: TextRange { start: 1, end: 2 },
+            patch: serde_json::from_value(value).unwrap(),
+        };
+        let first = patch(serde_json::json!({"shading":"#00aaff"}));
+        assert!(serde_json::to_value(&first).unwrap()["patch"]
+            .get("highlight")
+            .is_none());
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![first, patch(serde_json::json!({"highlight":"#ffff00"}))],
+            })
+            .unwrap();
+        let both = engine.model().clone();
+        let runs = &both.blocks[0].content.as_ref().unwrap().runs;
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].style, InlineStyle::default());
+        assert_eq!(runs[1].style.shading.as_deref(), Some("#00aaff"));
+        assert_eq!(runs[1].style.highlight.as_deref(), Some("#ffff00"));
+        assert_eq!(runs[2].style, InlineStyle::default());
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![
+                    patch(serde_json::json!({"highlight":null})),
+                    patch(serde_json::json!({"shading":"red"}))
+                ]
+            })
+            .is_err());
+        assert_eq!(engine.model().blocks, both.blocks);
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![patch(serde_json::json!({"shading":null}))],
+            })
+            .unwrap();
+        let cleared = engine.model().clone();
+        let style = &cleared.blocks[0].content.as_ref().unwrap().runs[1].style;
+        assert_eq!(style.shading, None);
+        assert_eq!(style.highlight.as_deref(), Some("#ffff00"));
+        engine.undo().unwrap();
+        assert_eq!(engine.model().blocks, both.blocks);
+        engine.redo().unwrap();
+        assert_eq!(engine.model().blocks, cleared.blocks);
+    }
+
+    #[test]
+    fn compound_underlines_and_tenth_point_spacing_survive_history() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("p", "前🙂文后"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        for (index, (name, spacing, scale)) in [
+            ("thick", -50.0, 1),
+            ("dotDash", 0.1, 101),
+            ("dotDotDash", 50.0, 200),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let patch = serde_json::json!({"underline":true,"underlineStyle":name,"letterSpacing":spacing*4.0/3.0,"charScale":scale});
+            engine
+                .execute(DocumentCommandBatch {
+                    base_revision: 5 + index as u64,
+                    commands: vec![DocumentCommand::PatchInlineRange {
+                        block_id: "p".into(),
+                        range: TextRange { start: 1, end: 3 },
+                        patch: serde_json::from_value(patch).unwrap(),
+                    }],
+                })
+                .unwrap();
+            let runs = &engine.model().blocks[0].content.as_ref().unwrap().runs;
+            assert_eq!(runs.len(), 3);
+            assert_eq!(
+                serde_json::to_value(runs[1].style.underline_style).unwrap(),
+                name
+            );
+            assert!((runs[1].style.letter_spacing.unwrap() * 0.75 - spacing as f32).abs() < 0.0001);
+            assert_eq!(runs[1].style.char_scale, Some(scale));
+        }
+        let after = engine.model().clone();
+        engine.undo().unwrap();
+        assert_ne!(engine.model(), &after);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &after);
+    }
+
+    #[test]
+    fn character_metrics_are_range_scoped_tristate_and_undoable() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("p", "前🙂文后"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let patch = |value| DocumentCommand::PatchInlineRange {
+            block_id: "p".into(),
+            range: TextRange { start: 1, end: 3 },
+            patch: serde_json::from_value(value).unwrap(),
+        };
+        let first = patch(
+            serde_json::json!({"underline":true,"underlineStyle":"wavy","doubleStrike":true,"strikethrough":true,"fontCaps":"smallCaps","underlineColor":"#2674ff","letterSpacing":-0.5,"charScale":120}),
+        );
+        let wire = serde_json::to_value(&first).unwrap();
+        assert!(wire["patch"].get("italic").is_none());
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![first],
+            })
+            .unwrap();
+        let styled = engine.model().clone();
+        let runs = &styled.blocks[0].content.as_ref().unwrap().runs;
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].style, InlineStyle::default());
+        assert_eq!(runs[1].style.char_scale, Some(120));
+        assert!(runs[1].style.double_strike);
+        assert_eq!(
+            runs[1].style.font_caps,
+            Some(oo_schema::FontCaps::SmallCaps)
+        );
+        assert_eq!(runs[1].style.underline_color.as_deref(), Some("#2674ff"));
+        assert_eq!(runs[1].style.letter_spacing, Some(-0.5));
+        assert_eq!(
+            runs[1].style.underline_style,
+            Some(oo_schema::UnderlineStyle::Wavy)
+        );
+        assert_eq!(runs[2].style, InlineStyle::default());
+        for bad in [
+            serde_json::json!({"underlineColor":"bad"}),
+            serde_json::json!({"letterSpacing":129}),
+            serde_json::json!({"letterSpacing":-129}),
+            serde_json::json!({"charScale":0}),
+        ] {
+            assert!(engine
+                .execute(DocumentCommandBatch {
+                    base_revision: 6,
+                    commands: vec![patch(serde_json::json!({"bold":true})), patch(bad)]
+                })
+                .is_err());
+            assert_eq!(engine.model().blocks, styled.blocks);
+        }
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![patch(
+                    serde_json::json!({"letterSpacing":null,"underline":false,"strikethrough":false,"fontCaps":null}),
+                )],
+            })
+            .unwrap();
+        let cleared = engine.model().clone();
+        let style = &cleared.blocks[0].content.as_ref().unwrap().runs[1].style;
+        assert_eq!(style.letter_spacing, None);
+        assert_eq!(style.underline_style, None);
+        assert!(!style.double_strike);
+        assert_eq!(style.underline_color, None);
+        assert_eq!(style.font_caps, None);
+        assert_eq!(style.char_scale, Some(120));
+        engine.undo().unwrap();
+        assert_eq!(engine.model().blocks, styled.blocks);
+        engine.redo().unwrap();
+        assert_eq!(engine.model().blocks, cleared.blocks);
+    }
+
+    #[test]
+    fn enclosure_keeps_source_scalars_and_other_marks_through_clear_and_undo() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("p", "😀21后"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let patch = |value| DocumentCommand::PatchInlineRange {
+            block_id: "p".into(),
+            range: TextRange { start: 1, end: 3 },
+            patch: serde_json::from_value(value).unwrap(),
+        };
+        assert!(serde_json::from_value::<InlineStylePatch>(
+            serde_json::json!({"enclosure":{"shape":"unknown","size":"shrink"}})
+        )
+        .is_err());
+        engine.execute(DocumentCommandBatch{base_revision:5,commands:vec![patch(serde_json::json!({"bold":true,"enclosure":{"shape":"diamond","size":"enlarge","pair":true}}))]}).unwrap();
+        let before = engine.model().clone();
+        let content = before.blocks[0].content.as_ref().unwrap();
+        assert_eq!(content.text, "😀21后");
+        assert_eq!(
+            content.runs[1].style.enclosure.unwrap().shape,
+            oo_schema::EnclosureShape::Diamond
+        );
+        assert!(content.runs[1].style.enclosure.unwrap().pair);
+        assert!(
+            content.runs[0].style.enclosure.is_none() && content.runs[2].style.enclosure.is_none()
+        );
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![patch(serde_json::json!({"enclosure":null}))],
+            })
+            .unwrap();
+        let current = engine.model();
+        let style = &current.blocks[0].content.as_ref().unwrap().runs[1].style;
+        assert!(style.bold && style.enclosure.is_none());
+        engine.undo().unwrap();
+        assert_eq!(engine.model().blocks, before.blocks);
+    }
+
+    #[test]
+    fn phonetic_sequence_validates_offsets_and_keeps_unselected_glyphs() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("p", "前银🙂行后"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let batch = |readings| DocumentCommandBatch {
+            base_revision: 5,
+            commands: vec![DocumentCommand::PatchInlineRange {
+                block_id: "p".into(),
+                range: TextRange { start: 1, end: 4 },
+                patch: serde_json::from_value(serde_json::json!({"phoneticReadings":readings}))
+                    .unwrap(),
+            }],
+        };
+        assert!(engine
+            .execute(batch(serde_json::json!(["yín", "háng"])))
+            .is_err());
+        assert!(engine
+            .execute(batch(serde_json::json!(["yín", null, "h ang"])))
+            .is_err());
+        engine
+            .execute(batch(serde_json::json!(["yín", null, "háng"])))
+            .unwrap();
+        let model = engine.model();
+        let runs = &model.blocks[0].content.as_ref().unwrap().runs;
+        assert_eq!(
+            runs.iter()
+                .map(|r| r.style.phonetic.as_deref())
+                .collect::<Vec<_>>(),
+            vec![None, Some("yín"), None, Some("háng"), None]
+        );
+    }
+
+    #[test]
+    fn phonetic_patches_keep_scalar_ranges_and_undo_as_one_transaction() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("p", "🍐银行!"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let patch = |start, value| DocumentCommand::PatchInlineRange {
+            block_id: "p".into(),
+            range: TextRange {
+                start,
+                end: start + 1,
+            },
+            patch: serde_json::from_value(value).unwrap(),
+        };
+        let first = patch(1, serde_json::json!({"bold":true,"phonetic":"yín"}));
+        for bad in ["", "a b", "\u{0085}", &"a".repeat(25)] {
+            assert!(engine
+                .execute(DocumentCommandBatch {
+                    base_revision: 5,
+                    commands: vec![first.clone(), patch(2, serde_json::json!({"phonetic":bad}))],
+                })
+                .is_err());
+        }
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![first, patch(2, serde_json::json!({"phonetic":"háng"}))],
+            })
+            .unwrap();
+        let annotated = engine.model().clone();
+        let rich = annotated.blocks[0].content.as_ref().unwrap();
+        assert_eq!(rich.text, "🍐银行!");
+        assert_eq!(rich.runs[2].style.phonetic.as_deref(), Some("háng"));
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 6,
+                commands: vec![patch(1, serde_json::json!({"phonetic":null}))],
+            })
+            .unwrap();
+        let cleared = engine.model().clone();
+        let style = &cleared.blocks[0].content.as_ref().unwrap().runs[1].style;
+        assert!(style.bold && style.phonetic.is_none());
+        engine.undo().unwrap();
+        assert_eq!(engine.model().blocks, annotated.blocks);
     }
 
     #[test]
@@ -4131,6 +5561,58 @@ mod tests {
     }
 
     #[test]
+    fn table_image_edits_are_atomic_and_undoable() {
+        let mut engine = engine();
+        let mut block = table("table-1");
+        let BlockData::Table(t) = &mut block.data else {
+            unreachable!()
+        };
+        let cell = &mut t.rows[0].cells[0];
+        let picture = |id: &str| oo_schema::TableCellImage {
+            asset_id: id.into(),
+            alt: String::new(),
+            width: None,
+            height: None,
+        };
+        cell.content = RichText {
+            text: "甲\u{fffc}\u{fffc}".into(),
+            runs: vec![],
+        };
+        cell.images = vec![picture("first"), picture("second")];
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block,
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let initial = engine.model().clone();
+        let edit = |images| DocumentCommandBatch {
+            base_revision: 5,
+            commands: vec![DocumentCommand::ReplaceTableCellText {
+                block_id: "table-1".into(),
+                row_id: "row-a".into(),
+                cell_id: "cell-a".into(),
+                content: RichText {
+                    text: "🙂\u{fffc}".into(),
+                    runs: vec![],
+                },
+                images,
+            }],
+        };
+        assert!(engine.execute(edit(None)).is_err());
+        assert_eq!(initial, engine.model().clone());
+        engine.execute(edit(Some(vec![picture("second")]))).unwrap();
+        let edited = engine.model().clone();
+        assert!(edited.blocks.iter().any(|b|matches!(&b.data,BlockData::Table(t) if t.rows[0].cells[0].images==[picture("second")])));
+        engine.undo().unwrap();
+        assert_eq!(initial, engine.model().clone());
+    }
+
+    #[test]
     fn format_table_cells_persists_row_and_cell_presentation_through_the_engine() {
         let mut engine = engine();
         engine
@@ -4179,6 +5661,27 @@ mod tests {
     }
 
     #[test]
+    fn clear_format_patch_resets_all_presentation_but_keeps_the_link() {
+        let mut style: InlineStyle = serde_json::from_value(serde_json::json!({
+            "bold":true,"italic":true,"underline":true,"underlineStyle":"wavy","letterSpacing":1.5,
+            "charScale":85,"strikethrough":true,"fontFamily":"Arial","westernFontFamily":"Georgia","fontSize":28,"color":"#ff0000",
+            "highlight":"#ffff00","shading":"#eeeeee","verticalAlign":"superscript",
+            "link":{"type":"external","url":"https://example.com"}
+        })).unwrap();
+        let link = style.link.clone();
+        let patch = InlineStylePatch::clear_format();
+        patch.validate().unwrap();
+        apply_inline_style_patch(&mut style, &patch);
+        assert_eq!(
+            style,
+            InlineStyle {
+                link,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
     fn table_inline_format_supports_tri_state_clear_and_atomic_history() {
         let mut engine = engine();
         engine
@@ -4193,7 +5696,7 @@ mod tests {
             .unwrap();
         let set: DocumentCommand = serde_json::from_value(serde_json::json!({
             "type": "formatTableCells", "blockId": "table-1", "selection": { "kind": "all" },
-            "patch": { "textAttrs": { "bold": true, "fontFamily": "Arial", "fontSize": 24, "color": "#ff0000", "highlight": "#ffff00", "verticalAlign": "superscript" }, "fillColor": "#eeeeee" }
+            "patch": { "textAttrs": { "bold": true, "fontFamily": "Arial", "westernFontFamily":"Georgia", "fontSize": 24, "color": "#ff0000", "highlight": "#ffff00", "verticalAlign": "superscript" }, "fillColor": "#eeeeee" }
         })).unwrap();
         engine
             .execute(DocumentCommandBatch {
@@ -4211,9 +5714,16 @@ mod tests {
                 .vertical_align,
             Some(VerticalAlign::Superscript)
         );
+        assert_eq!(
+            styled_table.rows[0].cells[0].content.runs[0]
+                .style
+                .western_font_family
+                .as_deref(),
+            Some("Georgia")
+        );
         let clear: DocumentCommand = serde_json::from_value(serde_json::json!({
             "type": "formatTableCells", "blockId": "table-1", "selection": { "kind": "all" },
-            "patch": { "textAttrs": { "bold": null, "fontFamily": null, "fontSize": null, "color": null, "highlight": null, "verticalAlign": null }, "fillColor": null }
+            "patch": { "textAttrs": { "bold": null, "fontFamily": null, "westernFontFamily":null, "fontSize": null, "color": null, "highlight": null, "verticalAlign": null }, "fillColor": null }
         })).unwrap();
         engine
             .execute(DocumentCommandBatch {
@@ -4281,6 +5791,7 @@ mod tests {
             .execute(DocumentCommandBatch {
                 base_revision: 10,
                 commands: vec![DocumentCommand::ReplaceTableCellText {
+                    images: None,
                     block_id: "table-1".into(),
                     row_id: "row-a".into(),
                     cell_id: "cell-b".into(),
@@ -4338,6 +5849,7 @@ mod tests {
                     base_revision: 5,
                     commands: vec![
                         DocumentCommand::ReplaceTableCellText {
+                            images: None,
                             block_id: "table-1".into(),
                             row_id: "row-a".into(),
                             cell_id: "cell-b".into(),
@@ -4372,6 +5884,7 @@ mod tests {
             .execute(DocumentCommandBatch {
                 base_revision: 5,
                 commands: vec![DocumentCommand::ReplaceTableCellText {
+                    images: None,
                     block_id: "table-1".into(),
                     row_id: "row-a".into(),
                     cell_id: "cell-b".into(),
@@ -4492,10 +6005,7 @@ mod tests {
                         row_id: "row-a".into(),
                         cell_id: "cell-b".into(),
                     },
-                    patch: TableBorderPatch {
-                        top: Some(None),
-                        ..TableBorderPatch::default()
-                    },
+                    patch: serde_json::from_value(serde_json::json!({"top": null})).unwrap(),
                 }],
             })
             .unwrap();
@@ -4551,11 +6061,13 @@ mod tests {
             height: None,
             cells: vec![
                 TableCell {
+                    images: Vec::new(),
                     id: "cell-c".into(),
                     content: RichText::default(),
                     style: TableCellStyle::default(),
                 },
                 TableCell {
+                    images: Vec::new(),
                     id: "cell-d".into(),
                     content: RichText::default(),
                     style: TableCellStyle::default(),
@@ -4660,11 +6172,13 @@ mod tests {
                             height: None,
                             cells: vec![
                                 TableCell {
+                                    images: Vec::new(),
                                     id: "cell-c".into(),
                                     content: RichText::default(),
                                     style: TableCellStyle::default(),
                                 },
                                 TableCell {
+                                    images: Vec::new(),
                                     id: "cell-d".into(),
                                     content: RichText::default(),
                                     style: TableCellStyle::default(),
@@ -4681,11 +6195,13 @@ mod tests {
                         },
                         cells: vec![
                             TableCell {
+                                images: Vec::new(),
                                 id: "cell-e".into(),
                                 content: RichText::default(),
                                 style: TableCellStyle::default(),
                             },
                             TableCell {
+                                images: Vec::new(),
                                 id: "cell-f".into(),
                                 content: RichText::default(),
                                 style: TableCellStyle::default(),
@@ -4913,6 +6429,7 @@ mod tests {
             width: None,
         });
         table.rows[0].cells.push(TableCell {
+            images: Vec::new(),
             id: "cell-c".into(),
             content: RichText::default(),
             style: TableCellStyle::default(),
@@ -5145,6 +6662,60 @@ mod tests {
     }
 
     #[test]
+    fn deep_headings_are_atomic_and_filterable_in_the_directory() {
+        let mut engine = engine();
+        let mut commands = vec![];
+        for level in 7..=9 {
+            let id = format!("heading-{level}");
+            commands.push(DocumentCommand::InsertBlock {
+                block: paragraph(&id, "分节"),
+                parent_id: None,
+                index: usize::from(level - 7),
+            });
+            commands.push(DocumentCommand::ConvertBlock {
+                block_id: id,
+                kind: DocumentBlockKind::Heading { level },
+            });
+        }
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands,
+            })
+            .unwrap();
+        let toc = export::TocSettings::from_raw(&Value::Null);
+        assert_eq!(
+            toc.items(engine.model())
+                .map(|entry| entry.level)
+                .collect::<Vec<_>>(),
+            [7, 8, 9]
+        );
+        assert_eq!(
+            export::TocSettings::from_raw(&serde_json::json!({"maxLevel":8}))
+                .items(engine.model())
+                .count(),
+            2
+        );
+        let before = engine.model().clone();
+        let commands = [1, 10]
+            .into_iter()
+            .map(|level| DocumentCommand::ConvertBlock {
+                block_id: format!("heading-{}", if level == 1 { 7 } else { 9 }),
+                kind: DocumentBlockKind::Heading { level },
+            })
+            .collect();
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands
+            })
+            .is_err());
+        assert_eq!(engine.model(), &before);
+        engine.undo().unwrap();
+        assert!(engine.model().blocks.is_empty());
+    }
+
+    #[test]
     fn paragraph_and_inline_presentation_patches_cover_typed_style_fields() {
         let mut engine = engine();
         engine
@@ -5206,6 +6777,166 @@ mod tests {
                 .vertical_align,
             Some(VerticalAlign::Superscript)
         );
+    }
+
+    #[test]
+    fn tab_stops_and_default_change_atomically_and_reject_invalid_positions() {
+        use oo_schema::{ParagraphTabStop, TabAlignment, TabLeader};
+        let doc = DocumentModel {
+            root: vec!["p".into()],
+            blocks: vec![paragraph("p", "费\t3.50")],
+            ..Default::default()
+        };
+        let mut engine = DocumentEngine::new(doc.clone(), 1).unwrap();
+        let batch = |positions: Vec<u16>, interval| DocumentCommandBatch {
+            base_revision: 1,
+            commands: vec![
+                DocumentCommand::SetDefaultTabStop {
+                    twips: Some(interval),
+                },
+                DocumentCommand::SetBlockPresentation {
+                    block_id: "p".into(),
+                    patch: BlockPresentationPatch {
+                        tab_stops: Some(Some(
+                            positions
+                                .into_iter()
+                                .map(|position_twips| ParagraphTabStop {
+                                    position_twips,
+                                    align: TabAlignment::Decimal,
+                                    leader: TabLeader::Dot,
+                                })
+                                .collect(),
+                        )),
+                        ..Default::default()
+                    },
+                },
+            ],
+        };
+        for positions in [
+            vec![0],
+            vec![500, 500],
+            vec![400, 200],
+            vec![31681],
+            (1..=65).collect(),
+        ] {
+            assert!(engine.execute(batch(positions, 720)).is_err());
+            assert_eq!(engine.model(), &doc);
+        }
+        assert!(engine.execute(batch(vec![500], 0)).is_err());
+        engine.execute(batch(vec![1440, 2880], 720)).unwrap();
+        let saved = engine.model().clone();
+        assert_eq!(saved.page_semantics.default_tab_stop_twips, Some(720));
+        assert_eq!(saved.blocks[0].presentation.tab_stops.len(), 2);
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &doc);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &saved);
+    }
+
+    #[test]
+    fn grid_and_both_overrides_are_one_undoable_transaction() {
+        let model = DocumentModel {
+            root: vec!["p".into()],
+            blocks: vec![paragraph("p", "中AB")],
+            ..Default::default()
+        };
+        let mut engine = DocumentEngine::new(model.clone(), 4).unwrap();
+        let batch = |pitch| DocumentCommandBatch {
+            base_revision: 4,
+            commands: vec![
+                DocumentCommand::SetBlockPresentation {
+                    block_id: "p".into(),
+                    patch: BlockPresentationPatch {
+                        snap_to_grid: Some(Some(false)),
+                        ..Default::default()
+                    },
+                },
+                DocumentCommand::PatchInlineRange {
+                    block_id: "p".into(),
+                    range: TextRange { start: 1, end: 3 },
+                    patch: InlineStylePatch {
+                        snap_to_grid: Some(Some(false)),
+                        ..Default::default()
+                    },
+                },
+                DocumentCommand::SetPageSetup {
+                    page_setup: Some(oo_schema::PageSetup {
+                        width: 600.,
+                        height: 800.,
+                        margin_left: 72.,
+                        margin_top: 72.,
+                        margin_right: 72.,
+                        margin_bottom: 72.,
+                        grid: Some(oo_schema::DocumentGrid {
+                            line_pitch_twips: Some(pitch),
+                            char_space: Some(8192),
+                        }),
+                    }),
+                },
+            ],
+        };
+        assert!(engine.execute(batch(0)).is_err());
+        assert_eq!(engine.model(), &model);
+        engine.execute(batch(480)).unwrap();
+        let p = engine.read_block("p").unwrap();
+        assert_eq!(p.presentation.snap_to_grid, Some(false));
+        assert!(p
+            .content
+            .as_ref()
+            .unwrap()
+            .runs
+            .iter()
+            .any(|r| r.start == 1 && r.style.snap_to_grid == Some(false)));
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &model);
+    }
+
+    #[test]
+    fn western_font_patch_inherits_clears_and_undoes() {
+        let mut engine = engine();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: paragraph("mixed", "中Ab文"),
+                    parent_id: None,
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        let patch = |base_revision, family: Option<&str>| DocumentCommandBatch {
+            base_revision,
+            commands: vec![DocumentCommand::PatchInlineRange {
+                block_id: "mixed".into(),
+                range: TextRange { start: 1, end: 3 },
+                patch: InlineStylePatch {
+                    western_font_family: Some(family.map(String::from)),
+                    ..Default::default()
+                },
+            }],
+        };
+        let runs = |engine: &DocumentEngine| {
+            engine
+                .read_block("mixed")
+                .unwrap()
+                .content
+                .as_ref()
+                .unwrap()
+                .runs
+                .clone()
+        };
+        assert!(engine.execute(patch(5, Some(" "))).is_err());
+        engine.execute(patch(5, Some("Arial"))).unwrap();
+        let saved = runs(&engine);
+        assert!(saved.iter().any(|r| r.start == 1
+            && r.end == 3
+            && r.style.western_font_family.as_deref() == Some("Arial")));
+        engine.execute(patch(6, None)).unwrap();
+        assert!(runs(&engine)
+            .iter()
+            .all(|r| r.style.western_font_family.is_none()));
+        engine.undo().unwrap();
+        assert_eq!(runs(&engine), saved);
     }
 
     #[test]
@@ -5679,6 +7410,91 @@ mod tests {
     }
 
     #[test]
+    fn custom_columns_validate_before_commit_and_undo() {
+        let mut engine = engine();
+        let set = |widths, gap_twips| DocumentCommandBatch {
+            base_revision: 4,
+            commands: vec![DocumentCommand::SetPageAppearance {
+                appearance: Some(oo_schema::DocumentPageAppearance {
+                    columns: oo_schema::PageColumns::Custom(oo_schema::CustomColumns {
+                        widths,
+                        gap_twips,
+                        separator: false,
+                    }),
+                    shading: "#FFFFFF".into(),
+                    watermark: None,
+                }),
+            }],
+        };
+        for batch in [
+            set([20, 70, 0], 200),
+            set([5, 55, 40], 200),
+            set([25, 75, 0], 1441),
+        ] {
+            assert!(engine.execute(batch).is_err());
+            assert!(engine.model().page_semantics.appearance.is_none());
+        }
+        engine.execute(set([20, 30, 50], 360)).unwrap();
+        assert!(engine.model().page_semantics.appearance.is_some());
+        engine.undo().unwrap();
+        assert!(engine.model().page_semantics.appearance.is_none());
+    }
+
+    #[test]
+    fn page_appearance_is_atomic_projected_and_undoable() {
+        use oo_schema::{DocumentPageAppearance, DocumentWatermark, PageColumns, WatermarkDensity};
+        let mut engine = engine();
+        let style = DocumentPageAppearance {
+            columns: PageColumns::Left,
+            shading: "#EDF7EE".into(),
+            watermark: Some(DocumentWatermark {
+                text: "审阅 & 核对".into(),
+                density: WatermarkDensity::Dense,
+                color: "#168053".into(),
+                opacity: 0.18,
+            }),
+        };
+        let command = |style| DocumentCommand::SetPageAppearance {
+            appearance: Some(style),
+        };
+        let result = engine
+            .execute(DocumentCommandBatch {
+                base_revision: 4,
+                commands: vec![command(style.clone())],
+            })
+            .unwrap();
+        assert!(
+            matches!(&result.mutations[..], [Mutation::SetPageSemantics{after, ..}] if after.appearance.as_ref()==Some(&style))
+        );
+        assert_eq!(
+            print_projection::document_print_projection(engine.model(), 5).sections[0]
+                .appearance
+                .as_ref(),
+            Some(&style)
+        );
+        let mut invalid = style.clone();
+        invalid.watermark.as_mut().unwrap().opacity = 0.8;
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 5,
+                commands: vec![
+                    DocumentCommand::SetPageAppearance { appearance: None },
+                    command(invalid)
+                ]
+            })
+            .is_err());
+        assert_eq!(engine.revision(), 5);
+        assert_eq!(
+            engine.model().page_semantics.appearance.as_ref(),
+            Some(&style)
+        );
+        engine.undo().unwrap();
+        assert!(engine.model().page_semantics.appearance.is_none());
+        engine.redo().unwrap();
+        assert_eq!(engine.model().page_semantics.appearance, Some(style));
+    }
+
+    #[test]
     fn failed_batch_is_atomic_and_revision_is_checked() {
         let mut engine = engine();
         let error = engine
@@ -6092,6 +7908,8 @@ mod tests {
                 commands: vec![
                     DocumentCommand::UpsertSection {
                         section: DocumentSection {
+                            break_type: None,
+                            columns: None,
                             id: "section-1".into(),
                             start_block_id: "p-1".into(),
                             page_setup: None,
@@ -6175,6 +7993,9 @@ mod tests {
                     },
                     DocumentCommand::UpsertCaption {
                         caption: DocumentCaption {
+                            chapter_level: None,
+                            chapter_separator: None,
+                            hide_label: false,
                             id: "caption-ref".into(),
                             block_id: "caption".into(),
                             target_block_id: first.clone(),
@@ -6238,5 +8059,392 @@ mod tests {
         .is_none());
         engine.undo().unwrap();
         assert_eq!(engine.model(), &after);
+    }
+
+    #[test]
+    fn textbox_updates_are_one_reversible_shape_transaction() {
+        let mut engine = DocumentEngine::new(DocumentModel::empty(), 0).unwrap();
+        let frame = |label: &str, x: u32| BlockExtension {
+            type_id: "oo.shape".into(),
+            raw: serde_json::json!({"shapeKind":"rectangle","textBox":true,"vertical":true,"label":label,"offsetX":x,"align":"left"}),
+        };
+        let block = DocumentBlock {
+            id: "text-box".into(),
+            kind: DocumentBlockKind::Extension {
+                type_id: "oo.shape".into(),
+            },
+            presentation: Default::default(),
+            content: None,
+            children: vec![],
+            data: BlockData::Extension(frame("", 0)),
+        };
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 0,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block,
+                    parent_id: None,
+                    index: 1,
+                }],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        let mut edited = frame("第一行\n第二行", 0);
+        edited.raw["wrapSide"] = "left".into();
+        edited.raw["textWarp"] = "textWave1".into();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 1,
+                commands: vec![
+                    DocumentCommand::MoveBlock {
+                        block_id: "text-box".into(),
+                        parent_id: None,
+                        index: 0,
+                    },
+                    DocumentCommand::SetExtensionData {
+                        block_id: "text-box".into(),
+                        data: edited.clone(),
+                    },
+                ],
+            })
+            .unwrap();
+        let after = engine.model().clone();
+        assert_eq!(after.root[0], "text-box");
+        assert!(crate::export::export_html(&after, "示例").contains("data-text-warp=\"textWave1\""));
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &before);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &after);
+    }
+
+    #[test]
+    fn protected_prompt_styles_have_scalar_ranges_and_atomic_history() {
+        let mut engine = DocumentEngine::new(DocumentModel::empty(), 0).unwrap();
+        let data = |end: usize| BlockExtension {
+            type_id: "oo.control".into(),
+            raw: serde_json::json!({"controlKind":"prompt","value":"项🙂A","promptRunsV1":[
+                {"start":0,"end":2,"style":{"bold":true}},
+                {"start":2,"end":end,"style":{"fontFamily":"Arial"}}
+            ]}),
+        };
+        let block = DocumentBlock {
+            id: "prompt".into(),
+            kind: DocumentBlockKind::Extension {
+                type_id: "oo.control".into(),
+            },
+            presentation: BlockPresentation::default(),
+            content: None,
+            children: vec![],
+            data: BlockData::Extension(BlockExtension {
+                type_id: "oo.control".into(),
+                raw: serde_json::json!({"controlKind":"prompt","value":""}),
+            }),
+        };
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 0,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block,
+                    parent_id: None,
+                    index: 1,
+                }],
+            })
+            .unwrap();
+        let before = engine.model().clone();
+        let set = |end| DocumentCommand::SetExtensionData {
+            block_id: "prompt".into(),
+            data: data(end),
+        };
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 1,
+                commands: vec![set(3), set(4)]
+            })
+            .is_err());
+        assert_eq!(engine.model(), &before);
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 1,
+                commands: vec![set(3)],
+            })
+            .unwrap();
+        let after = engine.model().clone();
+        let html = crate::export::export_html(&after, "控件");
+        assert!(html.contains("Arial") && html.contains("项🙂"));
+        engine.undo().unwrap();
+        assert_eq!(engine.model(), &before);
+        engine.redo().unwrap();
+        assert_eq!(engine.model(), &after);
+    }
+
+    #[test]
+    fn set_extension_data_updates_extension_atomically_and_supports_undo() {
+        let mut engine = DocumentEngine::new(DocumentModel::empty(), 0).unwrap();
+        let formula = DocumentBlock {
+            id: "formula-1".into(),
+            kind: DocumentBlockKind::Extension {
+                type_id: "oo.formula".into(),
+            },
+            presentation: BlockPresentation::default(),
+            content: None,
+            children: Vec::new(),
+            data: BlockData::Extension(BlockExtension {
+                type_id: "oo.formula".into(),
+                raw: serde_json::json!({ "latex": "a^2 + b^2 = c^2" }),
+            }),
+        };
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 0,
+                commands: vec![DocumentCommand::InsertBlock {
+                    block: formula,
+                    parent_id: None,
+                    index: 1,
+                }],
+            })
+            .unwrap();
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 1,
+                commands: vec![DocumentCommand::SetExtensionData {
+                    block_id: "formula-1".into(),
+                    data: BlockExtension {
+                        type_id: "oo.formula".into(),
+                        raw: serde_json::json!({ "latex": "E = mc^2" }),
+                    },
+                }],
+            })
+            .unwrap();
+        let updated = engine.store.block("formula-1").unwrap();
+        assert_eq!(
+            updated.data,
+            BlockData::Extension(BlockExtension {
+                type_id: "oo.formula".into(),
+                raw: serde_json::json!({ "latex": "E = mc^2" }),
+            })
+        );
+        // Mismatched typeId must fail atomically
+        assert!(engine
+            .execute(DocumentCommandBatch {
+                base_revision: 2,
+                commands: vec![DocumentCommand::SetExtensionData {
+                    block_id: "formula-1".into(),
+                    data: BlockExtension {
+                        type_id: "oo.toc".into(),
+                        raw: serde_json::json!({}),
+                    },
+                }],
+            })
+            .is_err());
+        engine.undo().unwrap();
+        let reverted = engine.store.block("formula-1").unwrap();
+        assert_eq!(
+            reverted.data,
+            BlockData::Extension(BlockExtension {
+                type_id: "oo.formula".into(),
+                raw: serde_json::json!({ "latex": "a^2 + b^2 = c^2" }),
+            })
+        );
+    }
+
+    #[test]
+    fn delete_block_cascades_notes_and_sections_and_supports_undo_redo() {
+        let mut model = DocumentModel::empty();
+        model.root = vec!["block-1".into(), "block-2".into(), "callout-1".into()];
+        model.blocks = vec![
+            paragraph("block-1", "First paragraph"),
+            paragraph("block-2", "Second paragraph"),
+            DocumentBlock {
+                id: "callout-1".into(),
+                kind: DocumentBlockKind::Callout,
+                presentation: BlockPresentation::default(),
+                content: None,
+                children: vec!["nested-1".into()],
+                data: BlockData::None,
+            },
+            paragraph("nested-1", "Nested child"),
+        ];
+        model.page_semantics.sections.push(DocumentSection {
+            break_type: None,
+            columns: None,
+            id: "section-1".into(),
+            start_block_id: "block-1".into(),
+            page_setup: None,
+            header: None,
+            footer: None,
+            page_numbering: None,
+        });
+        model.page_semantics.footnotes.push(DocumentNote {
+            id: "fn-root".into(),
+            anchor: oo_schema::DocumentTextAnchor {
+                block_id: "block-1".into(),
+                row_id: None,
+                cell_id: None,
+                start: 0,
+                end: 5,
+            },
+            content: vec![RichText {
+                text: "root footnote".into(),
+                runs: Vec::new(),
+            }],
+        });
+        model.page_semantics.footnotes.push(DocumentNote {
+            id: "fn-nested".into(),
+            anchor: oo_schema::DocumentTextAnchor {
+                block_id: "nested-1".into(),
+                row_id: None,
+                cell_id: None,
+                start: 0,
+                end: 6,
+            },
+            content: vec![RichText {
+                text: "nested footnote".into(),
+                runs: Vec::new(),
+            }],
+        });
+        model.page_semantics.endnotes.push(DocumentNote {
+            id: "en-root".into(),
+            anchor: oo_schema::DocumentTextAnchor {
+                block_id: "block-1".into(),
+                row_id: None,
+                cell_id: None,
+                start: 0,
+                end: 0,
+            },
+            content: vec![RichText {
+                text: "root endnote".into(),
+                runs: Vec::new(),
+            }],
+        });
+        let mut engine = DocumentEngine::new(model, 0).unwrap();
+
+        // Deleting block-1 removes its footnote & endnote and shifts section-1 to block-2.
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 0,
+                commands: vec![DocumentCommand::DeleteBlock {
+                    block_id: "block-1".into(),
+                }],
+            })
+            .unwrap();
+        assert_eq!(engine.model().root, vec!["block-2", "callout-1"]);
+        assert_eq!(engine.model().page_semantics.footnotes.len(), 1);
+        assert_eq!(engine.model().page_semantics.footnotes[0].id, "fn-nested");
+        assert!(engine.model().page_semantics.endnotes.is_empty());
+        assert_eq!(
+            engine.model().page_semantics.sections[0].start_block_id,
+            "block-2"
+        );
+        assert!(engine.model().validate().is_ok());
+
+        // Deleting callout-1 also removes fn-nested anchored on its child nested-1.
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 1,
+                commands: vec![DocumentCommand::DeleteBlock {
+                    block_id: "callout-1".into(),
+                }],
+            })
+            .unwrap();
+        assert!(engine.model().page_semantics.footnotes.is_empty());
+        assert!(engine.model().validate().is_ok());
+
+        // Undo both deletions and confirm notes & section start come back intact.
+        engine.undo().unwrap();
+        assert_eq!(engine.model().page_semantics.footnotes.len(), 1);
+        assert_eq!(engine.model().page_semantics.footnotes[0].id, "fn-nested");
+        engine.undo().unwrap();
+        assert_eq!(engine.model().root, vec!["block-1", "block-2", "callout-1"]);
+        assert_eq!(engine.model().page_semantics.footnotes.len(), 2);
+        assert_eq!(engine.model().page_semantics.endnotes.len(), 1);
+        assert_eq!(
+            engine.model().page_semantics.sections[0].start_block_id,
+            "block-1"
+        );
+        assert!(engine.model().validate().is_ok());
+
+        // Redo repeatedly to confirm idempotent journal replay.
+        engine.redo().unwrap();
+        assert_eq!(engine.model().root, vec!["block-2", "callout-1"]);
+        assert!(engine.model().page_semantics.endnotes.is_empty());
+        assert_eq!(
+            engine.model().page_semantics.sections[0].start_block_id,
+            "block-2"
+        );
+        engine.undo().unwrap();
+        assert_eq!(
+            engine.model().page_semantics.sections[0].start_block_id,
+            "block-1"
+        );
+        assert!(engine.model().validate().is_ok());
+    }
+
+    #[test]
+    fn delete_block_batch_with_explicit_delete_note_is_idempotent_and_text_shortening_clamps_anchors(
+    ) {
+        let mut model = DocumentModel::empty();
+        model.root = vec!["block-1".into(), "block-2".into()];
+        model.blocks = vec![
+            paragraph("block-1", "Hello world"),
+            paragraph("block-2", "Keep me"),
+        ];
+        model.page_semantics.footnotes.push(DocumentNote {
+            id: "fn-1".into(),
+            anchor: oo_schema::DocumentTextAnchor {
+                block_id: "block-1".into(),
+                row_id: None,
+                cell_id: None,
+                start: 6,
+                end: 11,
+            },
+            content: vec![RichText {
+                text: "note 1".into(),
+                runs: Vec::new(),
+            }],
+        });
+        let mut engine = DocumentEngine::new(model, 0).unwrap();
+
+        // Shortening text clamps note anchor instead of failing schema validation.
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 0,
+                commands: vec![DocumentCommand::ReplaceBlockText {
+                    block_id: "block-1".into(),
+                    content: RichText {
+                        text: "Hi".into(),
+                        runs: Vec::new(),
+                    },
+                }],
+            })
+            .unwrap();
+        assert_eq!(engine.model().page_semantics.footnotes[0].anchor.start, 2);
+        assert_eq!(engine.model().page_semantics.footnotes[0].anchor.end, 2);
+
+        // Legacy batch combining DeleteBlock + explicit DeleteNote still succeeds cleanly.
+        engine
+            .execute(DocumentCommandBatch {
+                base_revision: 1,
+                commands: vec![
+                    DocumentCommand::DeleteBlock {
+                        block_id: "block-1".into(),
+                    },
+                    DocumentCommand::DeleteNote {
+                        note_kind: DocumentNoteKind::Footnote,
+                        note_id: "fn-1".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        assert!(engine.model().page_semantics.footnotes.is_empty());
+
+        // Standalone DeleteNote on nonexistent note still fails with MissingNote.
+        let err = engine.execute(DocumentCommandBatch {
+            base_revision: 2,
+            commands: vec![DocumentCommand::DeleteNote {
+                note_kind: DocumentNoteKind::Footnote,
+                note_id: "does-not-exist".into(),
+            }],
+        });
+        assert!(matches!(err, Err(DocumentEngineError::MissingNote(_))));
     }
 }

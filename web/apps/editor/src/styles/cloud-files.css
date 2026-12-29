@@ -1,0 +1,123 @@
+.ss-link-dialog.cloud-files {
+  width: min(700px, calc(100vw - 24px));
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+}
+.cloud-files .ss-link-modes {
+  grid-template-columns: 1fr 1fr;
+}
+.cloud-files__search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px auto;
+  gap: 8px;
+}
+.cloud-files__columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.cloud-files__list {
+  min-width: 0;
+  height: clamp(170px, 32vh, 304px);
+  padding: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.cloud-files__list + .cloud-files__list {
+  border-left: 1px solid var(--oo-color-border);
+}
+.cloud-files__list p {
+  padding: 8px;
+  color: var(--oo-color-text-muted);
+  line-height: 1.6;
+}
+.cloud-files__list button,
+.cloud-files__list label {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  align-items: flex-start;
+  flex-direction: column;
+  text-align: left;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cloud-files__list button[aria-pressed="true"],
+.cloud-files__list label:has(:checked) {
+  color: var(--oo-color-accent);
+  background: var(--oo-color-accent-soft);
+}
+.cloud-files__list label {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.cloud-files__list label:hover {
+  background: var(--oo-color-surface-hover);
+}
+.cloud-files__list label:has(:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+.cloud-files__list span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.cloud-files__list strong {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.cloud-files__list input[type="checkbox"] {
+  width: 15px;
+  flex: none;
+  height: 15px;
+  accent-color: var(--oo-color-accent);
+  margin: 0;
+}
+.cloud-files__chosen {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  flex-wrap: wrap;
+  max-height: 88px;
+  overflow: auto;
+}
+.cloud-files__chosen button {
+  background: var(--oo-color-surface-soft);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 220px;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.cloud-files small {
+  line-height: 1.5;
+}
+@media (max-width: 560px) {
+  .ss-link-dialog.cloud-files {
+    padding: 14px;
+  }
+  .cloud-files__columns {
+    grid-template-columns: 1fr;
+  }
+  .cloud-files__list {
+    height: clamp(100px, 21vh, 166px);
+  }
+  .cloud-files__list + .cloud-files__list {
+    border-left: 0;
+    border-top: 1px solid var(--oo-color-border);
+  }
+  .cloud-files__search {
+    grid-template-columns: minmax(0, 1fr) 100px auto;
+    gap: 4px;
+  }
+  .cloud-files__search button {
+    padding: 6px;
+  }
+}

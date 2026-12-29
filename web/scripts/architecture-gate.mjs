@@ -80,6 +80,8 @@ const rendererListenerApproved = new Set([
   "web/apps/editor/src/blocks/table/useTableGeometry.ts",
   "web/apps/editor/src/blocks/table/useTableSelectionController.ts",
   "web/apps/editor/src/blocks/code/CodeBlockView.tsx",
+  // Measurement adapter: re-syncs horizontal ruler ticks with `.block-editor__page` immediately on viewport resize.
+  "web/apps/editor/src/chrome/DocumentRuler.tsx",
 ]);
 const rendererListenerRoots = [
   resolve(editorSrcRoot, "blocks"),

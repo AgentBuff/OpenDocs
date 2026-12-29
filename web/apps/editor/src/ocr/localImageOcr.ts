@@ -2,8 +2,16 @@ type TextDetectorConstructor = new () => { detect(source: ImageBitmapSource): Pr
 const aborted = () => new DOMException("已取消图片文字识别", "AbortError");
 export function canRecognizeImageLocally(): boolean { return typeof Worker !== "undefined" && typeof WebAssembly !== "undefined" && typeof createImageBitmap === "function"; }
 
-/** An isolated parent worker owns Tesseract's child worker; cancellation terminates the entire worker tree, including initialization. */
-function fallback(source: Blob, signal: AbortSignal, progress: (value: string) => void): Promise<string> {
+export type OcrWord = { text: string; bbox: { x0: number; y0: number; x1: number; y1: number } };
+
+export async function recognizeWords(source: Blob, signal: AbortSignal, progress: (value: string) => void) {
+  const words: OcrWord[] = [];
+  await fallback(source, signal, progress, words);
+  return words;
+}
+
+/** Terminate the parent worker on cancellation, including during Tesseract startup. */
+function fallback(source: Blob, signal: AbortSignal, progress: (value: string) => void, words?: OcrWord[]): Promise<string> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(aborted()); return; }
     const worker = new Worker(new URL("./localImageOcr.worker.ts", import.meta.url), { type: "module" });
@@ -12,18 +20,21 @@ function fallback(source: Blob, signal: AbortSignal, progress: (value: string) =
     const failure = () => finish(new Error("本地文字识别失败，原图已保留。请检查识别资源是否已加载，或重连后重试。"));
     const timeout = setTimeout(failure, 120_000);
     signal.addEventListener("abort", cancel, { once: true });
-    worker.onmessage = (event: MessageEvent<{ type: string; text?: string; value?: string }>) => {
-      if (event.data.type === "result") finish(null, event.data.text ?? "");
+    worker.onmessage = (event: MessageEvent<{ type: string; text?: string; value?: string; words?: OcrWord[] }>) => {
+      if (event.data.type === "result") {
+        if (words) for (const word of event.data.words ?? []) words.push(word);
+        finish(null, event.data.text ?? "");
+      }
       else if (event.data.type === "error") failure();
       else if (event.data.type === "progress") progress(event.data.value ?? "正在本地识别…");
     };
     worker.onerror = event => { event.preventDefault(); failure(); };
-    worker.postMessage({ image: source, base: new URL("/ocr/v7/", location.origin).href });
+    worker.postMessage({ image: source, locate: !!words, base: new URL("/ocr/v7/", location.origin).href });
   });
 }
 
 /** Image bytes remain inside this browser. Every model/script URL is same-origin. */
-export async function recognizeImageText(source: Blob, signal: AbortSignal, progress: (value: string) => void): Promise<string> {
+export async function recognizeImageText(source: Blob, signal: AbortSignal, progress: (value: string) => void, allowEmpty = false): Promise<string> {
   if (signal.aborted) throw aborted();
   const Detector = (window as typeof window & { TextDetector?: TextDetectorConstructor }).TextDetector;
   if (Detector) {
@@ -43,6 +54,6 @@ export async function recognizeImageText(source: Blob, signal: AbortSignal, prog
   if (signal.aborted) throw aborted();
   progress("正在加载本地中英文识别资源…");
   const text = await fallback(source, signal, progress);
-  if (!text) throw new Error("图片中未识别到文字，请换用清晰的中英文图片。");
+  if (!text && !allowEmpty) throw new Error("图片中未识别到文字，请换用清晰的中英文图片。");
   return text;
 }

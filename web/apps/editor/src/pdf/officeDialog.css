@@ -1,0 +1,123 @@
+dialog.pdf-office {
+  width: min(460px, 94vw);
+  max-height: 92vh;
+  padding: 24px;
+  color: var(--oo-color-text);
+  background: var(--oo-color-surface);
+  border: 1px solid var(--oo-color-border);
+  border-radius: 12px;
+  box-shadow: 0 20px 80px #101c3826;
+  font-size: 14px;
+}
+.pdf-office::backdrop {
+  background: rgb(20 33 50 / 25%);
+}
+.pdf-office h2 {
+  font-size: 18px;
+  margin: 0 0 8px;
+}
+.pdf-office p,
+.pdf-office footer span {
+  color: var(--oo-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+  margin: 0;
+}
+.pdf-office fieldset {
+  display: grid;
+  gap: 14px;
+  border: 0;
+  margin: 21px 0 18px;
+  padding: 0;
+  min-width: 0;
+}
+.pdf-office label {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 82px minmax(0, 1fr);
+  min-width: 0;
+}
+.pdf-office input:not([type="checkbox"]),
+.pdf-office select {
+  min-width: 0;
+  width: 100%;
+  padding: 7px 9px;
+  background: var(--oo-color-surface);
+  border: 1px solid var(--oo-color-border);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+}
+.pdf-office input::file-selector-button {
+  color: inherit;
+  font: inherit;
+  padding: 3px 8px;
+  margin-right: 8px;
+  background: var(--oo-color-canvas);
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.pdf-office .pdf-office__check {
+  display: flex;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.pdf-office input[type="checkbox"] {
+  margin: 0;
+  accent-color: #2267dc;
+}
+.pdf-office__source {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px;
+  background: var(--oo-color-canvas);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.pdf-office__source strong {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pdf-office footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 20px;
+  gap: 10px;
+}
+.pdf-office footer span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.pdf-office footer [role="alert"] {
+  color: var(--oo-color-danger, #b03030);
+}
+.pdf-office footer button {
+  color: inherit;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  white-space: nowrap;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+.pdf-office footer .pdf-office__run {
+  color: var(--oo-color-surface);
+  background: var(--oo-color-text);
+  border-color: transparent;
+}
+.pdf-office footer button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pdf-office footer button.pdf-office__run:hover:not(:disabled) {
+  color: var(--oo-color-surface);
+  background: var(--oo-color-text);
+  opacity: 0.9;
+}

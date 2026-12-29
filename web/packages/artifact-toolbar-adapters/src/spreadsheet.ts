@@ -4,6 +4,10 @@ export const SPREADSHEET_TOOLBAR_NAMESPACE = "spreadsheet" as const;
 
 /** Stable semantic ids shared by the spreadsheet renderer and API capability projection. */
 export const SPREADSHEET_TOOLBAR_CAPABILITY_IDS = Object.freeze([
+  "spreadsheet.cellLink",
+  "spreadsheet.cellInternalLink",
+  "spreadsheet.chart",
+  "spreadsheet.media",
   "spreadsheet.formatCells",
   "spreadsheet.freezePane",
   "spreadsheet.filter",
@@ -11,6 +15,7 @@ export const SPREADSHEET_TOOLBAR_CAPABILITY_IDS = Object.freeze([
   "spreadsheet.conditionalFormat",
   "spreadsheet.dataValidation",
   "spreadsheet.mergeCells",
+  "spreadsheet.shiftCells",
   "spreadsheet.insertRows",
   "spreadsheet.insertColumns",
   "spreadsheet.deleteRows",

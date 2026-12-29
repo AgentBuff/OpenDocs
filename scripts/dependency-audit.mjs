@@ -108,7 +108,10 @@ if (auditProbe.ok) {
   const result = tryRun("cargo", ["audit", "--json"]);
   try {
     const parsed = JSON.parse(result.stdout);
-    rustAdvisories = (parsed.vulnerabilities?.list ?? []).map((entry) => ({
+    if (!Array.isArray(parsed.vulnerabilities?.list) || (!result.ok && !parsed.vulnerabilities.list.length)) {
+      throw new Error("Missing RustSec result");
+    }
+    rustAdvisories = parsed.vulnerabilities.list.map((entry) => ({
       id: entry.advisory?.id ?? null,
       package: entry.package?.name ?? null,
       version: entry.package?.version ?? null,
@@ -125,13 +128,19 @@ const pnpmProbe = tryRun("pnpm", ["--version"]);
 let pnpmAdvisories = null;
 let pnpmScannerError = null;
 
-const parsePnpmAdvisories = (stdout) =>
-  Object.values(JSON.parse(stdout).advisories ?? {}).map((entry) => ({
+const parsePnpmAdvisories = (result) => {
+  const parsed = JSON.parse(result.stdout);
+  if (!parsed.advisories || !parsed.metadata?.vulnerabilities || parsed.error ||
+      (!result.ok && !Object.keys(parsed.advisories).length)) {
+    throw new Error("Missing pnpm audit result");
+  }
+  return Object.values(parsed.advisories).map((entry) => ({
     id: entry.id ?? null,
     module: entry.module_name ?? null,
     severity: entry.severity ?? null,
     title: entry.title ?? null,
   }));
+};
 
 if (pnpmProbe.ok) {
   const webRoot = resolve(root, "web");
@@ -144,8 +153,10 @@ if (pnpmProbe.ok) {
     pnpmScannerError = all.stderr.trim() || "pnpm audit 无输出（可能需要网络）";
   } else {
     try {
-      const productionIds = new Set(parsePnpmAdvisories(prod.stdout).map((advisory) => advisory.id));
-      pnpmAdvisories = parsePnpmAdvisories(all.stdout).map((advisory) => ({
+      const production = parsePnpmAdvisories(prod);
+      const productionIds = new Set(production.map((advisory) => advisory.id));
+      const findings = new Map([...parsePnpmAdvisories(all), ...production].map((a) => [a.id, a]));
+      pnpmAdvisories = [...findings.values()].map((advisory) => ({
         ...advisory,
         devOnly: !productionIds.has(advisory.id),
       }));

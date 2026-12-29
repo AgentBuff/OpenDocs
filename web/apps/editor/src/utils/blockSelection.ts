@@ -151,9 +151,21 @@ export function restoreDomTextRange(root: HTMLElement, captured: DomTextRange | 
  * command in the same gesture still has a target.
  */
 export function replaceChildrenPreservingSelection<T>(root: HTMLElement, build: () => T): T {
-  const captured = captureDomTextRange(root);
+  const selection = root.ownerDocument.defaultView?.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode) return build();
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!root.contains(anchorNode) && !root.contains(focusNode)) return build();
+  // Remote markup can refresh just one end of a backwards, multi-block range.
+  const capture = (node: Node, offset: number) => {
+    if (!root.contains(node)) return () => ({ node, offset });
+    const scalar = scalarOffsetWithin(root, node, offset);
+    return () => scalarBoundaryAtOffset(root, scalar);
+  };
+  const anchor = capture(anchorNode, anchorOffset);
+  const focus = capture(focusNode, focusOffset);
   const result = build();
-  restoreDomTextRange(root, captured);
+  const a = anchor(), f = focus();
+  if (a && f) selection.setBaseAndExtent(a.node, a.offset, f.node, f.offset);
   return result;
 }
 
@@ -222,6 +234,13 @@ export function scalarBoundaryAtOffset(root: HTMLElement, offset: number): { nod
   return { node: root, offset: root.childNodes.length };
 }
 
+/** Text corresponding exactly to the scalar coordinates used by DOM selections. */
+export function selectionText(root: HTMLElement): string {
+  return indexDomText(root).segments.map(segment =>
+    segment.kind === "text" ? segment.node.textContent ?? "" : "\n"
+  ).join("");
+}
+
 type DomPoint = { node: Node; offset: number };
 type DomTextSegment = { kind: "text"; node: Node; start: number; end: number }
   | { kind: "break"; before: DomPoint; after: DomPoint; start: number; end: number };
@@ -253,6 +272,12 @@ function indexDomText(root: HTMLElement): { segments: DomTextSegment[]; boundari
       return;
     }
     if (!(node instanceof HTMLElement)) return;
+    if (node instanceof HTMLImageElement && node.hasAttribute("data-cell-picture")) {
+      boundaries.set(node, [scalar]);
+      const before = beforeNode(node);
+      breakAt(before, { node: before.node, offset: before.offset + 1 });
+      return;
+    }
     if (node.tagName === "BR") {
       boundaries.set(node, [scalar]);
       const parent = node.parentElement;

@@ -19,7 +19,7 @@
       "maxLength": 128
     },
     "anchor": {
-      "$ref": "#/components/schemas/DocumentReviewAnchor"
+      "$ref": "#/components/schemas/ReviewAnchor"
     },
     "body": {
       "type": "string",

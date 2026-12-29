@@ -1,3 +1,4 @@
+import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
 
@@ -13,7 +14,7 @@ async function loadImage(page: Page, id: string) {
   await blockMenuTrigger(page, "插入块").click();
   const menu = page.getByRole("menu", { name: "块菜单" });
   await menu.getByRole("menuitem", { name: "图片", exact: true }).click();
-  await menu.locator('input[type="file"]').setInputFiles({
+  await menu.getByLabel("在此处上传图片", { exact: true }).setInputFiles({
     name: "panel-image.svg", mimeType: "image/svg+xml", buffer: testImage,
   });
   await expect(page.locator(".block-image img")).toBeVisible();
@@ -70,6 +71,8 @@ for (const { field, label } of [
       await page.reload();
       await expect(image).toBeVisible();
       expect(imageText(await snapshot(request, fixture.artifactId), field)).toBe("saved image text");
+      checkedControl("文档", "图片选中浮栏", label);
+      checkedControl("文档", "图片选中浮栏 · " + label, label.slice(2));
     } finally { await deleteFixture(request, fixture); }
   });
 

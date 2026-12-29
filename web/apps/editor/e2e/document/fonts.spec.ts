@@ -53,6 +53,10 @@ test.describe("Document font persistence", () => {
       await page.keyboard.press("Escape");
       font.release();
 
+      // The simulated network delay ends before the font is actually loaded.
+      // Start the persistence deadline only once the original selection is styled.
+      await expect(editor.locator('span[style*="font-family"]')).toHaveText("思源黑体测试", { timeout: 30_000 });
+      await expect(trigger).toContainText("思源黑体");
       // The chosen stack is persisted verbatim (not a token).
       await expect
         .poll(async () => snapshotFontFamilies(request, fixture.artifactId), { timeout: 12_000 })

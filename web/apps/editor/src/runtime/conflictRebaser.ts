@@ -1,6 +1,7 @@
 import type { DocumentCommand, DocumentModel, SnapshotEnvelope } from "@open-office/schema/artifact";
 
 import type { AutosaveTransaction } from "./autosaveOutbox.js";
+import { completeSelection, type ConflictChoice } from "./conflictChoice.js";
 import { CommitApplier } from "./commitApplier.js";
 
 export interface RebaseResult {
@@ -14,11 +15,14 @@ export interface DocumentConflict {
   targetId: string;
   localText: string;
   remoteText: string;
+  paragraph?: number;
 }
 
+export const conflictMessage = "其他编辑者修改了相同内容。你的未保存更改已保留，请选择要保存的版本。";
+
 export class DocumentConflictError extends Error {
-  constructor(readonly conflicts: DocumentConflict[]) {
-    super("其他编辑者修改了相同内容。你的未保存更改已保留，请选择要保存的版本。");
+  constructor(readonly conflicts: DocumentConflict[], readonly revision: number) {
+    super(conflictMessage);
     this.name = "DocumentConflictError";
   }
 }
@@ -26,6 +30,32 @@ export class DocumentConflictError extends Error {
 /** Rebuilds the local projection from the latest server snapshot without mutating queued intent. */
 export class ConflictRebaser {
   constructor(private readonly applier: CommitApplier) {}
+
+  /** A choice is valid only for the reviewed version. A later edit can create a new
+   * conflicting block, even when the originally reviewed text has not changed. */
+  resolve(base: SnapshotEnvelope, latest: SnapshotEnvelope, pending: readonly AutosaveTransaction[],
+    reviewed: DocumentConflictError, choice: ConflictChoice) {
+    if (latest.artifact.revision < reviewed.revision) throw new Error("尚未读到最新版本，请稍后重试。");
+    if (latest.artifact.revision !== reviewed.revision) {
+      // Recompute before filtering any pending commands. If all conflicts disappeared,
+      // the full queue can safely be replayed without forcing an overwrite.
+      return { retained: pending, ...this.rebase(base, latest, pending) };
+    }
+    let retained = pending;
+    if (choice === "remote") retained = this.retainNonConflicting(base, latest, pending);
+    else if (choice !== "local") {
+      if (!reviewed.conflicts.every(item => item.paragraph !== undefined)
+          || !completeSelection(reviewed.conflicts.map(item => item.targetId), choice)) {
+        throw new Error("请重新核对每个段落要保留的版本。");
+      }
+      retained = pending.filter(transaction => {
+        const [command] = transaction.commands;
+        if (transaction.commands.length !== 1 || command.type !== "replaceBlockText") throw new Error("关联操作需要一起处理。");
+        return choice.get(`block:${command.blockId}`) !== "remote";
+      });
+    }
+    return { retained, ...this.rebase(base, latest, retained, choice !== "remote") };
+  }
 
   /** A remote choice discards overlapping scopes only; unrelated local work stays queued. */
   retainNonConflicting(base: SnapshotEnvelope, latest: SnapshotEnvelope, pending: readonly AutosaveTransaction[]): AutosaveTransaction[] {
@@ -86,11 +116,23 @@ export class ConflictRebaser {
       }
       if (changedTargets.size > 0) {
         const local = documentModel(this.applier.replayWithChange(base, pending).snapshot);
-        throw new DocumentConflictError([...changedTargets].map((targetId) => ({
+        const conflicts = [...changedTargets].map((targetId) => ({
           targetId,
           localText: targetText(local, targetId),
           remoteText: targetText(remote, targetId),
-        })));
+        }));
+        // A structural edit, shared transaction, deleted block or formatting-only
+        // difference cannot be represented by independent paragraph text choices.
+        const independent = conflicts.length > 1 && pending.every(item =>
+          item.commands.length === 1 && item.commands[0].type === "replaceBlockText")
+          && conflicts.every(item => {
+            const id = item.targetId.slice(6);
+            return local.root.includes(id) && remote.root.includes(id) && item.localText !== item.remoteText
+              && remote.blocks.some(block => block.id === id && block.content != null);
+          });
+        throw new DocumentConflictError(independent ? conflicts.map(item => ({
+          ...item, paragraph: local.root.indexOf(item.targetId.slice(6)) + 1,
+        })) : conflicts, latest.artifact.revision);
       }
     }
     const local = this.applier.replayWithChange(latest, pending);
@@ -157,6 +199,8 @@ function commandTargets(command: DocumentCommand): string[] {
       return [`block:${command.target.blockId}`];
     case "setPageSetup":
       return ["pageSetup"];
+    case "setDefaultTabStop":
+    case "setPageAppearance":
     case "upsertSection":
     case "deleteSection":
     case "upsertNote":

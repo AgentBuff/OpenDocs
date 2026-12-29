@@ -32,6 +32,10 @@ for (const width of [900, 1280, 1680]) {
         if (width >= 1280) expect(geometry.overflow).toBe(false);
         await ribbon.getByRole("button", { name: tab === "开始" ? "插入" : "行列", exact: true }).click();
         await expect(page.getByRole("menuitem", { name: "在右侧插入列", exact: true })).toBeVisible();
+        const list = page.locator(".ssr__optionlist:visible");
+        await expect(list.getByRole("menuitem")).toHaveCount(10);
+        expect(await list.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
+        await expect(list.getByRole("menuitem", { name: "删除所选列" })).toBeInViewport({ ratio: 1 });
         await page.keyboard.press("Escape");
         await page.screenshot({ path: `test-results/toolbar-${width}-${tab}.png` });
       }

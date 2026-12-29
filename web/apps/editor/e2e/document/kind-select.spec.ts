@@ -27,7 +27,9 @@ test.describe("Block kind selector", () => {
     await page.keyboard.type("quote me");
     await waitForPersistedText(request, fixture.artifactId, "quote me");
 
-    // Open the block-style dropdown and pick 引用块.
+    await page.getByRole("button", { name: "工具栏切换" }).click();
+    await page.getByRole("menuitem", { name: "简约工具栏" }).click();
+    await editor.click();
     await page.getByRole("combobox", { name: "块样式" }).click();
     await page.locator('[role="option"]', { hasText: "引用块" }).first().click();
 

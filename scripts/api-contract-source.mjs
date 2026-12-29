@@ -7,6 +7,7 @@
 
 import { readFile } from "node:fs/promises";
 
+const { version: releaseVersion } = JSON.parse(await readFile(new URL("../web/package.json", import.meta.url), "utf8"));
 const json = (schema) => ({ "content": { "application/json": { schema } } });
 const ref = (name) => ({ "$ref": `#/components/schemas/${name}` });
 const artifactId = {
@@ -102,6 +103,25 @@ const protocolSchemas = (() => {
 })();
 
 export const schemas = {
+  SpreadsheetProtectionRule: {
+    type: "object", additionalProperties: false, required: ["sheetId", "range", "defaultAccess", "members"],
+    properties: {
+      sheetId: { type: "string" },
+      range: { anyOf: [{ type: "null" }, { type: "object", required: ["startRow", "endRow", "startColumn", "endColumn"],
+        properties: Object.fromEntries(["startRow", "endRow", "startColumn", "endColumn"].map(key => [key, {type: "integer", minimum: 0, maximum: 4294967295}])) }] },
+      defaultAccess: { enum: ["hidden", "view", "edit"], description: "Owners configure hidden or view. Other callers receive only their own effective access." },
+      members: { type: "object", additionalProperties: { enum: ["view", "edit"] } },
+    },
+  },
+  SpreadsheetProtectionPolicy: {
+    type: "object", additionalProperties: false, required: ["version", "rules"],
+    properties: { version: { type: "integer", minimum: 0 }, rules: { type: "array", maxItems: 256, items: ref("SpreadsheetProtectionRule") } },
+  },
+  UpdateSpreadsheetProtections: {
+    type: "object", additionalProperties: false, required: ["expectedRevision", "expectedVersion", "rules"],
+    properties: { expectedRevision: {type: "integer", minimum: 1}, expectedVersion: {type: "integer", minimum: 0},
+      rules: { type: "array", maxItems: 256, items: { allOf: [ref("SpreadsheetProtectionRule"), { properties: { defaultAccess: { enum: ["hidden", "view"] } } }] } } },
+  },
   CollaboratorList: {
     type: "object",
     required: ["collaborators"],
@@ -344,13 +364,31 @@ export const schemas = {
     },
     additionalProperties: false,
   },
+  SpreadsheetReviewAnchor: {
+    type: "object", required: ["version", "revision", "sheetId", "row", "column"],
+    properties: {
+      version: { const: 1 }, revision: { type: "integer", minimum: 0 }, sheetId: { type: "string", minLength: 1 },
+      row: { type: "integer", minimum: 0, maximum: 1048575 }, column: { type: "integer", minimum: 0, maximum: 16383 },
+    },
+    additionalProperties: false,
+  },
+  WhiteboardReviewAnchor: {
+    type: "object", required: ["version", "revision", "x", "y"],
+    properties: {
+      version: { const: 1 }, revision: { type: "integer", minimum: 0 },
+      x: { type: "number", minimum: -10000000, maximum: 10000000 }, y: { type: "number", minimum: -10000000, maximum: 10000000 },
+    },
+    additionalProperties: false,
+  },
+  ReviewAnchor: { oneOf: [ref("DocumentReviewAnchor"), ref("SpreadsheetReviewAnchor"), ref("WhiteboardReviewAnchor")] },
   DocumentReviewPage: {
     type: "object",
     required: ["artifactId", "revision", "threads"],
     properties: {
       artifactId: { type: "string" },
       revision: { type: "integer", minimum: 0 },
-      threads: { type: "array", items: { type: "object", required: ["threadId","artifactId","stateVersion","state","kind"], properties: { threadId:{type:"string"}, artifactId:{type:"string"}, stateVersion:{type:"integer",minimum:0}, state:{enum:["open","resolved","accepted","rejected"]}, kind:{enum:["comment","suggestion"]} } } },
+      viewer: { type: "object", required: ["userId", "canComment"], properties: { userId: { type: "string" }, canComment: { type: "boolean" } }, additionalProperties: false },
+      threads: { type: "array", items: { type: "object", required: ["threadId","artifactId","stateVersion","state","kind"], properties: { anchor: { oneOf: [ref("ReviewAnchor"), { type: "null" }] }, threadId:{type:"string"}, artifactId:{type:"string"}, stateVersion:{type:"integer",minimum:0}, state:{enum:["open","resolved","accepted","rejected"]}, kind:{enum:["comment","suggestion"]} } } },
     },
     additionalProperties: false,
   },
@@ -360,7 +398,7 @@ export const schemas = {
     properties: {
       threadId: { type: "string", minLength: 1, maxLength: 128 },
       messageId: { type: "string", minLength: 1, maxLength: 128 },
-      anchor: ref("DocumentReviewAnchor"),
+      anchor: ref("ReviewAnchor"),
       body: { type: "string", minLength: 1, maxLength: 10000 },
       mentions: { type: "array", maxItems: 32, uniqueItems: true, items: { type: "string" } },
     },
@@ -555,11 +593,36 @@ export function buildOpenApi() {
       parameters: [artifactId, { name: "sessionId", in: "path", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } }],
       put: { operationId: "updateArtifactPresence", requestBody: jsonBody("DocumentPresenceUpdate"), responses: { "204": { description: "Ephemeral presence refreshed" }, "400": errorResponse, "409": errorResponse } },
     },
-    "/api/artifacts/{id}/revisions": { parameters: [artifactId], get: { operationId: "listRevisions", responses: { "200": { description: "Revision metadata", content: { "application/json": { schema: { type: "array", items: { type: "object" } } } } } } } },
+    "/api/artifacts/{id}/revisions": {
+      parameters: [artifactId],
+      get: { operationId: "listRevisions", responses: { "200": { description: "Revision metadata", ...json({ type: "array", items: {
+        type: "object", required: ["version", "current", "createdAt", "name", "labelVersion", "canRestore", "canCopy"],
+        properties: { version: version.schema, current: { type: "boolean" }, createdAt: { type: "string", format: "date-time" },
+          name: { type: ["string", "null"], minLength: 1, maxLength: 80 }, labelVersion: { type: "integer", minimum: 0 }, canRestore: { type: "boolean" }, canCopy: { type: "boolean" } },
+      } }) }, "403": errorResponse } },
+    },
+    "/api/artifacts/{id}/revisions/{version}/label": {
+      parameters: [artifactId, version],
+      put: { operationId: "setRevisionLabel", requestBody: { required: true, ...json({
+        type: "object", required: ["name", "expectedLabelVersion"], additionalProperties: false,
+        properties: { name: { type: ["string", "null"], minLength: 1, maxLength: 80, description: "Explicit null removes the label only" },
+          expectedLabelVersion: { type: "integer", minimum: 0 } },
+      }) }, responses: { "204": { description: "Revision label updated" }, "400": errorResponse, "403": errorResponse, "404": errorResponse, "409": errorResponse } },
+    },
     "/api/artifacts/{id}/revisions/{version}": { parameters: [artifactId, version], get: { operationId: "getRevision", responses: { "200": json(ref("SnapshotEnvelope")), "404": errorResponse } } },
+    "/api/artifacts/{id}/revisions/{version}/copy": {
+      parameters: [artifactId, version],
+      post: { operationId: "copyRevision", description: "Owner creates a new file from an immutable revision, including its referenced media.",
+        parameters: [transactionId], responses: { "201": artifactResponse, "400": errorResponse, "403": errorResponse, "404": errorResponse, "409": errorResponse } },
+    },
     "/api/artifacts/{id}/revisions/{version}/restore": { parameters: [artifactId, version], post: { operationId: "restoreRevision", parameters: [ifMatch, transactionId], responses: { "200": commitResponse, "409": errorResponse } } },
     "/api/artifacts/{id}/history": { parameters: [artifactId], get: { operationId: "getHistory", responses: { "200": { description: "History state", content: { "application/json": { schema: { type: "object", required: ["canUndo", "canRedo"], properties: { canUndo: { type: "boolean" }, canRedo: { type: "boolean" } }, additionalProperties: false } } } } } } },
     "/api/artifacts/{id}/access": { parameters: [artifactId], get: { operationId: "getArtifactAccess", responses: { "200": json({ type: "object", required: ["artifactId", "kind", "title", "role"], properties: { artifactId: {type:"string"}, kind: {type:"string"}, title: {type:"string"}, role: {enum:["owner","editor","viewer"]} }, additionalProperties: false }), "403": errorResponse, "404": errorResponse } } },
+    "/api/artifacts/{id}/spreadsheet-protections": {
+      parameters: [artifactId],
+      get: { operationId: "getSpreadsheetProtections", responses: { "200": json(ref("SpreadsheetProtectionPolicy")), "400": errorResponse, "403": errorResponse, "404": errorResponse } },
+      put: { operationId: "setSpreadsheetProtections", requestBody: jsonBody("UpdateSpreadsheetProtections"), responses: { "200": json(ref("SpreadsheetProtectionPolicy")), "400": errorResponse, "403": errorResponse, "404": errorResponse, "409": errorResponse } },
+    },
     "/api/artifacts/{id}/collaborators": { parameters: [artifactId], get: { operationId: "listCollaborators", responses: { "200": json(ref("CollaboratorList")), "403": errorResponse } } },
     "/api/artifacts/{id}/collaborators/{userId}": {
       parameters: [artifactId, { name: "userId", in: "path", required: true, schema: { type: "string", minLength: 1, maxLength: 128 } }],
@@ -567,11 +630,11 @@ export function buildOpenApi() {
       delete: { operationId: "deleteCollaborator", responses: { "204": { description: "Collaborator removed" }, "403": errorResponse } },
     },
     "/api/artifacts/{id}/source": { parameters: [artifactId], get: { operationId: "getOriginalSource", responses: { "200": { description: "Original source bytes" }, "404": errorResponse } } },
-    "/api/artifacts/{id}/export/{format}": { parameters: [artifactId, { name: "format", in: "path", required: true, schema: { type: "string", enum: ["docx", "xlsx", "pptx", "json", "md", "svg", "pdf"] } }], get: { operationId: "exportArtifact", parameters: [{ name: "paper", in: "query", schema: { type: "string", enum: ["a4", "a3"] } }, { name: "orientation", in: "query", schema: { type: "string", enum: ["portrait", "landscape"] } }, { name: "mode", in: "query", schema: { type: "string", enum: ["fit", "tile"] } }, { name: "margin", in: "query", schema: { type: "number", minimum: 0 } }], responses: { "200": { description: "Exported artifact bytes" }, "400": errorResponse } } },
+    "/api/artifacts/{id}/export/{format}": { parameters: [artifactId, { name: "format", in: "path", required: true, schema: { type: "string", enum: ["docx", "xlsx", "pptx", "json", "md", "svg", "pdf", "txt", "html", "csv", "tsv"] } }], get: { operationId: "exportArtifact", parameters: [{ name: "version", in: "query", description: "Export a retained revision (editor or owner)", schema: version.schema }, { name: "sheetId", in: "query", schema: { type: "string" } }, { name: "paper", in: "query", schema: { type: "string", enum: ["a4", "a3"] } }, { name: "orientation", in: "query", schema: { type: "string", enum: ["portrait", "landscape"] } }, { name: "mode", in: "query", schema: { type: "string", enum: ["fit", "tile"] } }, { name: "margin", in: "query", schema: { type: "number", minimum: 0 } }], responses: { "200": { description: "Exported artifact bytes" }, "400": errorResponse, "403": errorResponse, "404": errorResponse } } },
   };
   return {
     openapi: "3.1.0",
-    info: { title: "open-office Artifact API", version: "0.1.0", description: "Canonical REST boundary for all Artifact clients." },
+    info: { title: "open-office Artifact API", version: releaseVersion, description: "Canonical REST boundary for all Artifact clients." },
     servers: [{ url: "http://127.0.0.1:8787" }],
     paths,
     components: {

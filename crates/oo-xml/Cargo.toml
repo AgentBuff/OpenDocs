@@ -1,0 +1,9 @@
+[package]
+name = "oo-xml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared XML character data decoding for file importers"
+
+[dependencies]
+quick-xml.workspace = true

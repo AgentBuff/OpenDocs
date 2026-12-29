@@ -82,6 +82,41 @@ test.describe("Document large-file and accessibility contract", () => {
     if (fixture) await deleteFixture(request, fixture);
   });
 
+  test("一千段查找仅绘制已挂载区域，滚动、跳转和关闭时同步高亮", async ({ page, request }) => {
+    fixture = await createDocumentFixture(request, "大文档查找");
+    await seedLargeDocument(request, fixture);
+    await openDocument(page, fixture.artifactId);
+    const search = page.getByRole("searchbox", { name: "查找内容" });
+    const counter = page.locator(".document-find output");
+    const painted = (name: string, blockId: string) => page.evaluate(({ name, blockId }) => {
+      const registry = (CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights;
+      const entries = Array.from(registry.get(name) ?? []);
+      return entries.some((range) => range.toString() === "大文档" &&
+        range.startContainer.parentElement?.closest("[data-block-id]")?.getAttribute("data-block-id") === blockId);
+    }, { name, blockId });
+    await page.locator(".block-row__content").first().focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    await search.fill("大文档");
+    await expect(counter).toHaveText("1/1000");
+    await expect(page.locator(".statusbar__stat-trigger")).toHaveText("6000 个字");
+    const distant = page.locator('[data-virtual-block-id="large-block-902"]');
+    await expect(distant.locator("[data-block-id]")).toHaveCount(0);
+    await distant.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await expect(distant.locator("[data-block-id]")).toBeVisible();
+    await expect.poll(() => painted("oo-search-hit", "large-block-902"), { timeout: 3000 }).toBe(true);
+    await expect(search).toBeFocused();
+    await search.press("Shift+Enter");
+    await expect(counter).toHaveText("1000/1000");
+    await expect.poll(() => painted("oo-search-hit-current", "large-block-1000")).toBe(true);
+    await expect(page.locator('[data-block-id="large-block-1000"]')).toBeInViewport();
+    await expect.poll(() => page.locator("[data-block-id]").count()).toBeLessThan(80);
+    await search.press("Escape");
+    await expect.poll(() => page.evaluate(() => {
+      const registry = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
+      return registry.has("oo-search-hit") || registry.has("oo-search-hit-current");
+    })).toBe(false);
+  });
+
   test("mounts only the visible region of a 100-page/1000-block document and keeps active focus", async ({ page, request }) => {
     fixture = await createDocumentFixture(request, "E2E 100-page document");
     await seedLargeDocument(request, fixture);
@@ -108,7 +143,7 @@ test.describe("Document large-file and accessibility contract", () => {
     await expect(page.locator(`[data-block-id="${firstBlockId}"]`)).toBeAttached();
     await expect.poll(() => page.locator("[data-block-id]").count()).toBeLessThan(80);
 
-    const performance = await page.evaluate(async () => {
+    const scrolling = await page.evaluate(async () => {
       const longTasks: Array<{ start: number; duration: number }> = [];
       const observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) longTasks.push({ start: entry.startTime, duration: entry.duration });
@@ -124,7 +159,7 @@ test.describe("Document large-file and accessibility contract", () => {
       const sustained = longTasks.some((entry, index) => index > 0 && entry.start - (longTasks[index - 1].start + longTasks[index - 1].duration) < 250);
       return { longTasks, sustained };
     });
-    expect(performance.sustained, JSON.stringify(performance.longTasks)).toBe(false);
+    expect(scrolling.sustained, JSON.stringify(scrolling.longTasks)).toBe(false);
 
     const latencies = await first.evaluate(async (element) => {
       element.focus({ preventScroll: true });

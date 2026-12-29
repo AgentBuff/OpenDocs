@@ -378,6 +378,7 @@ mod tests {
                     height: None,
                     cells: (0..3)
                         .map(|column| TableCell {
+                            images: Vec::new(),
                             id: format!("cell-{row}-{column}"),
                             content: RichText::default(),
                             style: TableCellStyle::default(),

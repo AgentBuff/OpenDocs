@@ -61,6 +61,11 @@ export function deriveCanvasRenderPlan({
     return { snapshot, kind: "full", nodes, dirtyRect: { x: 0, y: 0, width, height } };
   }
 
+  // Order-only transactions have identical geometry and paint signatures.
+  const oldOrder = previous.nodes.keys();
+  if (snapshot.nodes.size === previous.nodes.size && nodes.some(node => node.id !== oldOrder.next().value)) {
+    return { snapshot, kind: "full", nodes, dirtyRect: { x: 0, y: 0, width, height } };
+  }
   const changedIds = new Set<string>();
   for (const [id, current] of snapshot.nodes) {
     if (previous.nodes.get(id)?.signature !== current.signature) changedIds.add(id);

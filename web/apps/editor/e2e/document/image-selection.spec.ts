@@ -56,6 +56,7 @@ for (const cross of [false, true]) {
       await expect(page.locator(".block-row__content")).toHaveText(["ab", cross ? "wxyz" : "ef"]);
       await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
       const after = (await readModel(request, fixture.artifactId)).model;
+      expect(after.root.map(id => after.blocks.find(block => block.id === id)?.content?.text)).toEqual(["ab", undefined, cross ? "wxyz" : "ef"]);
       expect(after.root.map(id => after.blocks.find(block => block.id === id)?.kind.type)).toEqual(["paragraph", "image", "paragraph"]);
       await page.getByRole("button", { name: "撤销", exact: true }).click();
       await expect.poll(async () => (await readModel(request, fixture.artifactId)).model).toEqual(before);
@@ -105,7 +106,7 @@ test("an intervening text edit rejects the pending image paste without losing ei
     await page.keyboard.type("NEW");
     await expect(page.locator(".block-row__content")).toHaveText("abcdefNEW");
     resume();
-    await expect(page.locator(".alert")).toContainText("图片上传期间文档已更改");
+    await expect(page.getByRole("alert")).toContainText("图片上传期间文档已更改");
     await expect(page.locator(".block-image")).toHaveCount(0);
     await expect(page.locator(".block-row__content")).toHaveText("abcdefNEW");
     await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
@@ -123,7 +124,7 @@ test("a failed image upload leaves the selected source text unchanged", async ({
     await select(page, 2, 4);
     await page.route(`**/api/artifacts/${fixture.artifactId}/assets`, route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "upload unavailable" }) }));
     await pasteImage(page);
-    await expect(page.locator(".alert")).toBeVisible();
+    await expect(page.getByRole("alert")).toBeVisible();
     await expect(page.locator(".block-row__content")).toHaveText("abcdef");
     await expect(page.locator(".block-image")).toHaveCount(0);
     expect((await readModel(request, fixture.artifactId)).model).toEqual(before);

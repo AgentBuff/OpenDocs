@@ -3,11 +3,14 @@
 //! These tests intentionally do not exercise `/api/docs`: the latter is a
 //! Document adapter and is not the public polymorphic resource boundary.
 
+mod common;
+
 use std::io::{Cursor, Write};
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
+use common::{bearer, TestOidcAuthority, DEFAULT_TEST_USER};
 use http_body_util::BodyExt;
 use oo_mindmap::parse_mindmap_exchange;
 use oo_schema::presentation_v5::{
@@ -35,6 +38,10 @@ impl TestApp {
     async fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("oo-artifact-api-{}", uuid::Uuid::new_v4()));
         let pool = db::connect("sqlite::memory:").await.unwrap();
+        Self::with_pool(dir, pool).await
+    }
+
+    async fn with_pool(dir: std::path::PathBuf, pool: sqlx::SqlitePool) -> Self {
         let store = Arc::new(LocalFsStore::new(&dir).await.unwrap());
         Self {
             router: build_router(AppState {
@@ -44,8 +51,10 @@ impl TestApp {
                 presence: Arc::new(tokio::sync::Mutex::new(
                     oo_server::presence::PresenceStore::default(),
                 )),
-                // 这套测试不声明身份，跑在生产默认配置下（`X-OO-User` 不被信任）。
-                trust_user_header: false,
+                oidc: TestOidcAuthority::global().verifier(),
+                enforce_watermark: false,
+                require_directory_member: false,
+                directory_age: None,
             }),
             dir,
             pool,
@@ -69,7 +78,15 @@ impl TestApp {
         (status, bytes)
     }
 
-    async fn send_with_headers(&self, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    async fn send_with_headers(
+        &self,
+        mut request: Request<Body>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        if !request.headers().contains_key("authorization") {
+            request
+                .headers_mut()
+                .insert("authorization", bearer(DEFAULT_TEST_USER).parse().unwrap());
+        }
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let headers = response.headers().clone();
@@ -148,6 +165,25 @@ impl TestApp {
     }
 }
 
+// Test-only fixtures replace stored JSON outside the transaction kernel.
+// Keep the matching registry row so each test exercises the intended invariant.
+async fn seed_snapshot(app: &TestApp, key: &str, artifact: &ArtifactEnvelope) {
+    let bytes = serde_json::to_vec(artifact).unwrap();
+    let digest = oo_server::store::put_verified(app.store.as_ref(), key, &bytes)
+        .await
+        .unwrap();
+    db::register_blob_integrity(
+        &app.pool,
+        &artifact.artifact_id,
+        key,
+        "snapshot",
+        &digest.checksum,
+        digest.size as i64,
+    )
+    .await
+    .unwrap();
+}
+
 async fn seed_presentation_fixture(app: &TestApp, id: &str) {
     let deck = serde_json::from_str(include_str!(
         "../../../fixtures/presentation/v5/minimal-deck.json"
@@ -160,10 +196,7 @@ async fn seed_presentation_fixture(app: &TestApp, id: &str) {
         .await
         .unwrap()
         .expect("created artifact has keys");
-    app.store
-        .put(&keys.snapshot_key, &serde_json::to_vec(&artifact).unwrap())
-        .await
-        .unwrap();
+    seed_snapshot(app, &keys.snapshot_key, &artifact).await;
 }
 
 impl Drop for TestApp {
@@ -297,10 +330,7 @@ async fn snapshot_load_still_rejects_a_corrupt_revision_pointer() {
     let bytes = app.store.get(&keys.snapshot_key).await.unwrap();
     let mut artifact: ArtifactEnvelope = serde_json::from_slice(&bytes).unwrap();
     artifact.revision += 1;
-    app.store
-        .put(&keys.snapshot_key, &serde_json::to_vec(&artifact).unwrap())
-        .await
-        .unwrap();
+    seed_snapshot(&app, &keys.snapshot_key, &artifact).await;
 
     // This is actual persisted corruption, unlike a reader crossing a valid
     // commit. Both the snapshot endpoint and projection loader must reject it.
@@ -333,11 +363,19 @@ async fn persistent_router(data_dir: &std::path::Path) -> axum::Router {
         presence: Arc::new(tokio::sync::Mutex::new(
             oo_server::presence::PresenceStore::default(),
         )),
-        trust_user_header: false,
+        oidc: TestOidcAuthority::global().verifier(),
+        enforce_watermark: false,
+        require_directory_member: false,
+        directory_age: None,
     })
 }
 
-async fn router_json(router: &axum::Router, request: Request<Body>) -> (StatusCode, Value) {
+async fn router_json(router: &axum::Router, mut request: Request<Body>) -> (StatusCode, Value) {
+    if !request.headers().contains_key("authorization") {
+        request
+            .headers_mut()
+            .insert("authorization", bearer(DEFAULT_TEST_USER).parse().unwrap());
+    }
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -1758,7 +1796,7 @@ async fn document_projections_are_bounded_and_keep_canonical_block_refs() {
     let (status, block_refs) = app
         .json(
             Request::get(format!(
-                "/api/artifacts/{id}/blocks?include=headingPath&limit=1"
+                "/api/artifacts/{id}/blocks?include=content,headingPath,refs&limit=1"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -1794,6 +1832,10 @@ async fn document_projections_are_bounded_and_keep_canonical_block_refs() {
     assert!(block["data"]["content"].is_object());
     assert_eq!(block["data"]["refs"][0]["artifactId"], id);
     assert_eq!(block["data"]["refs"][0]["blockId"], "block-1");
+    assert_eq!(
+        block["data"]["refs"],
+        block_refs["data"]["items"][0]["refs"]
+    );
 
     let (status, invalid_include) = app
         .json(
@@ -2462,6 +2504,7 @@ async fn mindmap_event_stream_pushes_durable_revision_and_ephemeral_presence() {
         .clone()
         .oneshot(
             Request::get(format!("/api/artifacts/{id}/event-stream?sinceRevision=1"))
+                .header("authorization", bearer(DEFAULT_TEST_USER))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2789,6 +2832,25 @@ async fn deleting_an_image_from_current_snapshot_preserves_asset_for_undo_and_gc
             .ref_count,
         1
     );
+    // Export must resolve the selected version's asset set even when the
+    // image is no longer reachable from the head revision.
+    for (revision, count) in [(1, 1), (2, 0)] {
+        let (status, bytes) = app
+            .send(
+                Request::get(format!(
+                    "/api/artifacts/{id}/export/docx?version={revision}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let exported = oo_docx::parse_docx_with_assets(&bytes, "exported-version").unwrap();
+        assert_eq!(exported.assets.len(), count);
+        if count == 1 {
+            assert_eq!(exported.assets[0].bytes, b"png-bytes");
+        }
+    }
     // Simulate the upgrade's unindexed historical state, then exercise the
     // offline backfill against both retained canonical snapshots.
     sqlx::query("DELETE FROM artifact_snapshot_asset_indexes WHERE artifact_id = ?")
@@ -2897,11 +2959,11 @@ async fn event_stream_replays_every_revision_batch_instead_of_skipping_the_tail(
     for index in 0..101 {
         let entities = [format!("mindmap.edge\u{1f}edge-{index}")];
         let transaction_id = format!("summary-{index}");
-        let key = format!("{id}/summary-{}", index + 2);
+        let key = format!("{id}/artifacts/{}.json", index + 2);
         let before = if index == 0 {
             initial_key.clone()
         } else {
-            format!("{id}/summary-{}", index + 1)
+            format!("{id}/artifacts/{}.json", index + 1)
         };
         db::commit_artifact_transaction(
             &app.pool,
@@ -2926,18 +2988,13 @@ async fn event_stream_replays_every_revision_batch_instead_of_skipping_the_tail(
     }
     let mut artifact = ArtifactEnvelope::new(id, ArtifactPayload::Mindmap(Default::default()));
     artifact.revision = 102;
-    app.store
-        .put(
-            &format!("{id}/summary-102"),
-            &serde_json::to_vec(&artifact).unwrap(),
-        )
-        .await
-        .unwrap();
+    seed_snapshot(&app, &format!("{id}/artifacts/102.json"), &artifact).await;
     let response = app
         .router
         .clone()
         .oneshot(
             Request::get(format!("/api/artifacts/{id}/event-stream?sinceRevision=1"))
+                .header("authorization", bearer(DEFAULT_TEST_USER))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -3236,4 +3293,642 @@ async fn artifact_title_compare_and_set_preserves_concurrent_rename() {
         )
         .await;
     assert_eq!(meta["title"], "Remote title");
+}
+
+#[tokio::test]
+async fn revision_copy_preserves_only_selected_media_and_is_independent_after_deletion() {
+    let app = TestApp::new().await;
+    let (_, imported) = app.upload_bytes("image.docx", &docx_with_image()).await;
+    let id = imported["id"].as_str().unwrap();
+    let base = format!("/api/artifacts/{id}");
+    let get = |uri: String| Request::get(uri).body(Body::empty()).unwrap();
+    let copy = |version: i64, key: &str| {
+        Request::post(format!("{base}/revisions/{version}/copy"))
+            .header("x-transaction-id", key)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (_, original) = app.json(get(format!("{base}/snapshot"))).await;
+    let block = original["artifact"]["payload"]["data"]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["data"]["type"] == "image")
+        .unwrap();
+    let asset_id = block["data"]["data"]["assetId"].as_str().unwrap();
+    let original_asset = db::get_artifact_asset(&app.pool, id, asset_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, _) = app
+        .json(document_transaction(
+            id,
+            "remove-media",
+            1,
+            "document.deleteBlock",
+            json!({"type":"deleteBlock","blockId":block["id"]}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(app.send(copy(77, "missing")).await.0, StatusCode::NOT_FOUND);
+    let ((status, created), (retry_status, retry)) =
+        tokio::join!(app.json(copy(1, "copy-1")), app.json(copy(1, "copy-1")));
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(retry_status, StatusCode::CREATED, "{retry}");
+    assert_eq!(created, retry);
+    assert_eq!(created["version"], 1);
+    assert_eq!(app.send(copy(2, "copy-1")).await.0, StatusCode::CONFLICT);
+    let copy_id = created["id"].as_str().unwrap();
+    assert_ne!(id, copy_id);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db::artifact_history_state(&app.pool, copy_id)
+            .await
+            .unwrap(),
+        (false, false)
+    );
+    let copied_asset = db::get_artifact_asset(&app.pool, copy_id, asset_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(original_asset.object_key, copied_asset.object_key);
+    assert_eq!(copied_asset.ref_count, 1);
+    let (_, without) = app.json(copy(2, "copy-2")).await;
+    assert!(
+        db::list_artifact_assets(&app.pool, without["id"].as_str().unwrap())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        app.send(Request::delete(&base).body(Body::empty()).unwrap())
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    app.store.delete(&original_asset.object_key).await.unwrap();
+    let (_, snapshot) = app
+        .json(get(format!("/api/artifacts/{copy_id}/snapshot")))
+        .await;
+    assert_eq!(
+        snapshot["artifact"]["payload"],
+        original["artifact"]["payload"]
+    );
+    assert_eq!(snapshot["artifact"]["artifactId"], copy_id);
+    let (status, image) = app
+        .send(get(format!("/api/artifacts/{copy_id}/assets/{asset_id}")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(image, b"png-bytes");
+    assert!(app
+        .send(get(format!("/api/artifacts/{copy_id}/source")))
+        .await
+        .1
+        .is_empty());
+}
+
+#[tokio::test]
+async fn revision_copy_failure_never_publishes_a_partial_deck() {
+    let app = TestApp::new().await;
+    let (status, imported) = app.upload_bytes("deck.pptx", &pptx_with_image()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = imported["id"].as_str().unwrap();
+    let assets = db::list_artifact_assets(&app.pool, id).await.unwrap();
+    let uri = format!("/api/artifacts/{id}/revisions/1/copy");
+    let copy = || {
+        Request::post(&uri)
+            .header("x-transaction-id", "copy-deck")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, deck) = app.json(copy()).await;
+    assert_eq!(status, StatusCode::CREATED, "{deck}");
+    let copy_id = deck["id"].as_str().unwrap();
+    app.store
+        .put(&assets[0].object_key, b"corrupted")
+        .await
+        .unwrap();
+    let failed = Request::post(&uri)
+        .header("x-transaction-id", "bad-copy")
+        .body(Body::empty())
+        .unwrap();
+    assert!(app.send(failed).await.0.is_server_error());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM artifacts")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap(),
+        2
+    );
+    let (status, bytes) = app
+        .send(
+            Request::get(format!("/api/artifacts/{copy_id}/export/pptx"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let deck = oo_pptx::parse_pptx_with_report(&bytes).unwrap();
+    assert_eq!(
+        deck.deck.slides[0].notes.as_deref(),
+        Some("server roundtrip note")
+    );
+    assert_eq!(deck.deck.assets.len(), 1);
+}
+
+#[tokio::test]
+async fn new_artifact_does_not_publish_if_initial_index_fails() {
+    let app = TestApp::new().await;
+    sqlx::query("CREATE TRIGGER fail_index BEFORE INSERT ON artifact_snapshot_asset_indexes BEGIN SELECT RAISE(ABORT, 'index failure'); END")
+        .execute(&app.pool).await.unwrap();
+    let (status, _) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"kind":"spreadsheet"}"#))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    for table in [
+        "artifacts",
+        "artifact_snapshots",
+        "artifact_snapshot_asset_indexes",
+    ] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&app.pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "unexpected row in {table}");
+    }
+    assert!(app.store.list("").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_native_file_creation_indexes_each_first_snapshot_once() {
+    // SQLite in-memory shared cache uses different locking from the real file.
+    let dir = std::env::temp_dir().join(format!("oo-create-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pool = db::connect(&format!("sqlite://{}/test.db", dir.display()))
+        .await
+        .unwrap();
+    let app = Arc::new(TestApp::with_pool(dir, pool).await);
+    let mut jobs = tokio::task::JoinSet::new();
+    for kind in [
+        "document",
+        "spreadsheet",
+        "presentation",
+        "mindmap",
+        "whiteboard",
+    ]
+    .into_iter()
+    .cycle()
+    .take(20)
+    {
+        let app = app.clone();
+        jobs.spawn(async move {
+            let (status, meta) = app
+                .json(
+                    Request::post("/api/artifacts")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"kind":kind}).to_string()))
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{meta}");
+            let id = meta["id"].as_str().unwrap();
+            let counts: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM artifact_snapshots WHERE artifact_id=?1),
+                        (SELECT COUNT(*) FROM artifact_snapshot_asset_indexes WHERE artifact_id=?1),
+                        (SELECT COUNT(*) FROM artifact_blob_integrity WHERE artifact_id=?1)",
+            )
+            .bind(id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 1, 2));
+            id.to_owned()
+        });
+    }
+    let mut ids = std::collections::HashSet::new();
+    while let Some(result) = jobs.join_next().await {
+        assert!(ids.insert(result.unwrap()));
+    }
+    assert_eq!(ids.len(), 20);
+    app.pool.close().await;
+}
+
+#[tokio::test]
+async fn whiteboard_export_embeds_only_verified_images_from_the_selected_version() {
+    let app = TestApp::new().await;
+    let (_, file) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"kind":"whiteboard"}"#))
+                .unwrap(),
+        )
+        .await;
+    let id = file["id"].as_str().unwrap();
+    let (_, media) = app
+        .upload_artifact_asset(
+            id,
+            "shape.svg",
+            "image/svg+xml",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="25" height="25"/>"#,
+        )
+        .await;
+    let asset_id = media["assetId"].as_str().unwrap();
+    let (_, unrelated) = app
+        .upload_artifact_asset(id, "other.png", "image/png", b"not on the canvas")
+        .await;
+    let add = |n: usize| {
+        document_transaction(
+            id,
+            &format!("image-{n}"),
+            n as u64 + 1,
+            "whiteboard.addElement",
+            json!({"type":"addElement","index":n,"element":{"id":format!("img-{n}"),"typeId":"whiteboard.image",
+        "transform":{"x":5,"y":10,"width":72,"height":45,"rotation":15},"attrs":{"assetId":asset_id,"alt":"A & <B>","src":"https://example.com/spoof"}}}),
+        )
+    };
+    for n in 0..2 {
+        let (status, body) = app.json(add(n)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let get = |fmt: &str, version: usize| {
+        Request::get(format!(
+            "/api/artifacts/{id}/export/{fmt}?version={version}"
+        ))
+        .body(Body::empty())
+        .unwrap()
+    };
+    for fmt in ["svg", "html"] {
+        for version in 1..=3 {
+            let (status, bytes) = app.send(get(fmt, version)).await;
+            assert_eq!(status, StatusCode::OK);
+            let text = String::from_utf8(bytes).unwrap();
+            assert_eq!(
+                text.matches("data:image/svg+xml;base64,PHN2Zy").count(),
+                version - 1
+            );
+            assert_eq!(text.matches("A &amp; &lt;B&gt;").count(), version - 1);
+            assert!(
+                !text.contains("https://example.com")
+                    && !text.contains("data:image/png")
+                    && !text.contains("[图片]")
+            );
+        }
+    }
+    assert_ne!(unrelated["assetId"], media["assetId"]);
+    let asset = db::get_artifact_asset(&app.pool, id, asset_id)
+        .await
+        .unwrap()
+        .unwrap();
+    app.store.put(&asset.object_key, b"corrupt").await.unwrap();
+    assert_eq!(
+        app.send(get("svg", 2)).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(app.send(get("html", 1)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn pdf_import_bounds_page_tree_and_verifies_the_immutable_source() {
+    use lopdf::{dictionary, Document, Object};
+
+    fn pdf(count: i64) -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let kids: Vec<Object> = (0..count)
+            .map(|_| {
+                doc.add_object(dictionary! {
+                    "Type" => "Page", "Parent" => pages,
+                    "MediaBox" => vec![0.into(), 0.into(), 400.into(), 500.into()],
+                })
+                .into()
+            })
+            .collect();
+        doc.objects.insert(
+            pages,
+            dictionary! {
+                "Type" => "Pages", "Count" => count, "Kids" => kids,
+            }
+            .into(),
+        );
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    let app = TestApp::new().await;
+    for bytes in [pdf(0), pdf(2001), b"plain text".to_vec()] {
+        assert_eq!(
+            app.upload_bytes("invalid.pdf", &bytes).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mut bytes = pdf(2000);
+    let (status, meta) = app.upload_bytes("pages.PDF", &bytes).await;
+    assert_eq!(status, StatusCode::CREATED, "{meta}");
+    let id = meta["id"].as_str().unwrap();
+    let get = |path: &str| {
+        Request::get(format!("/api/artifacts/{id}/{path}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let paths = ["source", "export/pdf", "export/originalOrSvg"];
+    for path in paths {
+        let (status, headers, body) = app.send_with_headers(get(path)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(headers["content-type"], "application/pdf");
+        assert!(body == bytes);
+    }
+    for path in [
+        "export/svg",
+        "export/html",
+        "export/json",
+        "export/pdf?pageId=pdf-source",
+    ] {
+        assert_eq!(
+            app.send(get(path)).await.0,
+            StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+    }
+    let key = db::get_artifact_blob_keys(&app.pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .source_key;
+    // Preserve the length and header, so only a digest check detects the change.
+    bytes[20] ^= 1;
+    app.store.put(&key, &bytes).await.unwrap();
+    for path in paths {
+        assert_eq!(
+            app.send(get(path)).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn persisted_integrity_covers_edits_undo_redo_and_history_reads() {
+    let app = TestApp::new().await;
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"kind":"document"}"#))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    let get = |suffix: &str| {
+        Request::get(format!("/api/artifacts/{id}/{suffix}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (_, snapshot) = app.json(get("snapshot")).await;
+    let block = &snapshot["artifact"]["payload"]["data"]["blocks"][0]["id"];
+    let edit = |tx: &str, base| {
+        document_transaction(
+            id,
+            tx,
+            base,
+            "document.replaceBlockText",
+            json!({"type":"replaceBlockText","blockId":block,"content":{"text":"blue","runs":[]}}),
+        )
+    };
+    let history = |tx: &str, base, action: &str| {
+        document_transaction(id, tx, base, "document.history", json!({"action":action}))
+    };
+    for command in [
+        edit("edit", 1),
+        history("undo", 2, "undo"),
+        history("redo", 3, "redo"),
+    ] {
+        let (status, result) = app.json(command).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+    }
+    for version in 1..=4 {
+        let key = format!("{id}/artifacts/{version}.json");
+        let bytes = app.store.get(&key).await.unwrap();
+        let metadata = db::get_blob_integrity(&app.pool, &key)
+            .await
+            .unwrap()
+            .expect("committed snapshot has no digest");
+        assert_eq!(metadata.artifact_id, id);
+        assert_eq!(metadata.object_kind, "snapshot");
+        assert_eq!(metadata.size, bytes.len() as i64);
+        assert_eq!(metadata.checksum, oo_server::store::checksum(&bytes));
+    }
+    // Same length, valid JSON and matching id/revision. Only the digest differs.
+    for (version, paths) in [
+        (2, vec!["revisions/2"]),
+        (4, vec!["snapshot", "revisions/4", "outline", "export/docx"]),
+    ] {
+        let key = format!("{id}/artifacts/{version}.json");
+        let bytes = app.store.get(&key).await.unwrap();
+        let bad = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace("blue", "pink");
+        assert_ne!(bad.as_bytes(), bytes);
+        app.store.put(&key, bad.as_bytes()).await.unwrap();
+        for path in paths {
+            assert_eq!(
+                app.send(get(path)).await.0,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{path}"
+            );
+        }
+        if version == 4 {
+            assert_eq!(
+                app.send(edit("on-corrupt-head", 4)).await.0,
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
+        app.store.put(&key, &bytes).await.unwrap();
+    }
+    sqlx::query("CREATE TRIGGER fail_snapshot BEFORE INSERT ON artifact_blob_integrity WHEN NEW.object_kind='snapshot' BEGIN SELECT RAISE(ABORT,'blocked'); END").execute(&app.pool).await.unwrap();
+    assert_eq!(
+        app.send(edit("rollback", 4)).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(db::get_artifact_snapshot(&app.pool, id, 5)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(app
+        .store
+        .get(&format!("{id}/artifacts/5.json"))
+        .await
+        .is_err());
+    assert_eq!(app.json(get("snapshot")).await.1["artifact"]["revision"], 4);
+    sqlx::query("DROP TRIGGER fail_snapshot")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(app.send(edit("rollback", 4)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn persisted_integrity_does_not_serve_another_artifacts_original() {
+    let app = TestApp::new().await;
+    let sample = include_bytes!("../../../fixtures/sample.docx");
+    let (_, a) = app.upload_bytes("a.docx", sample).await;
+    let (_, b) = app.upload_bytes("b.docx", sample).await;
+    let id = a["id"].as_str().unwrap();
+    let other = b["id"].as_str().unwrap();
+    let source = || {
+        Request::get(format!("/api/artifacts/{id}/source"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let key = db::get_artifact_blob_keys(&app.pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .source_key;
+    assert_eq!(app.send(source()).await.1, sample);
+    sqlx::query(
+        "UPDATE artifacts SET source_key=(SELECT source_key FROM artifacts WHERE id=?) WHERE id=?",
+    )
+    .bind(other)
+    .bind(id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        app.send(source()).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let delete = Request::delete(format!("/api/artifacts/{id}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.send(delete).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(db::get_artifact(&app.pool, id).await.unwrap().is_some());
+    let other_key = db::get_artifact_blob_keys(&app.pool, other)
+        .await
+        .unwrap()
+        .unwrap()
+        .source_key;
+    assert_eq!(app.store.get(&other_key).await.unwrap(), sample);
+    assert!(
+        db::register_blob_integrity(&app.pool, id, &other_key, "source", &"0".repeat(64), 0)
+            .await
+            .is_err()
+    );
+    assert!(
+        db::register_blob_integrity(&app.pool, other, &other_key, "asset", &"0".repeat(64), 0)
+            .await
+            .is_err()
+    );
+    let (status, attachment) = app
+        .upload_artifact_asset(id, "note.txt", "text/plain", sample)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{attachment}");
+    let asset = attachment["assetId"].as_str().unwrap();
+    sqlx::query("UPDATE artifact_assets SET object_key=? WHERE artifact_id=? AND asset_id=?")
+        .bind(&other_key)
+        .bind(id)
+        .bind(asset)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let url = format!("/api/artifacts/{id}/assets/{asset}");
+    for req in [Request::get(&url), Request::delete(&url)] {
+        assert_eq!(
+            app.send(req.body(Body::empty()).unwrap()).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+    assert_eq!(app.store.get(&other_key).await.unwrap(), sample);
+    sqlx::query("UPDATE artifacts SET source_key=? WHERE id=?")
+        .bind(&key)
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let mut corrupt = sample.to_vec();
+    corrupt[32] ^= 1;
+    app.store.put(&key, &corrupt).await.unwrap();
+    assert_eq!(
+        app.send(source()).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[tokio::test]
+async fn nested_docx_audits_flattening_but_strict_leaves_no_file_or_asset() {
+    let app = TestApp::new().await;
+    let bytes = include_bytes!("../../../fixtures/import-export/nested-cell-pictures.docx");
+    let (status, rejected) = app
+        .upload_bytes_with_mode("nested.docx", bytes, "strict")
+        .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{rejected}");
+    assert!(rejected["error"]
+        .as_str()
+        .unwrap()
+        .contains("tableStructure:1"));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (SELECT COUNT(*) FROM artifacts) + (SELECT COUNT(*) FROM artifact_assets) + (SELECT COUNT(*) FROM artifact_blob_integrity)"
+        )
+        .fetch_one(&app.pool).await.unwrap(), 0
+    );
+    assert!(std::fs::read_dir(&app.dir).unwrap().next().is_none());
+
+    let (status, created) = app.upload_bytes("nested.docx", bytes).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let warnings = created["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().unwrap().contains("嵌套表格"));
+    let id = created["id"].as_str().unwrap();
+    let get = |part: &str| {
+        Request::get(format!("/api/artifacts/{id}/{part}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, source) = app.send(get("source")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(source, bytes);
+    let (status, listed) = app.json(get("assets")).await;
+    assert_eq!(status, StatusCode::OK);
+    let assets = listed["assets"].as_array().unwrap();
+    // The two drawings have different descriptions but share identical PNG bytes.
+    assert_eq!(assets.len(), 1);
+    let asset = &assets[0];
+    assert_eq!(asset["refCount"], 2);
+    let (status, image) = app
+        .send(get(&format!(
+            "assets/{}",
+            asset["assetId"].as_str().unwrap()
+        )))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut package = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    for name in ["word/media/asset-1.png", "word/media/asset-2.png"] {
+        let mut expected = Vec::new();
+        std::io::Read::read_to_end(&mut package.by_name(name).unwrap(), &mut expected).unwrap();
+        assert_eq!(image, expected);
+    }
+    let (status, exported) = app.send(get("export/docx")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, reimport) = app
+        .upload_bytes_with_mode("expanded.docx", &exported, "strict")
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reimport}");
+    assert_eq!(reimport["warnings"], json!([]));
 }

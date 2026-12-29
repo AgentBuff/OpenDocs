@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { canvas as whiteboardCanvas } from '../whiteboard/fixture.js';
 import { deleteFixture } from '../support/fixtures.js';
 import { createTextNode } from '../../src/presentation/commands.js';
 import { plainPresentationRichText } from '@open-office/schema';
@@ -20,7 +21,9 @@ test('presentation table fonts survive content editing and reload', async ({ pag
     await page.goto(`/?doc=${id}`);
     await page.getByRole('button', { name: '创建首张幻灯片', exact: true }).click();
     await expect(page.locator('.presentation-studio__stage')).toBeVisible();
-    const snapshot = await (await request.get(`http://127.0.0.1:8788/api/artifacts/${id}/snapshot`)).json();
+    const read = async () => (await request.get(`http://127.0.0.1:8788/api/artifacts/${id}/snapshot`)).json();
+    await expect.poll(async () => (await read()).artifact.payload.data.slides.length).toBe(1);
+    const snapshot = await read();
     const slide = snapshot.artifact.payload.data.slides[0];
     const node = { ...createTextNode('font-table', '0001'), kind: { type: 'table', data: { rows: 1, columns: 2, cells: ['Font cell', 'Other cell'].map((text, column) => ({ row: 0, column, rowSpan: 1, columnSpan: 1, content: plainPresentationRichText(text), style: { fill: { type: 'none' }, horizontalAlign: 'left', verticalAlign: 'middle' } })) } } };
     const transactionId = crypto.randomUUID();
@@ -53,21 +56,27 @@ test('failed font downloads keep the saved font and support a keyboard retry', a
   const { id } = await response.json();
   try {
     await page.goto(`/?doc=${id}`);
-    await page.getByRole('button', { name: '添加文字', exact: true }).click();
+    await page.getByRole('button', { name: '文本 (T)', exact: true }).click();
+    await whiteboardCanvas(page).click();
     await expect(page.getByRole('textbox', { name: '白板文字' })).toBeVisible();
+    // Start from an explicit saved face, independent of the system UI font.
+    await page.getByRole('combobox', { name: '字体', exact: true }).first().click();
+    await page.getByRole('textbox', { name: '搜索字体' }).fill('思源黑体');
+    await page.getByRole('option').filter({ hasText: '思源黑体' }).first().click();
+    await expect(page.locator('.wb-text-box__body')).toHaveCSS('font-family', '"Noto Sans SC", sans-serif');
     let blockedRequests = 0;
     await page.context().route('**/fonts/lora/**', async route => { blockedRequests += 1; await route.abort(); });
     await choose(page);
     await expect(page.getByRole('status')).toContainText('无法加载 Lora');
     expect(blockedRequests).toBeGreaterThan(0);
-    await expect(page.locator('.wb-element')).toHaveCSS('font-family', '"Noto Sans SC", sans-serif');
+    await expect(page.getByRole('group', { name: '文字对象', exact: true }).locator('.wb-text-box__body')).toHaveCSS('font-family', '"Noto Sans SC", sans-serif');
     await page.context().unroute('**/fonts/lora/**');
     const search = page.getByRole('textbox', { name: '搜索字体' });
     await search.focus();
     await search.press('ArrowDown');
     await expect(page.getByRole('option', { name: 'Lora', exact: true })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.locator('.wb-element')).toHaveCSS('font-family', 'Lora, serif');
+    await expect(page.getByRole('group', { name: '文字对象', exact: true }).locator('.wb-text-box__body')).toHaveCSS('font-family', 'Lora, serif');
     await loaded(page);
   } finally { await deleteFixture(request, { artifactId: id, revision: 1 }); }
 });
@@ -83,7 +92,7 @@ for (const kind of ['mindmap', 'presentation', 'whiteboard'] as const) {
         const input = page.getByRole('textbox', { name: '主题文字' });
         await input.fill('Font comparison'); await input.press('Enter');
         await choose(page);
-        await expect(page.locator('.mindmap-node > span').first()).toHaveCSS('font-family', 'Lora, serif');
+        await expect(page.locator('.mindmap-node__text').first()).toHaveCSS('font-family', 'Lora, serif');
         await page.locator('.mindmap-node').first().dblclick();
         await page.getByRole('textbox', { name: '主题文字', exact: true }).fill('这是用于检查真实字体换行与节点高度的长中文主题 '.repeat(6));
         await page.getByRole('textbox', { name: '主题文字', exact: true }).press('Enter');
@@ -97,11 +106,12 @@ for (const kind of ['mindmap', 'presentation', 'whiteboard'] as const) {
         await choose(page);
 
       } else if (kind === 'whiteboard') {
-        await page.getByRole('button', { name: '添加文字', exact: true }).click();
+        await page.getByRole('button', { name: '文本 (T)', exact: true }).click();
+        await whiteboardCanvas(page).click();
         await expect(page.getByRole('textbox', { name: '白板文字' })).toBeVisible();
         await page.getByRole('textbox', { name: '白板文字' }).fill('白板文字不会被字体切换覆盖');
         await choose(page);
-        await expect(page.locator('.wb-element')).toHaveCSS('font-family', 'Lora, serif');
+        await expect(page.getByRole('group', { name: '文字对象', exact: true }).locator('.wb-text-box__body')).toHaveCSS('font-family', 'Lora, serif');
       } else {
         await page.getByRole('button', { name: '创建首张幻灯片', exact: true }).click();
         await page.getByRole('button', { name: '文本框', exact: true }).first().click();
@@ -126,10 +136,10 @@ for (const kind of ['mindmap', 'presentation', 'whiteboard'] as const) {
         return JSON.stringify(await response.json());
       }).toContain('Lora, serif');
       await page.reload();
-      if (kind === 'mindmap') await expect(page.locator('.mindmap-node > span').first()).toHaveCSS('font-family', 'Lora, serif');
+      if (kind === 'mindmap') await expect(page.locator('.mindmap-node__text').first()).toHaveCSS('font-family', 'Lora, serif');
       if (kind === 'whiteboard') {
-        await expect(page.locator('.wb-element')).toHaveCSS('font-family', 'Lora, serif');
-        await expect(page.locator('.wb-element')).toHaveText('白板文字不会被字体切换覆盖');
+        await expect(page.getByRole('group', { name: '文字对象', exact: true }).locator('.wb-text-box__body')).toHaveCSS('font-family', 'Lora, serif');
+        await expect(page.getByRole('group', { name: '文字对象', exact: true }).locator('.wb-text-box__body')).toHaveText('白板文字不会被字体切换覆盖');
       }
       if (kind === 'presentation') await expect(page.locator('.presentation-studio__stage .presentation-studio__text-content span').first()).toHaveCSS('font-family', 'Lora, serif');
       await loaded(page);

@@ -19,6 +19,31 @@ describe("ephemeral typing attributes", () => {
     expect(typing.read(caret(2))).toEqual(preset);
   });
 
+  it("merges fractional spacing across a snapshot round trip, keeping distinct values separate", () => {
+    for (const [spacing, count] of [[0.33333334, 1], [0.33334, 2], [null, 2]] as const) {
+      const typing = new TypingStyle();
+      typing.patch(caret(), plain(""), { letterSpacing: 1 / 3, italic: true });
+      const saved = typing.applyInput(caret(), plain(""), plain("XY"), caret(2));
+      saved.runs[0]!.style.letterSpacing = spacing;
+      const next = typing.applyInput(caret(2), saved, plain("XYZ"), caret(3));
+      expect(next.runs).toHaveLength(count);
+      expect(next.runs[0]).toMatchObject({ start: 0, end: count === 1 ? 3 : 2, style: { letterSpacing: spacing } });
+    }
+  });
+
+  it("keeps original case and clears dependent decorations for pending typing", () => {
+    const typing = new TypingStyle();
+    const source = plain("");
+    const preset = typing.patch(caret(), source, { fontCaps:"allCaps", underline:true, underlineColor:"#abcdef", underlineStyle:"doubleWavy", strikethrough:true,doubleStrike:true });
+    const content = typing.applyInput(caret(), source, plain("Ab🙂"), caret(3));
+    expect(content).toEqual({text:"Ab🙂", runs:[{start:0,end:3,style:preset}]});
+    const next = typing.patch(caret(3), content, { underline:false,strikethrough:null });
+    expect(next.fontCaps).toBe("allCaps");
+    expect(next.underlineColor).toBeUndefined();
+    expect(next.underlineStyle).toBeUndefined();
+    expect(next.doubleStrike).toBeFalsy();
+  });
+
   it("anchors repeated characters at the actual scalar caret and preserves surrounding runs", () => {
     const typing = new TypingStyle();
     const source = { text: "a🙂aa", runs: [{ start: 0, end: 4, style: parseInlineStyle({ italic: true }) }] };

@@ -1,3 +1,4 @@
+import { authFetch } from "../auth/index.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { OpenOfficeSdk, type SemanticCommandInput } from "@open-office/sdk";
@@ -5,15 +6,17 @@ import type {
   ArtifactTransactionHistoryState,
   PresentationDeckProjection,
   PresentationPresenceParticipant,
+  PresentationSlideLock,
   PresentationSlideOutlineItem,
   PresentationSlideProjection,
 } from "@open-office/schema/api";
 
+import { useSlideEditing } from "./useSlideEditing.js";
 import { projectOfflinePresentation } from "./projectOfflinePresentation.js";
 import { useOfflineArtifactSession } from "../hooks/useOfflineArtifactSession.js";
 import { useArtifactCapabilities } from "../hooks/useArtifactCapabilities.js";
 
-const sdk = new OpenOfficeSdk();
+const sdk = new OpenOfficeSdk({ fetcher: authFetch });
 const ACTOR_ID = "presentation-web";
 
 export type PresentationStudioData = {
@@ -40,16 +43,24 @@ export function presentationErrorMessage(reason: unknown) {
 export function usePresentationSession(
   artifactId: string,
   selectedNodeIds: readonly string[],
+  editingText = false,
 ) {
   const { session: offlineSession, state: offlineState } = useOfflineArtifactSession(artifactId, "presentation", ACTOR_ID);
   const [activeSlideId, setActiveSlideId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [externalSaving, setSaving] = useState(false);
-  const saving = externalSaving || offlineState.saving;
+  // Lock acquisition and local WASM execution both precede offlineState.saving.
+  // Keep commands disabled until the next insertion can use the updated slide.
+  const [submitting, setSubmitting] = useState(false);
+  const saving = submitting || externalSaving || offlineState.saving;
   const { availableCapabilities, capabilitiesLoaded } = useArtifactCapabilities("presentation");
   const data = useMemo(() => offlineState.snapshot ? projectOfflinePresentation(offlineState.snapshot, { canUndo: offlineState.canUndo || offlineState.canUndoPending, canRedo: offlineState.canRedo || offlineState.canRedoPending }, undefined, activeSlideId) : null, [offlineState.snapshot, offlineState.canUndo, offlineState.canRedo, offlineState.canUndoPending, offlineState.canRedoPending, activeSlideId]);
   const thumbnailDirtyIds = useMemo(() => data?.slides.map(slide => slide.slideId) ?? [], [data]);
   const [remotePresence, setRemotePresence] = useState<readonly PresentationPresenceParticipant[]>([]);
+  const [slideLocks, setSlideLocks] = useState<readonly PresentationSlideLock[]>([]);
+  const { beginEditing, maySubmit, setField, setGesture } = useSlideEditing(
+    artifactId, offlineSession, activeSlideId, slideLocks, editingText, setError,
+  );
   const presenceSessionId = useRef(createPresenceSessionId());
   const presenceCursor = useRef<{ x: number; y: number } | undefined>(undefined);
   const presenceState = useRef<{ slideId: string | null; selectedNodeIds: readonly string[] }>({
@@ -82,9 +93,12 @@ export function usePresentationSession(
 
   useEffect(() => {
     let disposed = false;
+    let sequence = 0;
     const read = () => {
+      const number = ++sequence;
       void sdk.presentationPresence(artifactId).then((page) => {
-        if (!disposed) {
+        if (!disposed && number === sequence) {
+          setSlideLocks(page.slideLocks);
           setRemotePresence(page.participants.filter(
             (participant) => participant.sessionId !== presenceSessionId.current,
           ));
@@ -92,9 +106,11 @@ export function usePresentationSession(
       }).catch(() => undefined);
     };
     read();
-    const timer = window.setInterval(read, 2_000);
+    window.addEventListener("focus", read);
+    const timer = window.setInterval(read, 1_500);
     return () => {
       disposed = true;
+      window.removeEventListener("focus", read);
       window.clearInterval(timer);
     };
   }, [artifactId]);
@@ -103,21 +119,42 @@ export function usePresentationSession(
 
   const refresh = useCallback(async (preferredSlideId?: string | null) => {
     if (preferredSlideId !== undefined) setActiveSlideId(preferredSlideId);
-    if (offlineSession.readState().snapshot) return;
+    if (offlineSession.readState().snapshot) {
+      // Navigation uses the immutable local deck. Explicit refresh and restore
+      // must fetch server changes even with an already loaded snapshot.
+      if (preferredSlideId === undefined) await offlineSession.refresh();
+      return;
+    }
     await offlineSession.open();
   }, [offlineSession]);
 
-  const submit = useCallback(async (
+  // Slide lock acquisition precedes the transaction queue. A host save must await both.
+  const commandsInFlight = useRef(new Set<Promise<boolean>>());
+  const waitForCommands = useCallback(async () => {
+    const results = await Promise.all(commandsInFlight.current);
+    if (results.includes(false)) throw new Error("幻灯片更改未能提交，请检查当前页");
+  }, []);
+  const submit = useCallback((
     commands: readonly SemanticCommandInput[],
     origin: PresentationTransactionOrigin = "local",
     preferredSlideId?: string | null,
   ) => {
-    if (!offlineSession.readState().snapshot || commands.length === 0) return false;
-    setError(null);
-    const accepted = await offlineSession.submit(commands, origin);
-    if (accepted && preferredSlideId !== undefined) setActiveSlideId(preferredSlideId);
-    return accepted;
-  }, [offlineSession]);
+    const commit = async () => {
+      if (!offlineSession.readState().snapshot || commands.length === 0) return false;
+      setError(null);
+      if (origin === "local" && !await maySubmit(commands)) return false;
+      const accepted = await offlineSession.submit(commands, origin);
+      if (accepted && preferredSlideId !== undefined) setActiveSlideId(preferredSlideId);
+      return accepted;
+    };
+    const task = commit();
+    commandsInFlight.current.add(task);
+    setSubmitting(true);
+    return task.finally(() => {
+      commandsInFlight.current.delete(task);
+      if (!commandsInFlight.current.size) setSubmitting(false);
+    });
+  }, [offlineSession, maySubmit]);
 
   const submitHistory = useCallback((action: "undo" | "redo") => {
     if (!availableCapabilities.has("presentation.history") || saving) return;
@@ -134,6 +171,7 @@ export function usePresentationSession(
   }, [publishPresence]);
 
   return {
+    waitForCommands,
     data,
     activeSlideId,
     error: error ?? offlineState.error,
@@ -144,6 +182,10 @@ export function usePresentationSession(
     capabilitiesLoaded,
     thumbnailDirtyIds,
     remotePresence,
+    slideLocks,
+    beginEditing,
+    setField,
+    setGesture,
     refresh,
     submit,
     submitHistory,

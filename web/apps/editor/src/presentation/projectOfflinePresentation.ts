@@ -1,13 +1,14 @@
 import type { ArtifactTransactionHistoryState } from "@open-office/schema/api";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
 import type { PresentationStudioData } from "./usePresentationSession.js";
+import { presentationSlideOrder } from "./presentationGeometry.js";
 import { nextActiveSlideId } from "./loadPresentationOutline.js";
 
 /** Read-only UI projection of the canonical engine snapshot; no commands execute here. */
 export function projectOfflinePresentation(snapshot: SnapshotEnvelope, history: ArtifactTransactionHistoryState, preferredSlideId: string | null | undefined, activeSlideId: string | null): PresentationStudioData {
   if (snapshot.artifact.payload.kind !== "presentation") throw new Error("此文件不是演示文稿");
   const model = snapshot.artifact.payload.data;
-  const ordered = [...model.slides].sort((a, b) => a.orderKey.localeCompare(b.orderKey) || a.id.localeCompare(b.id));
+  const ordered = presentationSlideOrder(model.slides);
   const slides = ordered.map(slide => ({ slideId: slide.id, orderKey: slide.orderKey, name: slide.name, layoutId: slide.layoutId, nodeCount: slide.nodes.length, timelineEntryCount: slide.timeline.entries.length, hasNotes: Boolean(slide.notes) }));
   const selectedId = nextActiveSlideId(slides, preferredSlideId, activeSlideId);
   const selected = model.slides.find(slide => slide.id === selectedId);

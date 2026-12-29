@@ -8,12 +8,14 @@ import type {
   PresentationV5RichText,
   PresentationV5TimelineEntry,
 } from "@open-office/schema";
-import { presentationParagraphsForText } from "@open-office/schema";
+import { patchPresentationTextRange, preservePresentationText } from "./PresentationRichText.js";
 import type { PresentationSlideProjection } from "@open-office/schema/api";
 
+import { chartCategoriesDraft, chartSeriesDraft, chartTableDraft, parseChartInspectorDraft } from "./chartDraft.js";
 import { FontPicker } from "../typography/FontPicker.js";
 import { ColorPickerField } from "./PresentationDeckInspectors.js";
-import { ConnectorInspector, ImageInspector, TableInspector, TransformInspector } from "./PresentationSpecializedInspectors.js";
+import { ImageInspector } from "./PresentationImageInspector.js";
+import { ConnectorInspector, TableInspector, TransformInspector } from "./PresentationSpecializedInspectors.js";
 import {
   colorInputValue,
   colorRefInputValue,
@@ -39,6 +41,7 @@ export function NodeInspector({
   artifactId,
   availableCapabilities,
   onClose,
+  onReplaceImage,
   onAction,
   tableSelection,
   onTableSelectionChange,
@@ -52,6 +55,7 @@ export function NodeInspector({
   artifactId: string;
   availableCapabilities: ReadonlySet<string>;
   onClose: () => void;
+  onReplaceImage: (file: File) => void;
   onAction: (action: BuiltinPresentationNodeAction, value?: unknown) => void;
   tableSelection: TableSelection | null;
   onTableSelectionChange: (selection: TableSelection | null) => void;
@@ -97,7 +101,7 @@ export function NodeInspector({
         />
       )}
       {node.kind.type === "image" && (
-        <ImageInspector node={node as PresentationImageNode} disabled={disabled} canEditImage={hasAction("image.config")} artifactId={artifactId} onAction={onAction} />
+        <ImageInspector onReplace={availableCapabilities.has("presentation.registerAsset") ? onReplaceImage : undefined} key={JSON.stringify([node.id, node.kind.data])} canCrop={hasAction("node.transform")} node={node as PresentationImageNode} disabled={disabled || node.locked} canEditImage={hasAction("image.config")} artifactId={artifactId} onAction={onAction} />
       )}
       {node.kind.type === "group" && (
         <section className="presentation-studio__inspector-section">
@@ -124,7 +128,7 @@ export function NodeInspector({
         </section>
       )}
       {hasAction("node.transform") && (
-        <TransformInspector node={node} disabled={disabled} onApply={(transform) => onAction("node.transform", transform)} />
+        <TransformInspector key={JSON.stringify([node.id, node.transform])} node={node} disabled={disabled} onApply={(transform) => onAction("node.transform", transform)} />
       )}
       {unavailable.map((field) => (
         <p className="presentation-studio__inspector-unavailable" key={field.id}>{field.label}：{field.unavailableReason}</p>
@@ -212,19 +216,19 @@ export function TextInspector({ node, disabled, canEditContent, canEditFrame, on
     setIndentLevel(node.kind.data.frame.body.paragraphs[0]?.indentLevel ?? 0);
     setStyle(textStyleForInspector(node.kind.data.frame.body));
   }, [node.id, node.kind.data]);
-  const styledBody = (): PresentationV5RichText => ({
-    text,
-    // The inspector is a whole-text formatter.  It deliberately writes one
-    // complete run instead of a partial range or an `attrs` patch, so the
-    // canonical schema can validate coverage independently of this UI.
-    runs: text.length ? [{ start: 0, end: [...text].length, style }] : [],
-    paragraphs: presentationParagraphsForText(text, node.kind.data.frame.body.paragraphs).map((paragraph) => ({
-      ...paragraph,
-      alignment: paragraphAlignment,
-      list: listType === "none" ? null : listType === "bullet" ? { type: "bullet" } : { type: "ordered", startAt: 1 },
-      indentLevel,
-    })),
-  });
+  const styledBody = (): PresentationV5RichText => {
+    const body = preservePresentationText(node.kind.data.frame.body, text);
+    const { link: _target, ...format } = style;
+    return {
+      ...patchPresentationTextRange(body, 0, [...text].length, format),
+      paragraphs: body.paragraphs.map(paragraph => ({
+        ...paragraph,
+        alignment: paragraphAlignment,
+        list: listType === "none" ? null : listType === "bullet" ? { type: "bullet" } : { type: "ordered", startAt: 1 },
+        indentLevel,
+      })),
+    };
+  };
   return <section className="presentation-studio__inspector-section">
     <h3>文字</h3>
     {canEditContent ? <label>内容<Textarea value={text} disabled={disabled} onChange={(event) => setText(event.target.value)} /></label> : null}
@@ -306,13 +310,13 @@ export function ChartInspector({ node, disabled, canEdit, onAction }: {
   const spec = node.kind.data.spec;
   const [chartType, setChartType] = useState(spec.chartType);
   const [title, setTitle] = useState(spec.title ?? "");
-  const [categories, setCategories] = useState(spec.categories.join(", "));
+  const [categories, setCategories] = useState(chartCategoriesDraft(spec));
   const [seriesText, setSeriesText] = useState(chartSeriesDraft(spec));
   const [draftError, setDraftError] = useState<string | null>(null);
   useEffect(() => {
     setChartType(spec.chartType);
     setTitle(spec.title ?? "");
-    setCategories(spec.categories.join(", "));
+    setCategories(chartCategoriesDraft(spec));
     setSeriesText(chartSeriesDraft(spec));
     setDraftError(null);
   }, [node.id, spec]);
@@ -334,37 +338,25 @@ export function ChartInspector({ node, disabled, canEdit, onAction }: {
     </Select></label>
     <label>标题<Input aria-label="图表标题" disabled={disabled || !canEdit} value={title} placeholder="可选" onChange={(event) => setTitle(event.target.value)} /></label>
     <label>分类（逗号分隔）<Input aria-label="图表分类" disabled={disabled || !canEdit} value={categories} placeholder="Q1, Q2, Q3" onChange={(event) => setCategories(event.target.value)} /></label>
-    <label>数据系列（每行：名称: 数值, 数值）<Textarea aria-label="图表数据系列" disabled={disabled || !canEdit} value={seriesText} placeholder={"营收: 42, 68, 54\n成本: 20, 32, 28"} onChange={(event) => setSeriesText(event.target.value)} /></label>
+    <label>数据系列<Textarea
+      aria-label="图表数据系列"
+      onPaste={event => {
+        const text = event.clipboardData.getData("text/plain");
+        if (!text.includes("\t")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        try {
+          const pasted = chartTableDraft(text);
+          parseChartInspectorDraft({ ...pasted, title, chartType, previous: spec });
+          setCategories(pasted.categories);
+          setSeriesText(pasted.seriesText);
+          setDraftError(null);
+        } catch (reason) {
+          setDraftError(presentationErrorMessage(reason));
+        }
+      }} disabled={disabled || !canEdit} value={seriesText} placeholder={"营收: 42, 68, 54\n成本: 20, 32, 28"} onChange={(event) => setSeriesText(event.target.value)} /></label>
+    <p>每行填写系列名、冒号和用逗号隔开的数值。也可粘贴表格，首行为系列名，首列为分类。</p>
     {draftError && <p className="presentation-studio__inspector-unavailable" role="alert">{draftError}</p>}
     {canEdit && <Button type="button" size="sm" disabled={disabled} onClick={save}>应用图表数据</Button>}
   </section>;
-}
-
-export function chartSeriesDraft(spec: PresentationV5ChartSpec) {
-  return spec.series.map((series) => `${series.name}: ${series.values.join(", ")}`).join("\n");
-}
-
-export function parseChartInspectorDraft(input: {
-  chartType: PresentationV5ChartSpec["chartType"];
-  title: string;
-  categories: string;
-  seriesText: string;
-  previous: PresentationV5ChartSpec;
-}): PresentationV5ChartSpec {
-  const categories = input.categories.split(",").map((value) => value.trim()).filter(Boolean);
-  if (!categories.length) throw new Error("请至少提供一个分类。");
-  const series = input.seriesText.split("\n").map((line, index) => {
-    const separator = line.indexOf(":");
-    if (separator <= 0) throw new Error(`第 ${index + 1} 个系列必须使用“名称: 数值, 数值”格式。`);
-    const name = line.slice(0, separator).trim();
-    const values = line.slice(separator + 1).split(",").map((value) => Number(value.trim()));
-    if (!name || !values.length || values.some((value) => !Number.isFinite(value))) throw new Error(`第 ${index + 1} 个系列包含无效数值。`);
-    if (values.length !== categories.length) throw new Error(`“${name}”的数据数量必须等于分类数量。`);
-    if (input.chartType === "pie" && values.some((value) => value < 0)) throw new Error("饼图数值不能为负数。");
-    return { name, values, color: input.previous.series[index]?.color ?? null };
-  }).filter((series) => series.name);
-  if (!series.length) throw new Error("请至少提供一个数据系列。");
-  if (new Set(series.map((entry) => entry.name)).size !== series.length) throw new Error("数据系列名称不能重复。");
-  if (input.chartType === "pie" && series.length !== 1) throw new Error("饼图只支持一个数据系列。");
-  return { chartType: input.chartType, title: input.title.trim() || null, categories, series };
 }

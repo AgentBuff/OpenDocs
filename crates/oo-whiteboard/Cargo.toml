@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+pdf-export = ["dep:pdf-writer", "dep:svg2pdf"]
+
 [dependencies]
+svg2pdf = { version = "0.13", optional = true }
+pdf-writer = { version = "0.12", optional = true }
 oo-schema.workspace = true
 oo-protocol.workspace = true
 serde.workspace = true

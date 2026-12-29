@@ -2,12 +2,14 @@
   display: flex;
   align-items: center;
   gap: 1rem;
-  height: 32px;
-  padding: 0 1rem;
-  background: var(--oo-color-surface-muted);
-  border-top: 1px solid var(--oo-color-border);
+  height: 34px;
+  padding: 0 18px;
+  background: var(--oo-color-surface);
+  border-top: 1px solid var(--oo-color-border-soft, var(--oo-color-border));
   color: var(--oo-color-text-muted);
-  font-size: 0.78rem;
+  font-family: var(--oo-font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 960px) {
@@ -60,8 +62,70 @@
     padding: 48px 28px 80px;
   }
 
-  .document-find { flex-wrap: wrap; }
-  .document-find > input:not([type="checkbox"]) { flex: 1 1 140px; }
-  .document-toc { position: absolute; top: 0; right: 0; bottom: 0; z-index: 10; width: min(280px, 86vw); box-shadow: var(--oo-shadow-popover); }
+  .document-find { padding: 12px; gap: 10px; }
+  .document-toc { position: absolute; top: 0; left: 0; bottom: 0; z-index: 10; width: min(280px, 86vw); margin: 0; border-radius: 0 12px 12px 0; box-shadow: var(--oo-shadow-popover); }
   .editor__workspace { position: relative; }
+}
+
+/* A section's physical paper dimensions stay intact for pagination and print.
+   In continuous view the editable width must follow the phone viewport so
+   text beside a drawing can fall back to a full line below it. */
+@media screen and (max-width: 720px) {
+  .block-editor__stage:not([data-layout-mode="paged"]) > .block-editor__page {
+    max-width: 100%;
+    padding-inline: 28px !important;
+  }
+}
+
+.statusbar__short-label { display: none; }
+@media (max-width: 460px) {
+  .editor__statusbar--document .statusbar__meta { font-family: inherit; font-size: 11px; }
+  .statusbar__short-label { display: inline; }
+  .statusbar__full-label { display: none; }
+}
+
+/* On phones the outline overlays the paper. Keep the title flexible so the
+   Share action remains reachable, even with a long file name. */
+@media (max-width: 720px) {
+  .editor__topbar.editor__topbar--document {
+    padding-inline: 6px;
+    gap: 2px;
+    height: auto;
+    flex-wrap: wrap;
+    .editor__title { min-width: 48px; flex: 1 1 48px; text-overflow: ellipsis; }
+    .editor__topbar-sep { margin-inline: 0; }
+    .editor__topbar-actions { gap: 1px; margin-left: auto; }
+    .editor__share-btn { padding-inline: 8px; margin-left: 2px; }
+    .editor__spacer { flex: 0; }
+  }
+}
+
+/* Keep the view and zoom controls on separate rows instead of clipping the
+   right end of the toolbar. Long counters can still scroll independently. */
+@media (max-width: 820px) {
+  .editor__statusbar.editor__statusbar--document {
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+    height: auto;
+    padding: 4px 7px;
+    .statusbar__left, .statusbar__right {
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      justify-content: space-between;
+    }
+    :is(.statusbar__left, .statusbar__right) > * { flex-shrink: 0; }
+    .statusbar__pill, .statusbar__stat-trigger, .statusbar__seg-btn { padding-inline: 6px; }
+  }
+}
+@media (max-width: 370px) {
+  /* Counts grow during selection. Wrap instead of clipping the revision. */
+  .editor__statusbar.editor__statusbar--document .statusbar__left {
+    flex-wrap: wrap;
+    gap: 1px;
+  }
+  .editor__statusbar.editor__statusbar--document :is(.statusbar__pill, .statusbar__stat-trigger, .statusbar__seg-btn) { padding-inline: 3px; }
 }

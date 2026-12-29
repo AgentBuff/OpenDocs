@@ -3,24 +3,47 @@
 //! 当前提供统一 Artifact 的导入、列表、snapshot/revision、事务与导出边界。
 //! 各 Artifact engine 通过同一资源层接入，尚未实现的命令能力会返回稳定的能力错误。
 
+mod artifact_folders;
+mod artifact_notifications;
 pub mod artifact_routes;
+mod artifact_search;
+mod artifact_security;
+mod artifact_spaces;
+mod artifact_views;
 pub mod asset_lifetime;
 pub mod auth;
+mod collection;
+pub use collection::reminders_worker;
 pub mod db;
+pub mod directory_age;
+pub mod doc_import;
+mod document_protection;
 #[path = "routes.rs"]
 pub mod document_support;
 pub mod error;
 pub mod events;
 pub mod mindmap_support;
+pub mod organization;
+mod ownership;
+mod pdf_preview;
 pub mod presence;
+pub mod presentation_locks;
 pub mod presentation_migration;
 pub mod presentation_support;
 pub mod projection;
 pub mod request_context;
 pub mod review;
+mod revision_copy;
+mod revision_restore;
+mod smart_automation;
+mod smart_reference;
+mod spreadsheet_imports;
+mod spreadsheet_protection;
 pub mod spreadsheet_support;
 pub mod store;
 pub mod transaction_kernel;
+pub mod translate;
+mod watermarked_export;
 pub mod whiteboard_support;
 
 use std::sync::Arc;
@@ -45,9 +68,13 @@ pub struct AppState {
     pub write_lock: Arc<tokio::sync::Mutex<()>>,
     /// Ephemeral collaboration state. Never write this into SQLite/blob storage.
     pub presence: Arc<tokio::sync::Mutex<presence::PresenceStore>>,
-    /// 是否信任 `X-OO-User` 请求头。默认 `false`，见 [`auth::TRUST_USER_HEADER_ENV`]。
-    /// 生产入口只从环境变量读取；测试显式传入，不依赖进程环境。
-    pub trust_user_header: bool,
+    /// Stateless AgentBuff Core OIDC RS256 JWKS verifier & public client metadata.
+    pub oidc: Arc<auth::CoreOidcVerifier>,
+    /// Deployment policy, never writable through an artifact's sharing dialog.
+    pub enforce_watermark: bool,
+    /// Restrict authenticated routes to the currently published roster.
+    pub require_directory_member: bool,
+    pub directory_age: Option<Arc<directory_age::DirectoryAge>>,
 }
 
 const MAX_UPLOAD_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -73,6 +100,8 @@ pub fn build_router(state: AppState) -> Router {
             Method::DELETE,
         ])
         .allow_headers([
+            header::AUTHORIZATION,
+            header::ACCEPT,
             header::CONTENT_TYPE,
             header::IF_MATCH,
             header::IF_NONE_MATCH,
@@ -84,14 +113,38 @@ pub fn build_router(state: AppState) -> Router {
         // agent adapters alike.  The body still carries `revision`, while
         // these headers enable standard conditional GET without inventing a
         // second transport protocol.
-        .expose_headers([header::ETAG, HeaderName::from_static("x-artifact-revision")]);
+        .expose_headers([
+            header::ETAG,
+            header::CONTENT_DISPOSITION,
+            HeaderName::from_static("x-artifact-revision"),
+            HeaderName::from_static("x-request-id"),
+        ]);
 
-    Router::new()
+    let public_routes = Router::new()
         .route("/api/health", get(document_support::health))
         .route(CAPABILITIES_PATH, get(artifact_routes::capabilities))
+        .route("/api/auth/config", get(auth::config));
+
+    let protected_routes = Router::new()
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/translate", post(translate::translate))
+        .route(
+            "/api/artifacts/{id}/views",
+            get(artifact_views::list)
+                .put(artifact_views::set_enabled)
+                .post(artifact_views::record)
+                .delete(artifact_views::clear)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/artifacts/{id}/events", get(events::list))
         .route("/api/artifacts/{id}/event-stream", get(events::stream))
         .route("/api/artifacts/{id}/presence", get(presence::list))
+        .route(
+            "/api/artifacts/{id}/presence/{session_id}/slide-lock",
+            axum::routing::put(presentation_locks::acquire)
+                .delete(presentation_locks::release)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
         .route(
             "/api/artifacts/{id}/presence/{session_id}",
             axum::routing::put(presence::put),
@@ -106,7 +159,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/artifacts/{id}/reviews/{thread_id}",
-            axum::routing::patch(review::update),
+            axum::routing::patch(review::update).delete(review::delete_pdf_review),
         )
         .route(
             "/api/artifacts/{id}/reviews/{thread_id}/messages",
@@ -138,26 +191,114 @@ pub fn build_router(state: AppState) -> Router {
             "/api/artifacts/{id}/blocks/{block_id}",
             get(projection::block),
         )
+        .route(
+            "/api/artifacts/notifications",
+            get(artifact_notifications::list).patch(artifact_notifications::mark_seen),
+        )
+        .route(
+            "/api/artifacts/spaces",
+            get(artifact_spaces::list).post(artifact_spaces::create),
+        )
+        .route(
+            "/api/artifacts/spaces/{space_id}",
+            axum::routing::patch(artifact_spaces::change),
+        )
         // Canonical Artifact resource. There is intentionally no `/api/docs`
         // alias: clients choose the artifact resource and the persisted kind
         // selects the engine boundary.
         .route(
             artifact_routes::ARTIFACTS_PATH,
-            get(artifact_routes::list).post(artifact_routes::create),
+            get(artifact_routes::list)
+                .layer(axum::Extension(artifact_search::SearchIndex::default()))
+                .post(artifact_routes::create),
+        )
+        .route(
+            "/api/artifacts/folders",
+            get(artifact_folders::list).post(artifact_folders::create),
+        )
+        .route(
+            "/api/artifacts/folders/{folder_id}",
+            axum::routing::patch(artifact_folders::edit).delete(artifact_folders::remove),
+        )
+        .route(
+            "/api/artifacts/{id}/folder",
+            put(artifact_folders::move_file),
         )
         .route(
             artifact_routes::ARTIFACT_IMPORT_PATH,
             post(artifact_routes::import).layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
         )
         .route(
+            "/api/artifacts/{id}/cloud-files",
+            get(artifact_routes::cloud_files::list),
+        )
+        .route(
+            "/api/artifacts/{id}/assets/from-cloud",
+            post(artifact_routes::cloud_files::stage).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             artifact_routes::ARTIFACT_ASSETS_PATH,
             get(artifact_routes::list_assets)
                 .post(artifact_routes::upload_asset)
-                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
+                // The per-file limit excludes multipart boundaries and field headers.
+                .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES + 64 * 1024)),
+        )
+        .route(
+            "/api/artifacts/{id}/document-protection",
+            get(document_protection::get)
+                .put(document_protection::put)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/artifacts/{id}/collection",
+            get(collection::manage)
+                .put(collection::configure)
+                .layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES))
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/collections/{form_id}/responses/{response_id}",
+            get(collection::read_response)
+                .patch(collection::revise)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/collections/{form_id}",
+            get(collection::view)
+                .post(collection::answer)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/{id}/spreadsheet-protections",
+            get(spreadsheet_protection::get)
+                .put(spreadsheet_protection::put)
+                .patch(spreadsheet_protection::toggle),
         )
         .route(
             artifact_routes::ARTIFACT_ACCESS_PATH,
             get(artifact_routes::access),
+        )
+        .route(
+            "/api/artifacts/{id}/security",
+            get(artifact_security::get).put(artifact_security::put),
+        )
+        .route(
+            "/api/artifacts/{id}/projection/mindmapPreview",
+            get(artifact_routes::mindmap_preview),
+        )
+        .route(
+            "/api/artifacts/{id}/ownership/approval",
+            get(ownership::pending)
+                .post(ownership::request)
+                .put(ownership::decide),
+        )
+        .route(
+            "/api/artifacts/{id}/ownership",
+            get(ownership::get).put(ownership::put),
+        )
+        .route(
+            "/api/artifacts/{id}/organization",
+            get(organization::get).put(organization::put),
         )
         .route(
             artifact_routes::ARTIFACT_COLLABORATORS_PATH,
@@ -190,6 +331,14 @@ pub fn build_router(state: AppState) -> Router {
             get(artifact_routes::revision),
         )
         .route(
+            artifact_routes::ARTIFACT_REVISION_LABEL_PATH,
+            put(artifact_routes::set_revision_label),
+        )
+        .route(
+            artifact_routes::ARTIFACT_REVISION_COPY_PATH,
+            post(artifact_routes::copy_revision),
+        )
+        .route(
             artifact_routes::ARTIFACT_REVISION_RESTORE_PATH,
             post(artifact_routes::restore_revision),
         )
@@ -202,6 +351,10 @@ pub fn build_router(state: AppState) -> Router {
             post(artifact_routes::transactions).layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES)),
         )
         .route(
+            "/api/artifacts/{id}/projection/pdf/{page}",
+            get(pdf_preview::page),
+        )
+        .route(
             artifact_routes::ARTIFACT_SOURCE_PATH,
             get(artifact_routes::source),
         )
@@ -209,6 +362,13 @@ pub fn build_router(state: AppState) -> Router {
             artifact_routes::ARTIFACT_EXPORT_PATH,
             get(artifact_routes::export),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_oidc_auth,
+        ));
+
+    public_routes
+        .merge(protected_routes)
         .layer(cors)
         .with_state(state)
 }

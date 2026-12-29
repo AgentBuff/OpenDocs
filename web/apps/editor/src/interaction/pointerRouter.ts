@@ -24,6 +24,8 @@ export function routeEditorPointerDown(event: ReactPointerEvent<HTMLElement>, in
     interaction.clear();
     return;
   }
+  if (current.kind === "object" && target.closest(".block-shape-card")
+    && target.closest<HTMLElement>("[data-block-id]")?.dataset.blockId === current.blockId) return;
   if (current.kind === "object" && !target.closest(".block-image, .block-attachment")) {
     interaction.clear();
     return;

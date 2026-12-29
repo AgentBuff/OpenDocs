@@ -47,6 +47,19 @@ export function createBuiltinPresentationNodeRegistry(options: { extensions?: Pr
     createImageRegistration(),
     createMediaRegistration("video"),
     createMediaRegistration("audio"),
+    {
+      type: "embed",
+      renderer: ({ node }) => {
+        if (node.kind.type !== "embed") throw new Error("需要嵌入对象");
+        return { kind: "embed", source: node.kind.data.source };
+      },
+      selectionAdornment: selectionOutline,
+      toolbar: nodeCommonToolbar(),
+      inspector: { id: "presentation.embed", title: "链接与附件", fields: [
+        { id: "transform", label: "位置与大小", kind: "number", action: "node.transform" },
+      ] },
+      mapAction: mapCommonAction,
+    },
     createGroupRegistration(),
     createExtensionRegistration(extensions),
   ]);

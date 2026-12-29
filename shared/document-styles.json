@@ -1,0 +1,14 @@
+[
+  { "id": "AgentBuffTitle", "label": "标题", "size": 24, "bold": true, "color": "#17365D" },
+  { "id": "AgentBuffSubtitle", "label": "副标题", "size": 22, "bold": true, "color": "#596B80" },
+  { "id": "AgentBuffSubtleEmphasis", "label": "不明显强调", "italic": true, "color": "#404040" },
+  { "id": "AgentBuffEmphasis", "label": "强调", "italic": true },
+  { "id": "AgentBuffIntenseEmphasis", "label": "明显强调", "italic": true, "color": "#0F4761" },
+  { "id": "AgentBuffStrong", "label": "要点", "bold": true },
+  { "id": "AgentBuffQuote", "label": "引用", "italic": true, "color": "#536379" },
+  { "id": "AgentBuffIntenseQuote", "label": "明显引用", "italic": true, "color": "#2058A0", "rule": true },
+  { "id": "AgentBuffSubtleReference", "label": "不明显参考", "color": "#5A5A5A", "smallCaps": true },
+  { "id": "AgentBuffIntenseReference", "label": "明显参考", "color": "#0F4761", "spacingTwips": 5, "smallCaps": true, "bold": true },
+  { "id": "AgentBuffBookTitle", "label": "书籍标题", "spacingTwips": 5, "bold": true, "italic": true },
+  { "id": "AgentBuffListParagraph", "label": "列表样式" }
+]

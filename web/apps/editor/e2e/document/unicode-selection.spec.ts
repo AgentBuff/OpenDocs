@@ -42,7 +42,7 @@ test.describe("Document native Unicode selection", () => {
       document.dispatchEvent(new Event("selectionchange"));
     });
 
-    const bold = page.getByRole("button", { name: "加粗" });
+    const bold = page.locator(".doc-ribbon__card").getByRole("button", { name: "加粗", exact: true });
     await expect(bold).toBeEnabled();
     await bold.click();
     await expect(page.locator(".alert")).toHaveCount(0);

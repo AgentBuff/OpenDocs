@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CURRENT_SCHEMA_VERSION, parseSnapshot } from "../src/artifact.js";
-import { parsePresentationV5Deck } from "../src/presentation-v5.js";
+import { parsePresentationV5Deck, parsePresentationV5ProjectedNode } from "../src/presentation-v5.js";
 import sharedFixture from "../../../../fixtures/presentation/v5/minimal-deck.json";
 
 const frame = {
@@ -23,6 +23,15 @@ const deck = {
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 describe("presentation v5 target contract", () => {
+  it("validates attachment sources against registered assets on decks and projected nodes", () => {
+    const node = { ...deck.slides[0]!.nodes[0]!, layoutPlaceholderId: null, kind: { type: "embed", data: { source: "agentbuff-asset:file-1", posterAssetId: null } } };
+    const model = { ...deck, slides: [{ ...deck.slides[0]!, nodes: [node] }] };
+    expect(() => parsePresentationV5Deck(model)).toThrow(/asset/);
+    expect(() => parsePresentationV5ProjectedNode(node, { assetIds: [], slideNodeIds: [] })).toThrow(/asset/);
+    expect(parsePresentationV5ProjectedNode(node, { assetIds: ["file-1"], slideNodeIds: [] }).kind).toEqual(node.kind);
+    expect(parsePresentationV5Deck({ ...model, assets: [{ assetId: "file-1", mimeType: "text/plain", digest: "file" }] }).slides[0]?.nodes[0]?.kind).toEqual(node.kind);
+  });
+
   it("accepts the shared Rust/browser target fixture", () => {
     const parsed = parsePresentationV5Deck(sharedFixture);
     expect(parsed.slides[0]?.nodes[0]?.id).toBe("title-1");
@@ -103,4 +112,35 @@ describe("presentation v5 target contract", () => {
     (invalid.slides[0].nodes[0] as unknown as { kind: { type: "extension"; data: { data: unknown } } }).kind.data.data = [];
     expect(() => parsePresentationV5Deck(invalid)).toThrow(/extension\.data/);
   });
+});
+
+it("checks dynamic slide numbers against scalar ranges and the current slide order", () => {
+  const field = (start: number, end: number, text = "🎨第1页!") => {
+    const sample = structuredClone(deck);
+    const data = sample.slides[0]!.nodes[0]!.kind.data;
+    data.frame.body.text = text;
+    Object.assign(data, { slideNumber: { start, end } });
+    return sample;
+  };
+  expect(parsePresentationV5Deck(field(2, 3)).slides[0]!.nodes[0]!.kind).toMatchObject({ data: { slideNumber: { start: 2, end: 3 } } });
+  for (const value of [field(2, 3, "🎨第2页!"), field(2, 3, "🎨第0页!"), field(3, 4), field(-1, 0), field(2, 2), field(2, 7)]) {
+    expect(() => parsePresentationV5Deck(value)).toThrow();
+  }
+});
+
+it("validates web links and screen tips on slide text and cards", () => {
+  const parse = (url: string, tooltip?: string, card=false) => {
+    const sample = structuredClone(deck);
+    const node = sample.slides[0]!.nodes[0]!;
+    if (card) Object.assign(node, { kind: { type: "embed", data: { source:url, tooltip, posterAssetId:null } } });
+    else Object.assign(node.kind.data.frame.body, {runs:[{start:0,end:[...node.kind.data.frame.body.text].length,style:{link:{url,tooltip}}}]});
+    return parsePresentationV5Deck(sample).slides[0]!.nodes[0]!.kind;
+  };
+  const url = "https://example.org/a?b=2&c=3#part";
+  expect(parse(url,"提示")).toMatchObject({data:{frame:{body:{runs:[{style:{link:{url,tooltip:"提示"}}}]}}}});
+  expect(parse(url,"提示",true)).toMatchObject({data:{tooltip:"提示",source:url}});
+  for (const card of [false,true]) {
+    for (const bad of ["file:///tmp/x", "?doc=internal", "https://a:p@example.org", "javascript:void(0)"]) expect(() => parse(bad,"标题",card)).toThrow();
+    for (const tip of [" ","行\n尾","😃".repeat(128)]) expect(() => parse(url,tip,card)).toThrow();
+  }
 });

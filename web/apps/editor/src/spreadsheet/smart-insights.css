@@ -1,0 +1,205 @@
+.st-insight-head,
+.st-rule,
+.st-chart-actions,
+.st-templates,
+.st-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.st-insight-head {
+  margin: 0 0 20px;
+}
+.st-insight-head > div,
+.st-rule > div {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.st-insight-head h2,
+.st-charts h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.st-flows,
+.st-dashboard {
+  margin: auto;
+  max-width: 1220px;
+}
+.st-flows {
+  max-width: 920px;
+}
+.st-flows h3 {
+  margin: 26px 0 12px;
+}
+.st-flows small,
+.st-dashboard small {
+  display: block;
+  color: var(--sub);
+  font-size: 13px;
+}
+.st-charts,
+.st-templates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(345px, 100%), 1fr));
+  gap: 16px;
+}
+.st-templates {
+  grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+}
+.st .st-templates button {
+  background: var(--mint);
+  color: var(--green);
+  font-weight: 600;
+  border: 1px solid transparent;
+  padding: 22px;
+}
+.st-rule,
+.st-charts article {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  min-width: 0;
+}
+.st-rule {
+  margin-bottom: 10px;
+}
+.st-detail {
+  max-height: 28vh;
+  overflow: auto;
+  padding-bottom: 15px;
+}
+.st-detail button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-charts article {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+.st-charts .st-wide {
+  grid-column: 1/-1;
+}
+.st-charts svg {
+  width: 100%;
+  height: 150px;
+  cursor: pointer;
+}
+.st-charts output {
+  display: grid;
+  flex: 1;
+  min-height: 100px;
+  align-items: center;
+  color: var(--green);
+  font: 600 clamp(30px, 4vw, 62px) / 1.2 system-ui;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.st-ring {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.st-ring svg {
+  width: 40%;
+  min-width: 125px;
+  margin: auto;
+}
+.st-ring .st-key {
+  flex: 1 1 128px;
+}
+.st-key {
+  max-height: 230px;
+  overflow: auto;
+}
+.st .st-key button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  border: 1px solid transparent;
+  font-size: 13px;
+  padding: 7px 5px;
+}
+.st-key i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex: none;
+}
+.st-key span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-right: auto;
+}
+.st-key b {
+  position: relative;
+  flex: 0 0 40%;
+  background: var(--well);
+  height: 12px;
+  border-radius: 3px;
+}
+.st-key b i {
+  position: absolute;
+  height: 100%;
+}
+.st-key strong {
+  font-variant-numeric: tabular-nums;
+  min-width: 36px;
+  text-align: right;
+}
+.st-chart-actions {
+  border-top: 1px solid var(--line);
+  margin-top: auto;
+  padding-top: 11px;
+  gap: 3px;
+}
+.st .st-chart-actions button {
+  background: none;
+  border: 0;
+  color: var(--sub);
+  font-size: 13px;
+  padding: 5px 8px;
+}
+.st-chart-actions button:nth-child(3) {
+  margin-left: auto;
+}
+.st .st-tools {
+  flex-wrap: wrap;
+}
+@media (max-width: 630px) {
+  .st .st-tools {
+    max-height: 22vh;
+    overflow: auto;
+  }
+  .st-charts article {
+    padding: 12px;
+  }
+  .st .st-tools button {
+    font-size: 13px;
+    padding: 5px 8px;
+  }
+}
+
+.st-notice {
+  background: var(--mint);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 10px;
+  border-radius: 8px;
+}
+.st .st-notice button {
+  white-space: nowrap;
+  font-size: 13px;
+}

@@ -1,7 +1,150 @@
-.offline-sync-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px; color: var(--text-primary, #253047); background: var(--surface-warning, #fff6df); border-bottom: 1px solid var(--border-color, #e8d9b3); font-size: 13px; }
-.offline-sync-panel button { border: 1px solid var(--border-color, #d1bb83); border-radius: 5px; padding: 5px 9px; background: var(--surface, white); color: inherit; cursor: pointer; }
-.offline-sync-panel button:disabled { opacity: .5; cursor: default; }
-.offline-sync-panel__versions { width: 100%; }
-.offline-sync-panel__comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
-.offline-sync-panel__comparison > strong { grid-column: 1 / -1; }
-.offline-sync-panel__comparison pre { margin: 4px 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font: inherit; }
+/* Floating top-center offline/conflict notification card (zero layout shift). */
+.offline-sync-panel {
+  pointer-events: auto;
+}
+
+.offline-sync-panel__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.offline-sync-panel--compact button {
+  box-shadow: var(--oo-shadow-popover);
+}
+
+.offline-sync-panel__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.offline-sync-panel__copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.offline-sync-panel__summary {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--oo-color-text);
+}
+
+.offline-sync-panel__detail {
+  font-size: 12px;
+  color: var(--oo-color-text-secondary);
+  word-break: break-word;
+}
+
+.offline-sync-panel button {
+  flex-shrink: 0;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 8px;
+  padding: 5px 11px;
+  background: var(--oo-color-surface);
+  color: var(--oo-color-text);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.offline-sync-panel button:hover:not(:disabled) {
+  background: var(--oo-color-surface-hover);
+  border-color: color-mix(in srgb, var(--oo-color-accent) 40%, var(--oo-color-border));
+  color: var(--oo-color-accent);
+}
+
+.offline-sync-panel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.offline-sync-panel__versions {
+  width: 100%;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--oo-color-text-secondary);
+}
+
+.offline-sync-panel__versions summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--oo-color-accent);
+  user-select: none;
+}
+
+.offline-sync-panel__comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.offline-sync-panel__comparison > strong {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--oo-color-text);
+}
+
+.offline-sync-panel__comparison pre {
+  margin: 4px 0 0;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+}
+
+/* Keep the instructions and confirmation row outside the scrolling comparisons. */
+.oo-notify-card__body:has(> .offline-sync-panel__list) {
+  max-height: none;
+  overflow: visible;
+}
+
+.offline-sync-panel__list {
+  max-height: clamp(96px, min(48dvh, 100dvh - 250px), 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.offline-sync-panel__comparison > strong {
+  overflow-wrap: anywhere;
+}
+
+.offline-sync-panel__option {
+  min-width: 0;
+  cursor: pointer;
+}
+
+.offline-sync-panel__option:has(input:checked) {
+  border-color: var(--oo-color-accent);
+  background: color-mix(in srgb, var(--oo-color-accent) 7%, var(--oo-color-surface));
+}
+
+.offline-sync-panel__option input {
+  vertical-align: middle;
+  accent-color: var(--oo-color-accent);
+  margin: 0 6px 2px 0;
+}
+
+.offline-sync-panel__option > span {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+  color: var(--oo-color-text);
+}
+
+.offline-sync-panel__list + .oo-notify-card__actions > span,
+.offline-sync-panel .oo-notify-card__actions > span {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--oo-color-text-secondary);
+}

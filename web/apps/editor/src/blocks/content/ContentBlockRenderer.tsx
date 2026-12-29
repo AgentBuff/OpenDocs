@@ -1,4 +1,7 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { GridContext, gridStyle } from "../documentGrid.js";
+import {lineHeightCss, paragraphLayout} from "../paragraphLayout.js";
+import { headingCss, namedStyleCss } from "../../toolbar/documentStyles.js";
+import { useContext, useRef, useState, type CSSProperties } from "react";
 
 import { Icon } from "@open-office/ui";
 
@@ -17,23 +20,34 @@ export function ContentBlockRenderer({
   onKeyDown: onContentKeyDown,
   onFocus,
 }: BlockRendererProps) {
+  const exception = session.editableBlocks?.includes(block.id);
   const isTodo = block.kind.type === "todo";
   const checked = block.data.type === "todo" && block.data.data.checked;
   const composingRef = useRef(false);
   const [pastingImage, setPastingImage] = useState(false);
-  // A 32px hit target should not pin a compact text line to the top.
+  // A default line occupies 22px plus the document’s own 4px gaps on both sides.
   const isBaselineCenteredTextRow = block.kind.type === "paragraph" || isTodo;
   const effectiveLineHeight = lineHeight ?? 1.75;
-  const baselinePadding = isBaselineCenteredTextRow
-    ? Math.max(2, (32 - 16 * effectiveLineHeight) / 2)
+  const grid = useContext(GridContext);
+  const snapped = gridStyle(grid, effectiveLineHeight, block.presentation.snapToGrid);
+  const baselinePadding = !snapped.lineHeight && isBaselineCenteredTextRow && typeof effectiveLineHeight === "number"
+    ? "max(2px, (22px - 1lh) / 2)"
     : undefined;
   const contentStyle: CSSProperties = {
+    ...(block.kind.type === "paragraph" ? namedStyleCss(block.presentation.namedStyle?.name) : {}),
+    ...(block.kind.type === "heading" ? headingCss(Number(block.kind.level)) : {}),
     textAlign: align,
-    lineHeight: effectiveLineHeight,
-    paddingBlock: baselinePadding === undefined ? undefined : `${baselinePadding}px`,
+    ...paragraphLayout(block.presentation),
+    lineHeight: lineHeightCss(effectiveLineHeight),
+    ...snapped,
+    paddingBlock: baselinePadding,
   };
   const onKeyDown: BlockRendererProps["onKeyDown"] = (event) => {
     if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (exception) {
+      if (event.key === "Enter") event.preventDefault();
+      return;
+    }
     onContentKeyDown?.(event);
   };
 
@@ -44,6 +58,7 @@ export function ContentBlockRenderer({
           className="block-row__todo-check"
           type="button"
           role="checkbox"
+          disabled={session.state.editingLocked}
           aria-checked={checked}
           aria-label={checked ? "标记为未完成" : "标记为已完成"}
           onMouseDown={(event) => event.preventDefault()}
@@ -55,12 +70,15 @@ export function ContentBlockRenderer({
       <div
         ref={contentRef}
         className="block-row__content"
-        contentEditable={!session.state.editingLocked}
-        aria-readonly={session.state.editingLocked || undefined}
+        contentEditable={!!exception || !session.state.editingLocked}
+        data-edit-grant={exception || undefined}
+        title={exception ? "已授权修改此段文字" : undefined}
+        aria-readonly={(!exception && session.state.editingLocked) || undefined}
         suppressContentEditableWarning
         role="textbox"
         tabIndex={0}
         style={contentStyle}
+        data-character-grid={grid?.charSpace !== undefined || undefined}
         data-placeholder={empty ? placeholder : undefined}
         aria-busy={pastingImage || undefined}
         aria-label={placeholder}
@@ -68,10 +86,10 @@ export function ContentBlockRenderer({
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => {
           composingRef.current = false;
-          onInput();
+          onInput(false);
         }}
-        onInput={() => {
-          if (!composingRef.current) onInput();
+        onInput={event => {
+          if (!composingRef.current) onInput((event.nativeEvent as InputEvent).inputType === "insertText");
         }}
         onPaste={(event) => {
           const itemFile = Array.from(event.clipboardData.items)
@@ -88,7 +106,7 @@ export function ContentBlockRenderer({
             .finally(() => setPastingImage(false));
         }}
         onKeyDown={onKeyDown}
-        onBlur={() => void session.save()}
+        onBlur={() => void session.save("blur")}
       />
       {pastingImage && <span className="block-row__paste-status" role="status">正在插入图片…</span>}
     </div>

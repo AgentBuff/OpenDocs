@@ -52,6 +52,12 @@ pub struct DocumentBookmark {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentCaption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_separator: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_label: bool,
     pub id: String,
     pub target_block_id: String,
     pub block_id: String,
@@ -118,7 +124,13 @@ impl DocumentReferences {
         }
         for caption in &self.captions {
             validate_id(&caption.target_block_id)?;
-            if caption.label.trim().is_empty()
+            if caption
+                .chapter_level
+                .is_some_and(|level| !(1..=9).contains(&level))
+                || caption.chapter_separator.as_deref().is_some_and(|s| {
+                    caption.chapter_level.is_none() || !matches!(s, "-" | "." | ":" | "—" | "–")
+                })
+                || caption.label.trim().is_empty()
                 || caption.label.chars().count() > 64
                 || caption.target_block_id == caption.block_id
             {
@@ -152,7 +164,7 @@ pub struct DocumentReferenceIndex<'a> {
 struct ReferenceTarget<'a> {
     block: &'a DocumentBlock,
     label: &'a str,
-    number: Option<usize>,
+    number: Option<String>,
 }
 
 impl<'a> DocumentReferenceIndex<'a> {
@@ -188,21 +200,49 @@ impl<'a> DocumentReferenceIndex<'a> {
             .map(|caption| (caption.block_id.as_str(), caption))
             .collect();
         if !captions.is_empty() {
-            let mut counts: HashMap<&str, usize> = HashMap::new();
+            let mut counts = HashMap::new();
+            let mut chapters = [0usize; 9];
             let mut pending: Vec<_> = model.root.iter().rev().map(String::as_str).collect();
             while let Some(id) = pending.pop() {
                 let Some(&block) = blocks.get(id) else {
                     continue;
                 };
+                if let Some(level) = block
+                    .effective_outline_level()
+                    .filter(|l| (1..=9).contains(l))
+                {
+                    chapters[level as usize - 1] += 1;
+                    chapters[level as usize..].fill(0);
+                }
                 if let Some(caption) = captions.get(id) {
-                    let count = counts.entry(&caption.label).or_default();
+                    let level = usize::from(caption.chapter_level.unwrap_or_default()).min(9);
+                    let chapter = chapters[..level]
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    let count = counts
+                        .entry((&caption.label, chapter.clone()))
+                        .or_insert(0usize);
                     *count += 1;
+                    let number = if level == 0 {
+                        count.to_string()
+                    } else {
+                        format!(
+                            "{chapter}{}{count}",
+                            caption.chapter_separator.as_deref().unwrap_or("-")
+                        )
+                    };
                     targets.insert(
                         caption.id.as_str(),
                         ReferenceTarget {
                             block,
-                            label: &caption.label,
-                            number: Some(*count),
+                            label: if caption.hide_label {
+                                ""
+                            } else {
+                                &caption.label
+                            },
+                            number: Some(number),
                         },
                     );
                 }
@@ -220,9 +260,10 @@ impl<'a> DocumentReferenceIndex<'a> {
             .as_ref()
             .map(|content| content.text.as_str())
             .unwrap_or("");
-        let value = match (display, target.number) {
+        let value = match (display, target.number.as_deref()) {
             (ReferenceDisplay::Text, _) if !text.is_empty() => text.to_owned(),
             (ReferenceDisplay::Number, Some(number)) => number.to_string(),
+            (_, Some(number)) if target.label.is_empty() => number.to_owned(),
             (_, Some(number)) => format!("{} {}", target.label, number),
             (_, None) => target.label.to_owned(),
         };

@@ -82,22 +82,26 @@ test.describe("Presentation PPTX fidelity", () => {
     await openSlideInspector(page);
     await page.getByLabel("演讲者备注").fill("  导出演讲备注\n第二行  ");
     await page.getByRole("button", { name: "保存备注" }).click();
-    await page.getByLabel("新动画效果").selectOption("wipe");
+    await page.getByLabel("新动画效果").click();
+    await page.getByRole("option", { name: "擦除", exact: true }).click();
     await page.getByRole("button", { name: "添加动画" }).click();
-    await page.getByLabel("页面切换效果").selectOption("push");
+    await expect(page.getByRole("list", { name: "动画顺序" }).getByRole("listitem")).toHaveCount(1);
+    await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
+    await page.getByLabel("页面切换效果").click();
+    await page.getByRole("option", { name: "推进", exact: true }).click();
     await page.getByLabel("页面切换时长").fill("725");
     await page.getByRole("button", { name: "应用切换" }).click();
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
 
     await page.getByRole("button", { name: "撤销", exact: true }).click();
-    await expect(page.getByLabel("页面切换效果")).toHaveValue("none");
+    await expect(page.getByLabel("页面切换效果")).toHaveText("无");
     await page.getByRole("button", { name: "重做", exact: true }).click();
-    await expect(page.getByLabel("页面切换效果")).toHaveValue("push");
+    await expect(page.getByLabel("页面切换效果")).toHaveText("推进");
     await page.reload();
     await openSlideInspector(page);
     await expect(page.getByLabel("演讲者备注")).toHaveValue("  导出演讲备注\n第二行  ");
     await expect(page.getByLabel("1 个动画", { exact: true })).toBeVisible();
-    await expect(page.getByLabel("页面切换效果")).toHaveValue("push");
+    await expect(page.getByLabel("页面切换效果")).toHaveText("推进");
 
     await page.getByRole("button", { name: "播放演示" }).click();
     await page.getByRole("group", { name: "当前幻灯片，点击播放下一步" }).click();
@@ -130,7 +134,7 @@ test.describe("Presentation PPTX fidelity", () => {
     await expect(page.locator(".presentation-studio__paragraph").first()).toContainText("PPTX 严格往返 😀");
     await openSlideInspector(page);
     await expect(page.getByLabel("演讲者备注")).toHaveValue("  导出演讲备注\n第二行  ");
-    await expect(page.getByLabel("页面切换效果")).toHaveValue("push");
+    await expect(page.getByLabel("页面切换效果")).toHaveText("推进");
     await expect(page.getByLabel("页面切换时长")).toHaveValue("725");
     await expect(page.getByLabel("1 个动画", { exact: true })).toBeVisible();
     expect(strictPptxSemantics(await readDeck(request, importedArtifactId!))).toEqual(expected);

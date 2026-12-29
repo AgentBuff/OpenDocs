@@ -6,6 +6,8 @@
  * editor/renderer，避免把不可信 JSON 直接当成已校验模型使用。
  */
 
+import { webLink, validLinkTooltip } from "./web-link.js";
+export { webLink, validLinkTooltip };
 import { parsePresentationV5Deck, type PresentationV5Deck } from "./presentation-v5.js";
 import type {
   ArtifactCommandEnvelope,
@@ -32,9 +34,16 @@ export type {
 } from "./protocol.generated.js";
 
 /** Runtime accepts this version only; older snapshots must go through the offline migrator. */
-export const CURRENT_SCHEMA_VERSION = 12;
+export const CURRENT_SCHEMA_VERSION = 35;
+
+export interface DocumentGrid {
+  linePitchTwips?: number;
+  /** Extra character advance in 1/4096 pt. */
+  charSpace?: number;
+}
 
 export interface ArtifactPageSetup {
+  grid?: DocumentGrid;
   width: number;
   height: number;
   marginTop: number;
@@ -54,15 +63,49 @@ export type VerticalAlign = "baseline" | "superscript" | "subscript";
 
 /** Strict renderer-independent inline presentation. Unknown fields are rejected at the API boundary. */
 export type InlineLink = { type: "external"; url: string } | { type: "reference"; targetId: string };
+export type FontCaps = "allCaps" | "smallCaps";
+export type UnderlineStyle = "solid" | "double" | "thick" | "dotted" | "dashed" | "dotDash" | "dotDotDash" | "wavy" | "doubleWavy";
+
+export function isUnderlineStyle(value: unknown): value is UnderlineStyle {
+  return value === "solid" || value === "double" || value === "dotted" || value === "dashed" || value === "wavy"
+    || value === "thick" || value === "dotDash" || value === "dotDotDash" || value === "doubleWavy";
+}
+
+export interface CharacterEnclosure {
+  shape: "circle" | "square" | "triangle" | "diamond";
+  size: "shrink" | "enlarge";
+  pair?: boolean;
+}
+
+export function isCharacterEnclosure(value: unknown): value is CharacterEnclosure {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const data = value as Record<string,unknown>;
+  return Object.keys(data).every(key => ["shape", "size", "pair"].includes(key)) &&
+    (data.shape === "circle" || data.shape === "square" || data.shape === "triangle" || data.shape === "diamond") &&
+    (data.size === "shrink" || data.size === "enlarge") && (data.pair === undefined || typeof data.pair === "boolean");
+}
+
 export interface InlineStyle {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  underlineStyle?: UnderlineStyle | null;
+  underlineColor?: string | null;
+  westernFontFamily?: string | null;
+  enclosure?: CharacterEnclosure | null;
+  phonetic?: string | null;
+  fontCaps?: FontCaps | null;
+  letterSpacing?: number | null;
+  charScale?: number | null;
+  snapToGrid?: boolean;
   strikethrough: boolean;
+  doubleStrike?: boolean;
   fontFamily: string | null;
+  /** Document type size in points. Character spacing is still in CSS pixels. */
   fontSize: number | null;
   color: Color | null;
   highlight: Color | null;
+  shading?: Color | null;
   verticalAlign: VerticalAlign | null;
   link?: InlineLink | null;
 }
@@ -80,14 +123,27 @@ export interface TextRange {
 
 /** Tri-state inline style patch: omitted keeps a field, null clears it. */
 export interface InlineStylePatch {
+  phoneticReadings?: (string | null)[];
   bold?: boolean | null;
   italic?: boolean | null;
   underline?: boolean | null;
+  underlineStyle?: UnderlineStyle | null;
+  underlineColor?: string | null;
+  westernFontFamily?: string | null;
+  enclosure?: CharacterEnclosure | null;
+  phonetic?: string | null;
+  fontCaps?: FontCaps | null;
+  letterSpacing?: number | null;
+  charScale?: number | null;
+  snapToGrid?: boolean | null;
   strikethrough?: boolean | null;
+  doubleStrike?: boolean | null;
   fontFamily?: string | null;
   fontSize?: number | null;
+  fontSizeStep?: -1 | 1;
   color?: string | null;
   highlight?: string | null;
+  shading?: string | null;
   verticalAlign?: VerticalAlign | null;
   link?: InlineLink | null;
 }
@@ -142,6 +198,7 @@ export interface ImageSize {
 
 /** Flow-relative image placement. It is persistent domain state, never a renderer-only offset. */
 export interface ImagePlacement {
+  wrapSide?: "left" | "right";
   offsetX: number;
   offsetY: number;
 }
@@ -179,8 +236,17 @@ export interface TableColumn {
   width: number | null;
 }
 
+export interface TableCellImage {
+  assetId: string;
+  alt: string;
+  width: number | null;
+  height: number | null;
+}
+
 export interface TableCell {
   id: string;
+  /** In reading order, bound to U+FFFC scalars in content.text. */
+  images?: TableCellImage[];
   content: RichText;
   style?: TableCellStyle;
 }
@@ -313,7 +379,31 @@ export interface LinkBlock {
 export type BlockAlignment = "left" | "center" | "right" | "justify";
 export type ListKind = "bullet" | "ordered";
 
+export const bulletMarkers = ["circle", "square", "diamond", "arrow", "check", "star", "dash"] as const;
+export const orderedMarkers = ["decimalParen", "decimalParentheses", "chinese", "chineseParentheses", "upperAlpha", "lowerAlpha", "circled"] as const;
+export type ListMarker = typeof bulletMarkers[number] | typeof orderedMarkers[number];
+
+export const listFormats = ["decimal","upperRoman","lowerRoman","upperLetter","lowerLetter","decimalEnclosedCircle","chineseCounting","bullet","none"] as const;
+export interface ListLevel {
+  format: typeof listFormats[number];
+  pattern: string;
+  start: number;
+  legal: boolean;
+  align: "left" | "center" | "right";
+  suffix: "tab" | "space" | "nothing";
+  indent: number;
+  textIndent: number;
+  tab?: number;
+  font?: string;
+  color?: string;
+  sizePt?: number;
+  bold: boolean;
+  italic: boolean;
+}
 export interface ListPresentation {
+  continuePrevious?: boolean;
+  levels?: ListLevel[];
+  marker?: ListMarker;
   kind: ListKind;
   level: number;
 }
@@ -321,6 +411,16 @@ export interface ListPresentation {
 export interface ParagraphStyleRef {
   name: string;
 }
+
+export const lineTextAlignments = ["top", "center", "baseline", "bottom", "auto"] as const;
+export type LineTextAlignment = (typeof lineTextAlignments)[number];
+export function parseLineTextAlignment(value: unknown): LineTextAlignment {
+  const match = lineTextAlignments.find(item => item === value);
+  if (!match) throw new Error("textAlignment 必须是有效的行内文本对齐方式");
+  return match;
+}
+export type ParagraphSpacing = number | "auto" | { lineHundredths: number };
+export type LineHeight = number | { rule: "exact" | "atLeast"; twips: number };
 
 export interface BlockPresentation {
   align: BlockAlignment;
@@ -331,9 +431,22 @@ export interface BlockPresentation {
   firstLineIndent: number;
   /** Hanging indent in `em` units. Rendered as `text-indent: -hanging em`. */
   hangingIndent: number;
-  spacingBefore: number;
-  spacingAfter: number;
-  lineHeight: number;
+  spacingBefore: ParagraphSpacing;
+  spacingAfter: ParagraphSpacing;
+  tabStops?: ParagraphTabStop[];
+  lineHeight: LineHeight;
+  /** Absent inherits the heading style, zero denotes body text. */
+  outlineLevel?: number;
+  keepNext?: boolean;
+  widowControl?: boolean;
+  contextualSpacing?: boolean;
+  snapToGrid?: boolean;
+  kinsoku?: boolean;
+  wrapLatin?: boolean;
+  autoSpaceLatin?: boolean;
+  autoSpaceDigits?: boolean;
+  textAlignment?: LineTextAlignment;
+
   namedStyle: ParagraphStyleRef | null;
   /** Force a page break immediately before this block. */
   pageBreakBefore: boolean;
@@ -376,18 +489,46 @@ export interface DocumentModel {
 }
 
 export interface DocumentBookmark { id: string; name: string; blockId: string }
-export interface DocumentCaption { id: string; targetBlockId: string; blockId: string; label: string }
+export interface DocumentCaption { chapterLevel?: number; chapterSeparator?: string; hideLabel?: boolean; id: string; targetBlockId: string; blockId: string; label: string }
 export type ReferenceDisplay = "text" | "number" | "labelAndNumber";
 export interface DocumentCrossReference { id: string; blockId: string; targetId: string; display: ReferenceDisplay }
 export interface DocumentReferences { bookmarks: DocumentBookmark[]; captions: DocumentCaption[]; crossReferences: DocumentCrossReference[] }
 
+export type ColumnPreset = "single" | "two" | "three" | "left" | "right";
+export interface CustomColumns {
+  widths: [number, number, number];
+  gapTwips: number;
+  separator: boolean;
+}
+export type PageColumns = ColumnPreset | { custom: CustomColumns };
+export interface DocumentWatermark {
+  text: string;
+  color: string;
+  density: "sparse" | "dense";
+  opacity: number;
+}
+export interface DocumentPageAppearance {
+  columns: PageColumns;
+  shading: string;
+  watermark: DocumentWatermark | null;
+}
+
 export interface DocumentPageSemantics {
+  defaultTabStopTwips?: number;
+  appearance?: DocumentPageAppearance;
   sections: DocumentSection[];
   footnotes: DocumentNote[];
   endnotes: DocumentNote[];
 }
 
+export type SectionBreak = "continuous" | "nextPage" | "nextColumn" | "oddPage" | "evenPage";
+export function parseSectionBreak(value: unknown): SectionBreak {
+  if (value === "continuous" || value === "nextPage" || value === "nextColumn" || value === "oddPage" || value === "evenPage") return value;
+  throw new Error("分节符类型无效");
+}
 export interface DocumentSection {
+  breakType?: SectionBreak;
+  columns?: PageColumns;
   id: string;
   startBlockId: string;
   pageSetup: ArtifactPageSetup | null;
@@ -444,13 +585,40 @@ export interface SheetModel {
   metadata: SheetMetadata;
 }
 
+export interface SheetLink {
+  sheetId: string;
+  range: GridRange;
+}
+
+type CellAttributes = Record<string, unknown> & { hyperlink?: string; internalLink?: SheetLink; linkTooltip?: string };
+
+export function parseCellAttributes(value: unknown, name: string) {
+  const attrs = asRecord(value, name);
+  if ("linkTooltip" in attrs && (!validLinkTooltip(attrs.linkTooltip) || !("hyperlink" in attrs || "internalLink" in attrs))) {
+    throw new Error(name + ".linkTooltip 链接提示无效");
+  }
+  if ("hyperlink" in attrs && (typeof attrs.hyperlink !== "string" || !webLink(attrs.hyperlink))) {
+    throw new Error(`${name}.hyperlink 不是有效的网页地址`);
+  }
+  if ("internalLink" in attrs) {
+    const target = asRecord(attrs.internalLink, name + ".internalLink");
+    const sheetId = asNonEmptyString(target.sheetId, name + ".internalLink.sheetId");
+    const range = parseGridRange(target.range, name + ".internalLink.range");
+    if ("hyperlink" in attrs || Object.keys(target).length !== 2 || range.endRow >= 1_048_576 || range.endColumn >= 16_384) {
+      throw new Error(name + ".internalLink 表内链接无效");
+    }
+    return { ...attrs, internalLink: { sheetId, range } } as CellAttributes;
+  }
+  return attrs as CellAttributes;
+}
+
 export interface CellModel {
   row: number;
   column: number;
   value?: unknown;
   /** Rust 端 Option::None 在 wire 上是显式 null，因此允许 null 形态。 */
   formula?: string | null;
-  attrs: Record<string, unknown>;
+  attrs: CellAttributes;
   style?: CellStyle | null;
 }
 
@@ -529,7 +697,8 @@ export type DataValidationKind =
   | { type: "list"; value: string[] }
   | { type: "wholeNumber"; value: { min: number; max: number } }
   | { type: "decimal"; value: { min: number; max: number } }
-  | { type: "date"; value: { minSerial: number; maxSerial: number } }
+  // v15 uses the Rust enum variant field names for date bounds.
+  | { type: "date"; value: { min_serial: number; max_serial: number } }
   | { type: "customFormula"; value: string };
 
 export interface DataValidationRule {
@@ -581,7 +750,7 @@ export const CELL_BORDER_STYLES: ReadonlySet<string> = new Set([
 ]);
 export interface SheetMedia {
   id: string;
-  relationship: string;
+  relationship: "cellImage" | "floatingImage" | "attachment";
   contentType: string;
   target: string;
   anchor: GridRange;
@@ -589,7 +758,114 @@ export interface SheetMedia {
 
 export interface SheetRowLayout { row: number; height: number | null; hidden: boolean; }
 
+export type SpreadsheetChartType = "column" | "bar" | "line" | "area" | "pie" | "donut" | "scatter";
+
+export interface SpreadsheetChartFrame {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SpreadsheetChart {
+  frame?: SpreadsheetChartFrame;
+  id: string;
+  title: string;
+  type: SpreadsheetChartType;
+  range: GridRange;
+  seriesInRows: boolean;
+  showLegend: boolean;
+  showDataLabels: boolean;
+}
+
+export type PivotAggregation = "sum" | "count" | "average" | "max" | "min";
+export interface PivotLevel {
+  field: number;
+  sort: SortDirection | null;
+  label: string | null;
+}
+export interface PivotMeasure {
+  field: number;
+  aggregation: PivotAggregation;
+  label: string | null;
+}
+export interface PivotFields {
+  rowLevels?: PivotLevel[];
+  columnLevels?: PivotLevel[];
+  additionalValues?: PivotMeasure[];
+  rowField: number;
+  columnField: number | null;
+  valueField: number;
+  aggregation: PivotAggregation;
+  filterField: number | null;
+  filterValue: string | null;
+  additionalFilterValues?: string[];
+  rowSubtotals?: boolean;
+  columnSubtotals?: boolean;
+  rowSort: SortDirection | null;
+  columnSort: SortDirection | null;
+  rowLabel: string | null;
+  columnLabel: string | null;
+  valueLabel: string | null;
+}
+export interface SpreadsheetPivot {
+  id: string;
+  source: SheetLink;
+  fields: PivotFields;
+  output: GridRange;
+}
+
+export interface SmartField {
+  name: string;
+  kind: "text" | "number" | "date" | "checkbox" | "select" | "multiSelect" | "member" | "relation" | "image";
+  options: string[];
+}
+export interface SmartView {
+  conditions?: { column: number; query: string }[];
+  thenBy?: { column: number; descending: boolean }[];
+  subgroups?: number[];
+  name: string;
+  kind: "grid" | "board" | "gallery" | "calendar" | "gantt" | "form";
+  group?: number;
+  start?: number;
+  end?: number;
+  sort?: number;
+  descending: boolean;
+  filter?: number;
+  query: string;
+}
+export interface SmartChart {
+  title: string;
+  kind: "bar" | "column" | "line" | "donut" | "metric";
+  aggregation: "count" | "sum" | "average";
+  group?: number;
+  value?: number;
+  wide: boolean;
+}
+export interface SmartRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  trigger: "created" | "updated" | "due";
+  column?: number;
+  filter?: number;
+  equals: string;
+  recipient: string;
+}
+export interface SmartTable {
+  deletedRecords?: { row: number; revision: number }[];
+  dashboard?: SmartChart[];
+  automations?: SmartRule[];
+  version: 1;
+  fields: SmartField[];
+  views: SmartView[];
+  announcement: string;
+}
+
 export interface SheetMetadata {
+  smartTable?: SmartTable;
+  pivots?: SpreadsheetPivot[];
+  charts?: SpreadsheetChart[];
   rowLayout?: SheetRowLayout[];
   visibility: SheetVisibility;
   rowCount: number | null;
@@ -832,9 +1108,21 @@ export type DocumentCommand =
         indentEnd?: number | null;
         firstLineIndent?: number | null;
         hangingIndent?: number | null;
-        spacingBefore?: number | null;
-        spacingAfter?: number | null;
-        lineHeight?: number | null;
+        spacingBefore?: ParagraphSpacing | null;
+        spacingAfter?: ParagraphSpacing | null;
+        tabStops?: ParagraphTabStop[] | null;
+        lineHeight?: LineHeight | null;
+        outlineLevel?: number | null;
+        keepNext?: boolean | null;
+        widowControl?: boolean | null;
+        contextualSpacing?: boolean | null;
+        snapToGrid?: boolean | null;
+        kinsoku?: boolean | null;
+        wrapLatin?: boolean | null;
+        autoSpaceLatin?: boolean | null;
+        autoSpaceDigits?: boolean | null;
+        textAlignment?: LineTextAlignment | null;
+
         namedStyle?: ParagraphStyleRef | null;
         pageBreakBefore?: boolean | null;
         keepLines?: boolean | null;
@@ -890,6 +1178,7 @@ export type DocumentCommand =
   | { type: "convertToLink"; blockId: string; url: string }
   | { type: "setLinkTarget"; blockId: string; url: string }
   | { type: "setCodeConfig"; blockId: string; config: CodeBlockConfig }
+  | { type: "setExtensionData"; blockId: string; data: BlockExtension }
   | {
       type: "setImageConfig";
       blockId: string;
@@ -921,7 +1210,7 @@ export type DocumentCommand =
       options?: { caseSensitive?: boolean; wholeWord?: boolean };
     }
   | { type: "convertBlock"; blockId: string; kind: DocumentBlockKind }
-  | { type: "replaceTableCellText"; blockId: string; rowId: string; cellId: string; content: RichText }
+  | { type: "replaceTableCellText"; images?: TableCellImage[]; blockId: string; rowId: string; cellId: string; content: RichText }
   | {
       type: "patchTableCellInlineRange";
       blockId: string;
@@ -941,6 +1230,8 @@ export type DocumentCommand =
   | { type: "deleteBlock"; blockId: string }
   | { type: "resetBlock"; blockId: string }
   | { type: "moveBlock"; blockId: string; parentId?: string | null; index: number }
+  | { type: "setDefaultTabStop"; twips: number | null }
+  | { type: "setPageAppearance"; appearance: DocumentPageAppearance | null }
   | { type: "setPageSetup"; pageSetup: ArtifactPageSetup | null }
   | { type: "upsertBookmark"; bookmark: DocumentBookmark }
   | { type: "deleteBookmark"; id: string }
@@ -1110,20 +1401,56 @@ function parseDocumentModel(value: unknown): DocumentModel {
   return { root, blocks, pageSetup, pageSemantics, references: parseDocumentReferences(record.references) };
 }
 
+export function parsePageColumns(value: unknown): PageColumns {
+  if (value === "single" || value === "two" || value === "three" || value === "left" || value === "right") return value;
+  const layout = asRecord(value, "appearance.columns");
+  assertKnownKeys(layout, ["custom"], "appearance.columns");
+  const settings = asRecord(layout.custom, "appearance.columns.custom");
+  assertKnownKeys(settings, ["widths","gapTwips","separator"], "appearance.columns.custom");
+  const {widths,gapTwips,separator} = settings;
+  if (!Array.isArray(widths) || widths.length !== 3 ||
+    widths.some((n, i) => !Number.isInteger(n) || (n < 10 && !(i === 2 && n === 0))) ||
+    widths[0]+widths[1]+widths[2] !== 100 ||
+    typeof gapTwips !== "number" || !Number.isInteger(gapTwips) || gapTwips < 0 || gapTwips > 1440 ||
+    typeof separator !== "boolean") throw new Error("appearance.columns 无效");
+  return {custom:{widths:[widths[0],widths[1],widths[2]],gapTwips,separator}};
+}
+
+export function parsePageAppearance(value: unknown): DocumentPageAppearance {
+  const page = asRecord(value, "appearance");
+  assertKnownKeys(page, ["columns", "shading", "watermark"], "appearance");
+  const columns = parsePageColumns(page.columns);
+  const { shading } = page;
+  const color = (v: unknown): v is string => typeof v === "string" && /^#[a-fA-F0-9]{6}$/.test(v);
+  if (!color(shading)) throw new Error("appearance.shading 无效");
+  let watermark: DocumentWatermark | null = null;
+  if (page.watermark !== null && page.watermark !== undefined) {
+    const mark = asRecord(page.watermark, "appearance.watermark");
+    assertKnownKeys(mark, ["text", "color", "density", "opacity"], "appearance.watermark");
+    const { text, density, opacity } = mark;
+    if (typeof text !== "string" || !text.trim() || [...text].length > 20 || /[\p{Cc}\p{Cs}\ufffe\uffff]/u.test(text) ||
+        !color(mark.color) || (density !== "sparse" && density !== "dense") ||
+        typeof opacity !== "number" || !Number.isFinite(opacity) || opacity < 0.06 || opacity > 0.35)
+      throw new Error("appearance.watermark 无效");
+    watermark = { text, density, opacity, color: mark.color };
+  }
+  return { columns, shading, watermark };
+}
+
 function parseDocumentPageSemantics(
   value: unknown,
   root: string[],
   byId: Map<string, DocumentBlock>,
 ): DocumentPageSemantics {
   const record = asRecord(value, "document.pageSemantics");
-  assertKnownKeys(record, ["sections", "footnotes", "endnotes"], "document.pageSemantics");
+  assertKnownKeys(record, ["sections", "footnotes", "endnotes", "appearance", "defaultTabStopTwips"], "document.pageSemantics");
   const rootPositions = new Map(root.map((id, index) => [id, index]));
   let previous = -1;
   const sectionIds = new Set<string>();
   const sections = asArray(record.sections, "document.pageSemantics.sections").map((raw, index): DocumentSection => {
     const name = `document.pageSemantics.sections[${index}]`;
     const item = asRecord(raw, name);
-    assertKnownKeys(item, ["id", "startBlockId", "pageSetup", "header", "footer", "pageNumbering"], name);
+    assertKnownKeys(item, ["id", "startBlockId", "pageSetup", "header", "footer", "pageNumbering","breakType","columns"], name);
     const id = asNonEmptyString(item.id, `${name}.id`);
     if (sectionIds.has(id)) throw new Error(`${name}.id 重复`);
     sectionIds.add(id);
@@ -1137,7 +1464,10 @@ function parseDocumentPageSemantics(
     const header = item.header === null ? null : parseDocumentHeaderFooter(item.header, `${name}.header`);
     const footer = item.footer === null ? null : parseDocumentHeaderFooter(item.footer, `${name}.footer`);
     const pageNumbering = item.pageNumbering === null ? null : parseDocumentPageNumbering(item.pageNumbering, `${name}.pageNumbering`);
-    return { id, startBlockId, pageSetup, header, footer, pageNumbering };
+    return { id, startBlockId, pageSetup, header, footer, pageNumbering,
+      ...(item.breakType == null ? {} : {breakType:parseSectionBreak(item.breakType)}),
+      ...(item.columns == null ? {} : {columns:parsePageAppearance({columns:item.columns, shading:"#FFFFFF", watermark:null}).columns}),
+    };
   });
   const noteIds = new Set<string>();
   const parseNotes = (raw: unknown, kind: "footnotes" | "endnotes"): DocumentNote[] => asArray(raw, `document.pageSemantics.${kind}`).map((value, index) => {
@@ -1152,6 +1482,8 @@ function parseDocumentPageSemantics(
     return { id, anchor: parseDocumentTextAnchor(item.anchor, name, byId), content };
   });
   return {
+    ...(record.defaultTabStopTwips === undefined ? {} : { defaultTabStopTwips: tabPosition(record.defaultTabStopTwips, "defaultTabStopTwips") }),
+    ...(record.appearance == null ? {} : { appearance: parsePageAppearance(record.appearance) }),
     sections,
     footnotes: parseNotes(record.footnotes, "footnotes"),
     endnotes: parseNotes(record.endnotes, "endnotes"),
@@ -1276,37 +1608,158 @@ function parseBlock(value: unknown, index: number): DocumentBlock {
   };
 }
 
+export function parseLineHeight(value: unknown, name = "lineHeight"): LineHeight {
+  if (typeof value === "number") {
+    if (!(value >= 0.1 && value <= 10)) throw new Error(name + " 必须在 0.1 到 10 之间");
+    return value;
+  }
+  const record = asRecord(value, name);
+  assertKnownKeys(record, ["rule", "twips"], name);
+  const { rule, twips } = record;
+  if ((rule !== "exact" && rule !== "atLeast") || typeof twips !== "number" ||
+      !Number.isInteger(twips) || twips < 1 || twips > 31680) throw new Error(name + " 绝对行距无效");
+  return { rule, twips };
+}
+
+export function parseParagraphSpacing(value: unknown, name = "段距"): ParagraphSpacing {
+  if (value === "auto") return value;
+  if (typeof value === "number") return asBoundedNonNegativeNumber(value, name);
+  const item = asRecord(value, name);
+  assertKnownKeys(item, ["lineHundredths"], name);
+  const lineHundredths = asNonNegativeInteger(item.lineHundredths, name + ".lineHundredths");
+  if (lineHundredths > 6250) throw new Error(name + " 不能超过 62.5 行");
+  return { lineHundredths };
+}
+
+export function parseIndent(value: unknown, side: "indentStart" | "indentEnd") {
+  const n = asFiniteNumber(value, side);
+  if (n < -20 || n > (side === "indentStart" ? 20 : 1000)) throw new Error(side + " 超出缩进范围");
+  return n;
+}
+
+const paragraphFlags = ["keepNext", "widowControl", "contextualSpacing", "snapToGrid", "kinsoku", "wrapLatin", "autoSpaceLatin", "autoSpaceDigits"] as const;
+export interface ParagraphTabStop {
+  positionTwips: number;
+  align: "left" | "center" | "right" | "decimal";
+  leader: "none" | "hyphen" | "dot" | "underscore" | "middleDot" | "heavy";
+}
+
+function tabPosition(value: unknown, name: string): number {
+  const n = asNonNegativeInteger(value, name);
+  if (n < 1 || n > 31680) throw new Error(name + " 超出制表位范围");
+  return n;
+}
+
+export function parseTabStops(value: unknown): ParagraphTabStop[] {
+  const stops = asArray(value, "tabStops");
+  if (stops.length > 64) throw new Error("tabStops 最多 64 项");
+  let previous = 0;
+  return stops.map(raw => {
+    const item = asRecord(raw, "tabStops");
+    assertKnownKeys(item, ["positionTwips", "align", "leader"], "tabStops");
+    const positionTwips = tabPosition(item.positionTwips, "tabStops.positionTwips");
+    if (positionTwips <= previous) throw new Error("tabStops 位置重复或未按升序排列");
+    previous = positionTwips;
+    const { align, leader } = item;
+    if (align !== "left" && align !== "right" && align !== "center" && align !== "decimal") throw new Error("tabStops 对齐方式无效");
+    if (leader !== "none" && leader !== "hyphen" && leader !== "dot" && leader !== "underscore" && leader !== "middleDot" && leader !== "heavy") throw new Error("tabStops 引导符无效");
+    return { positionTwips, align, leader };
+  });
+}
+
 function parseBlockPresentation(value: unknown, name: string): BlockPresentation {
   const record = asRecord(value, name);
-  assertKnownKeys(record, ["align", "list", "indentStart", "indentEnd", "firstLineIndent", "hangingIndent", "spacingBefore", "spacingAfter", "lineHeight", "namedStyle", "pageBreakBefore", "keepLines", "wordBreak"], name);
+  assertKnownKeys(record, ["align", "list", "indentStart", "indentEnd", "firstLineIndent", "hangingIndent", "spacingBefore", "spacingAfter", "lineHeight", "outlineLevel", "namedStyle", "pageBreakBefore", "keepLines", "wordBreak", "textAlignment", "tabStops", ...paragraphFlags], name);
+  // DocumentModel::blank supplies explicit justification. Missing alignment
+  // on existing/imported blocks retains BlockAlignment::default (left).
   const align = record.align === undefined ? "left" : record.align;
   if (align !== "left" && align !== "center" && align !== "right" && align !== "justify") {
     throw new Error(`${name}.align 无效`);
   }
   const list = record.list === undefined || record.list === null ? null : parseListPresentation(record.list, `${name}.list`);
-  const indentStart = record.indentStart === undefined ? 0 : asNonNegativeInteger(record.indentStart, `${name}.indentStart`);
-  if (indentStart > 20) throw new Error(`${name}.indentStart 必须是 0 到 20 的整数`);
-  const indentEnd = record.indentEnd === undefined ? 0 : asBoundedNonNegativeNumber(record.indentEnd, `${name}.indentEnd`);
+  const indentStart = record.indentStart === undefined ? 0 : parseIndent(record.indentStart, "indentStart");
+  const indentEnd = record.indentEnd === undefined ? 0 : parseIndent(record.indentEnd, "indentEnd");
   const firstLineIndent = record.firstLineIndent === undefined ? 0 : asBoundedNonNegativeNumber(record.firstLineIndent, `${name}.firstLineIndent`);
   const hangingIndent = record.hangingIndent === undefined ? 0 : asBoundedNonNegativeNumber(record.hangingIndent, `${name}.hangingIndent`);
-  const spacingBefore = record.spacingBefore === undefined ? 0 : asBoundedNonNegativeNumber(record.spacingBefore, `${name}.spacingBefore`);
-  const spacingAfter = record.spacingAfter === undefined ? 0 : asBoundedNonNegativeNumber(record.spacingAfter, `${name}.spacingAfter`);
-  const lineHeight = record.lineHeight === undefined ? 1 : asFiniteNumber(record.lineHeight, `${name}.lineHeight`);
-  if (lineHeight < 0.1 || lineHeight > 10) throw new Error(`${name}.lineHeight 必须在 0.1 到 10 之间`);
+  const spacingBefore = record.spacingBefore === undefined ? 0 : parseParagraphSpacing(record.spacingBefore, `${name}.spacingBefore`);
+  const spacingAfter = record.spacingAfter === undefined ? 0 : parseParagraphSpacing(record.spacingAfter, `${name}.spacingAfter`);
+  const lineHeight = record.lineHeight === undefined ? 1 : parseLineHeight(record.lineHeight, `${name}.lineHeight`);
+  const outlineLevel = record.outlineLevel === undefined ? undefined : asNonNegativeInteger(record.outlineLevel, name + ".outlineLevel");
+  if (outlineLevel !== undefined && outlineLevel > 9) throw new Error(name + ".outlineLevel 必须在 0 到 9 之间");
+  const textAlignment = record.textAlignment === undefined ? undefined : parseLineTextAlignment(record.textAlignment);
+  const flags: Partial<Record<typeof paragraphFlags[number], boolean>> = {};
+  for (const key of paragraphFlags) {
+    if (record[key] !== undefined) flags[key] = asBoolean(record[key], name + "." + key);
+  }
   const namedStyle = record.namedStyle === undefined || record.namedStyle === null ? null : parseParagraphStyleRef(record.namedStyle, `${name}.namedStyle`);
   const pageBreakBefore = record.pageBreakBefore === undefined ? false : asBoolean(record.pageBreakBefore, `${name}.pageBreakBefore`);
   const keepLines = record.keepLines === undefined ? false : asBoolean(record.keepLines, `${name}.keepLines`);
   const wordBreak = record.wordBreak === undefined ? false : asBoolean(record.wordBreak, `${name}.wordBreak`);
-  return { align, list, indentStart, indentEnd, firstLineIndent, hangingIndent, spacingBefore, spacingAfter, lineHeight, namedStyle, pageBreakBefore, keepLines, wordBreak };
+  return { ...(record.tabStops === undefined ? {} : { tabStops: parseTabStops(record.tabStops) }), align, list, indentStart, indentEnd, firstLineIndent, hangingIndent, spacingBefore, spacingAfter, lineHeight, namedStyle, pageBreakBefore, keepLines, wordBreak, ...flags, ...(textAlignment === undefined ? {} : { textAlignment }), ...(outlineLevel === undefined ? {} : { outlineLevel }) };
 }
 
-function parseListPresentation(value: unknown, name: string): ListPresentation {
+/** A deeper imported outline must not collapse when indent is already at its limit. */
+export function shiftedListLevel(list: ListPresentation, delta: number) {
+  return delta > 0 ? Math.min(Math.max(list.levels ? 8 : 9, list.level), list.level + delta)
+    : Math.max(0, list.level + delta);
+}
+
+export function parseListPresentation(value: unknown, name: string): ListPresentation {
   const record = asRecord(value, name);
-  assertKnownKeys(record, ["kind", "level"], name);
+  assertKnownKeys(record, ["kind", "level", "marker", "levels", "continuePrevious"], name);
   if (record.kind !== "bullet" && record.kind !== "ordered") throw new Error(`${name}.kind 无效`);
   const level = record.level === undefined ? 0 : asNonNegativeInteger(record.level, `${name}.level`);
   if (level > 20) throw new Error(`${name}.level 必须是 0 到 20 的整数`);
-  return { kind: record.kind, level };
+  if (record.continuePrevious !== undefined && (typeof record.continuePrevious !== "boolean" || (record.continuePrevious && record.kind !== "ordered"))) throw new Error(name + ".continuePrevious 仅允许编号列表续排");
+  const continuation = record.continuePrevious ? { continuePrevious: true } : {};
+  if (record.levels != null) {
+    const rows = asArray(record.levels, name + ".levels");
+    if (rows.length !== 9 || level > 8 || record.marker != null) throw new Error(name + ".levels 必须是独立的九级定义");
+    const levels = rows.map((row, i) => parseListLevel(row, i, name + ".levels[" + i + "]"));
+    if (record.kind === "bullet" && levels.some(l => l.format !== "bullet")) throw new Error(name + ".levels 必须使用项目符号");
+    return {kind:record.kind, level, levels, ...continuation};
+  }
+  if (record.marker === undefined || record.marker === null) return { kind: record.kind, level, ...continuation };
+  const markers: readonly ListMarker[] = record.kind === "bullet" ? bulletMarkers : orderedMarkers;
+  const marker = markers.find(candidate => candidate === record.marker);
+  if (!marker) throw new Error(`${name}.marker 与列表类型不匹配`);
+  return { kind: record.kind, level, marker, ...continuation };
+}
+
+function parseListLevel(value:unknown, depth:number, name:string): ListLevel {
+  const r = asRecord(value, name);
+  assertKnownKeys(r, ["format","pattern","start","legal","align","suffix","indent","textIndent","tab","font","color","sizePt","bold","italic"], name);
+  const bounded = (key:string, max=18000, min=0) => {
+    const v = asNonNegativeInteger(r[key], name+"."+key);
+    if (v < min || v > max) throw new Error(name+"."+key+" 超出范围");
+    return v;
+  };
+  const format = listFormats.find(f => f===r.format);
+  const pattern = asString(r.pattern,name+".pattern");
+  const {align,suffix} = r;
+  if (!format || !["left","center","right"].includes(asString(align,name+".align")) ||
+      !["tab","space","nothing"].includes(asString(suffix,name+".suffix")) ||
+      Array.from(pattern).length > 64 || /[\p{Cc}\ufffe\uffff]/u.test(pattern) ||
+      (format==="bullet" && !pattern.trim()) ||
+      [...pattern.matchAll(/%([0-9])/g)].some(m=>format==="bullet" || m[1]==="0" || Number(m[1])>depth+1))
+    throw new Error(name+" 编号样式无效");
+  const result:ListLevel = {format,pattern,align:align as ListLevel["align"],suffix:suffix as ListLevel["suffix"],
+    start:bounded("start",32767),indent:bounded("indent"),textIndent:bounded("textIndent"),
+    legal:asBoolean(r.legal,name+".legal"),bold:asBoolean(r.bold,name+".bold"),italic:asBoolean(r.italic,name+".italic")};
+  if (r.tab != null) {
+    if (suffix!=="tab") throw new Error(name+".tab 无效");
+    result.tab=bounded("tab");
+  }
+  if (r.sizePt!=null) result.sizePt=bounded("sizePt",96,6);
+  if (r.color!=null) {
+    result.color=asString(r.color,name+".color");
+    if (!/^#[0-9a-f]{6}$/i.test(result.color)) throw new Error(name+".color 无效");
+  }
+  if (r.font!=null) {
+    result.font=asString(r.font,name+".font");
+    if (!result.font.trim() || !/^[\p{Alphabetic}\p{Number} _-]{1,64}$/u.test(result.font)) throw new Error(name+".font 无效");
+  }
+  return result;
 }
 
 function parseParagraphStyleRef(value: unknown, name: string): ParagraphStyleRef {
@@ -1388,9 +1841,12 @@ function parseBlockData(value: unknown, index: number): BlockData {
       const cells = asArray(row.cells, `${name}.data.rows[${rowIndex}].cells`)
         .map((cellValue, cellIndex) => {
           const cell = asRecord(cellValue, `${name}.data.rows[${rowIndex}].cells[${cellIndex}]`);
+          const content = parseRichText(cell.content);
+          const images = parseCellImages(cell.images, content.text);
           return {
             id: asNonEmptyString(cell.id, `${name}.data.rows[${rowIndex}].cells[${cellIndex}].id`),
-            content: parseRichText(cell.content),
+            content,
+            ...(images.length ? { images } : {}),
             style: parseTableCellStyle(cell.style),
           };
         });
@@ -1418,6 +1874,7 @@ function parseBlockData(value: unknown, index: number): BlockData {
   }
   if (type === "extension") {
     assertKnownKeys(record, ["type", "data"], name);
+    if (data.typeId === "oo.control") parsePromptRuns(data.raw);
     return {
       type,
       data: {
@@ -1427,6 +1884,28 @@ function parseBlockData(value: unknown, index: number): BlockData {
     };
   }
   throw new Error(`${name}.type 不支持：${type}`);
+}
+
+function parseCellImages(value: unknown, text: string): TableCellImage[] {
+  if (value === undefined) return [];
+  const images = asArray(value, "cell.images");
+  if (!images.length) return [];
+  if (images.length > 2000 || text.split("\ufffc").length - 1 !== images.length) {
+    throw new Error("单元格图片数量或锚点无效");
+  }
+  return images.map(item => {
+    const data = asRecord(item, "单元格图片");
+    if (Object.keys(data).some(k => !["assetId", "alt", "width", "height"].includes(k))) throw new Error("单元格图片属性无效");
+    const alt = asString(data.alt, "单元格图片替代文本");
+    if (Array.from(alt).length > 2048) throw new Error("单元格图片替代文本过长");
+    const size = (v: unknown) => {
+      if (v === null || v === undefined) return null;
+      if (typeof v !== "number" || !(v >= 1 && v <= 8192)) throw new Error("单元格图片尺寸无效");
+      return v;
+    };
+    return { assetId: asNonEmptyString(data.assetId, "单元格图片 assetId"), alt,
+      width: size(data.width), height: size(data.height) };
+  });
 }
 
 function parseImageSize(value: unknown, name: string): ImageSize {
@@ -1450,13 +1929,18 @@ function parseImageSize(value: unknown, name: string): ImageSize {
 function parseImagePlacement(value: unknown, name: string): ImagePlacement {
   if (value === undefined || value === null) return { offsetX: 0, offsetY: 0 };
   const placement = asRecord(value, name);
-  assertKnownKeys(placement, ["offsetX", "offsetY"], name);
+  assertKnownKeys(placement, ["offsetX", "offsetY", "wrapSide"], name);
   const parseOffset = (axis: "offsetX" | "offsetY") => {
     const offset = placement[axis] === undefined ? 0 : asFiniteNumber(placement[axis], `${name}.${axis}`);
     if (offset < -8192 || offset > 8192) throw new Error(`${name}.${axis} 必须在 -8192 到 8192 之间`);
     return offset;
   };
-  return { offsetX: parseOffset("offsetX"), offsetY: parseOffset("offsetY") };
+  const offsetX = parseOffset("offsetX"), offsetY = parseOffset("offsetY");
+  const side = placement.wrapSide;
+  if (side === undefined || side === null) return { offsetX, offsetY };
+  if (side !== "left" && side !== "right") throw new Error(`${name}.wrapSide 环绕方向无效`);
+  if (side === "right" && offsetX !== 0) throw new Error(`${name}.offsetX 右侧环绕须贴齐栏右侧`);
+  return { offsetX, offsetY, wrapSide: side };
 }
 
 function validateTableMergedRanges(
@@ -1658,7 +2142,7 @@ function parseDocumentBlockKind(value: unknown, index: number): DocumentBlockKin
       return { type };
     case "heading": {
       const level = asPositiveInteger(record.level, `block[${index}].kind.level`);
-      if (level > 6) throw new Error(`block[${index}] heading level 必须在 1 到 6 之间`);
+      if (level > 9) throw new Error(`block[${index}] heading level 必须在 1 到 9 之间`);
       return { type, level };
     }
     case "extension":
@@ -1668,6 +2152,39 @@ function parseDocumentBlockKind(value: unknown, index: number): DocumentBlockKin
       // back, so a client that does not understand a future block remains lossless.
       return { ...record, type };
   }
+}
+
+export interface PromptRun {
+  start: number;
+  end: number;
+  style: {
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    strikethrough?: boolean;
+    fontFamily?: string;
+    fontSize?: number;
+  };
+}
+
+export function parsePromptRuns(raw: unknown): PromptRun[] {
+  if (!raw || typeof raw !== "object" || !("promptRunsV1" in raw)) return [];
+  const item = asRecord(raw,"oo.control");
+  const runs = asArray(item.promptRunsV1, "promptRunsV1");
+  if (item.controlKind !== "prompt" || !runs.length || runs.length > 4096)
+    throw new Error("格式文本控件的样式无效");
+  for (const value of runs) {
+    const run = asRecord(value,"promptRun");
+    assertKnownKeys(run, ["start","end","style"],"promptRun");
+    const style = asRecord(run.style, "promptRun.style");
+    assertKnownKeys(style, ["bold","italic","underline","strikethrough","fontFamily","fontSize"], "promptRun.style");
+    if ("fontFamily" in style && (typeof style.fontFamily !== "string" || !style.fontFamily.trim()
+      || !/^[a-zA-Z0-9 _\u3400-\u9fff-]{1,80}$/.test(style.fontFamily))) throw new Error("格式文本控件字体无效");
+    if ("fontSize" in style && (typeof style.fontSize !== "number" || !Number.isInteger(style.fontSize)
+      || style.fontSize < 8 || style.fontSize > 96)) throw new Error("格式文本控件字号无效");
+  }
+  parseRichText({text:item.value, runs});
+  return runs as PromptRun[];
 }
 
 function parseRichText(value: unknown): RichText {
@@ -1700,14 +2217,33 @@ function parseRichText(value: unknown): RichText {
   };
 }
 
+export function isPhonetic(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && Array.from(value).length <= 24
+    && !/[\s\u0000-\u001f\u007f-\u009f]/u.test(value);
+}
+
 export function parseInlineStyle(value: unknown, name = "inlineStyle"): InlineStyle {
   const style = asRecord(value ?? {}, name);
-  const known = new Set(["bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "color", "highlight", "verticalAlign", "link"]);
+  const known = new Set(["bold", "italic", "underline", "underlineStyle", "underlineColor", "doubleStrike", "enclosure", "phonetic", "fontCaps", "letterSpacing", "charScale", "snapToGrid", "strikethrough", "westernFontFamily", "fontFamily", "fontSize", "color", "highlight", "shading", "verticalAlign", "link"]);
   for (const key of Object.keys(style)) {
     if (!known.has(key)) throw new Error(`${name}.${key} 不是受支持的行内样式字段`);
   }
   for (const key of ["bold", "italic", "underline", "strikethrough"] as const) {
     if (style[key] !== undefined && typeof style[key] !== "boolean") throw new Error(`${name}.${key} 必须是布尔值`);
+  }
+  const { underlineStyle, underlineColor, doubleStrike, fontCaps, letterSpacing, charScale } = style;
+  if (style.snapToGrid !== undefined && typeof style.snapToGrid !== "boolean") throw new Error(name + ".snapToGrid 必须是布尔值");
+  if (doubleStrike !== undefined && (typeof doubleStrike !== "boolean" || (doubleStrike && !style.strikethrough))) throw new Error(`${name}.doubleStrike 无效`);
+  if (style.enclosure != null && !isCharacterEnclosure(style.enclosure)) throw new Error(name + ".enclosure 无效");
+  if (style.phonetic != null && !isPhonetic(style.phonetic)) throw new Error(name + ".phonetic 无效");
+  if (fontCaps != null && fontCaps !== "allCaps" && fontCaps !== "smallCaps") throw new Error(`${name}.fontCaps 无效`);
+  if (underlineColor != null && (!style.underline || typeof underlineColor !== "string" || !isStrictColor(underlineColor))) throw new Error(`${name}.underlineColor 无效`);
+  if (underlineStyle != null && !isUnderlineStyle(underlineStyle)) throw new Error(`${name}.underlineStyle 无效`);
+  if (letterSpacing != null && (typeof letterSpacing !== "number" || !Number.isFinite(letterSpacing) || letterSpacing < -128 || letterSpacing > 128)) {
+    throw new Error(`${name}.letterSpacing 必须介于 -128 和 128 像素之间`);
+  }
+  if (charScale != null && (typeof charScale !== "number" || !Number.isInteger(charScale) || charScale < 1 || charScale > 600)) {
+    throw new Error(`${name}.charScale 必须是 1 到 600 之间的整数`);
   }
   const fontSize = style.fontSize === undefined || style.fontSize === null ? null : style.fontSize;
   if (fontSize !== null
@@ -1715,12 +2251,13 @@ export function parseInlineStyle(value: unknown, name = "inlineStyle"): InlineSt
       || fontSize <= 0 || fontSize > 512)) {
     throw new Error(`${name}.fontSize 必须在 0 到 512 之间`);
   }
-  for (const key of ["fontFamily", "color", "highlight"] as const) {
+  for (const key of ["fontFamily", "westernFontFamily", "color", "highlight", "shading"] as const) {
     if (style[key] !== undefined && style[key] !== null && (typeof style[key] !== "string" || !style[key].trim())) {
       throw new Error(`${name}.${key} 必须是非空字符串`);
     }
   }
   if (style.color !== undefined && style.color !== null && typeof style.color === "string" && !isStrictColor(style.color)) throw new Error(`${name}.color 颜色 token 无效`);
+  if (style.shading != null && (typeof style.shading !== "string" || !isStrictColor(style.shading))) throw new Error(`${name}.shading 颜色 token 无效`);
   if (style.highlight !== undefined && style.highlight !== null && typeof style.highlight === "string" && !isStrictColor(style.highlight)) throw new Error(`${name}.highlight 颜色 token 无效`);
   if (style.verticalAlign !== undefined && style.verticalAlign !== null
     && style.verticalAlign !== "baseline" && style.verticalAlign !== "superscript" && style.verticalAlign !== "subscript") {
@@ -1730,17 +2267,28 @@ export function parseInlineStyle(value: unknown, name = "inlineStyle"): InlineSt
     bold: style.bold === true,
     italic: style.italic === true,
     underline: style.underline === true,
+    ...(underlineStyle != null ? { underlineStyle } : {}),
+    ...(underlineColor != null ? { underlineColor } : {}),
+    ...(typeof style.westernFontFamily === "string" ? { westernFontFamily: style.westernFontFamily } : {}),
+    ...(style.enclosure != null ? { enclosure: { shape:style.enclosure.shape, size:style.enclosure.size, ...(style.enclosure.pair ? {pair:true} : {}) } } : {}),
+    ...(style.phonetic != null ? { phonetic: style.phonetic } : {}),
+    ...(fontCaps != null ? { fontCaps } : {}),
+    ...(doubleStrike ? { doubleStrike } : {}),
+    ...(letterSpacing != null ? { letterSpacing } : {}),
+    ...(style.snapToGrid !== undefined ? { snapToGrid: style.snapToGrid } : {}),
+    ...(charScale != null ? { charScale } : {}),
     strikethrough: style.strikethrough === true,
     fontFamily: style.fontFamily === undefined || style.fontFamily === null ? null : style.fontFamily as string,
     fontSize: fontSize as number | null,
     color: style.color === undefined || style.color === null ? null : style.color as string,
+    ...(style.shading != null ? { shading: style.shading } : {}),
     highlight: style.highlight === undefined || style.highlight === null ? null : style.highlight as string,
     verticalAlign: style.verticalAlign === undefined || style.verticalAlign === null ? null : style.verticalAlign as VerticalAlign,
     link: style.link == null ? null : parseInlineLink(style.link),
   };
 }
 
-function isStrictColor(value: string): boolean {
+export function isStrictColor(value: string): boolean {
   const trimmed = value.trim();
   if (/^#[0-9a-fA-F]{3,4}$/.test(trimmed) || /^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/.test(trimmed)) return true;
   const match = trimmed.match(/^rgba?\(([^)]+)\)$/i);
@@ -1752,9 +2300,24 @@ function isStrictColor(value: string): boolean {
   return parts.length === 3 || (/^\d*\.?\d+$/.test(parts[3]) && Number(parts[3]) >= 0 && Number(parts[3]) <= 1);
 }
 
+function parseGrid(value: unknown): DocumentGrid {
+  const record = asRecord(value, "pageSetup.grid");
+  const grid: DocumentGrid = {};
+  if (!Object.keys(record).length) throw new Error("pageSetup.grid 不能为空");
+  for (const [key, raw] of Object.entries(record)) {
+    if (key !== "linePitchTwips" && key !== "charSpace") throw new Error("未知的 pageSetup.grid 字段");
+    const n = asFiniteNumber(raw, "pageSetup.grid." + key);
+    const [min, max] = key === "linePitchTwips" ? [1, 31680] : [-40960, 393216];
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error("pageSetup.grid 参数越界");
+    grid[key] = n;
+  }
+  return grid;
+}
+
 function parsePageSetup(value: unknown): ArtifactPageSetup {
   const record = asRecord(value, "pageSetup");
   const pageSetup = {
+    ...(record.grid !== undefined ? { grid: parseGrid(record.grid) } : {}),
     width: asFiniteNumber(record.width, "pageSetup.width"),
     height: asFiniteNumber(record.height, "pageSetup.height"),
     marginTop: asFiniteNumber(record.marginTop, "pageSetup.marginTop"),
@@ -1791,7 +2354,7 @@ export function parseSpreadsheetModel(value: unknown): SpreadsheetModel {
       const cell = asRecord(rawCell, `sheet[${index}].cell[${cellIndex}]`);
       const row = asNonNegativeInteger(cell.row, `sheet[${index}].cell[${cellIndex}].row`);
       const column = asNonNegativeInteger(cell.column, `sheet[${index}].cell[${cellIndex}].column`);
-      const attrs = asRecord(cell.attrs, `sheet[${index}].cell[${cellIndex}].attrs`);
+      const attrs = parseCellAttributes(cell.attrs, `sheet[${index}].cell[${cellIndex}].attrs`);
       return {
         row,
         column,
@@ -1817,6 +2380,21 @@ export function parseSpreadsheetModel(value: unknown): SpreadsheetModel {
       metadata: parseSheetMetadata(sheet.metadata, `sheet[${index}].metadata`),
     } satisfies SheetModel;
   });
+  for (const sheet of sheets) {
+    if (sheet.metadata.smartTable) validateSmartRecords(sheet);
+    const pivots = sheet.metadata.pivots ?? [];
+    const intersects = (a: GridRange, b: GridRange) =>
+      a.startRow <= b.endRow && b.startRow <= a.endRow && a.startColumn <= b.endColumn && b.startColumn <= a.endColumn;
+    for (const [i, { id, source, output }] of pivots.entries()) {
+      if (!ids.has(source.sheetId) || (source.sheetId === sheet.id && intersects(output, source.range))
+        || pivots.slice(0, i).some(p => p.id === id || intersects(p.output, output))
+        || sheet.metadata.mergedRanges.some(r => intersects(r, output))
+        || sheet.metadata.media.some(m => intersects(m.anchor, output))) throw new Error("透视表来源、标识或结果区域无效");
+    }
+    for (const { attrs } of sheet.cells) {
+      if (attrs.internalLink && !ids.has(attrs.internalLink.sheetId)) throw new Error("internalLink 目标工作表不存在");
+    }
+  }
   if (metadata.activeSheetId !== null && !ids.has(metadata.activeSheetId)) {
     throw new Error(`spreadsheet.metadata.activeSheetId 不存在：${metadata.activeSheetId}`);
   }
@@ -1857,6 +2435,265 @@ function parseSpreadsheetMetadata(value: unknown, name: string): SpreadsheetMeta
   return { activeSheetId, calculationMode, dateSystem, namedRanges };
 }
 
+function parsePivot(value: unknown, path: string): SpreadsheetPivot {
+  const p = asRecord(value, path);
+  assertKnownKeys(p, ["id", "fields", "source", "output"], path);
+  const source = asRecord(p.source, path + ".source");
+  assertKnownKeys(source, ["sheetId", "range"], path);
+  const area = (raw: unknown, limit: number) => {
+    const r = parseGridRange(raw, path);
+    if (r.endRow >= 1048576 || r.endColumn >= 16384 ||
+      (r.endRow - r.startRow + 1) * (r.endColumn - r.startColumn + 1) > limit) throw new Error(path + " 区域过大");
+    return r;
+  };
+  const range = area(source.range, 1_000_000);
+  const output = area(p.output, 100_000);
+  if (range.startRow === range.endRow || output.startRow + 2 > output.endRow || output.startColumn === output.endColumn)
+    throw new Error(path + " 区域无效");
+  const f = asRecord(p.fields, path + ".fields");
+  assertKnownKeys(f, ["rowField", "columnField", "valueField", "aggregation", "filterField", "filterValue", "rowSort",
+    "columnSort", "rowLabel", "columnLabel", "valueLabel", "rowLevels", "columnLevels", "additionalValues",
+    "additionalFilterValues", "rowSubtotals", "columnSubtotals"], path);
+  const field = (v: unknown) => {
+    const n = asNonNegativeInteger(v, path);
+    if (n < range.startColumn || n > range.endColumn) throw new Error(path + " 字段越界");
+    return n;
+  };
+  const sort = (v: unknown) => {
+    if (v == null) return null;
+    if (v === "ascending" || v === "descending") return v;
+    throw new Error(path + " 排序无效");
+  };
+  const label = (v: unknown) => {
+    if (v == null) return null;
+    const text = asNonEmptyString(v, path);
+    if (!text.trim() || [...text].length > 128) throw new Error(path + " 名称无效");
+    return text;
+  };
+  const aggregation = (a: unknown): PivotAggregation => {
+    if (a === "sum" || a === "count" || a === "min" || a === "max" || a === "average") return a;
+    throw new Error(path + " 汇总方式无效");
+  };
+  const extra = (v: unknown) => {
+    const list = v === undefined ? [] : asArray(v, path);
+    if (list.length > 7) throw new Error(path + " 每个区域最多 8 个字段");
+    return list.map(item => asRecord(item, path));
+  };
+  const levels = (value: unknown, first: number | null): PivotLevel[] => {
+    const used = new Set([first]);
+    return extra(value).map(level => {
+      assertKnownKeys(level, ["field", "sort", "label"], path);
+      const col = field(level.field);
+      if (first === null || used.has(col)) throw new Error(path + " 分组字段重复或缺少主字段");
+      used.add(col);
+      return { field: col, sort: sort(level.sort), label: label(level.label) };
+    });
+  };
+  const rowField = field(f.rowField), columnField = f.columnField == null ? null : field(f.columnField);
+  const rowLevels = levels(f.rowLevels, rowField), columnLevels = levels(f.columnLevels, columnField);
+  const a = aggregation(f.aggregation), valueField = field(f.valueField);
+  const used = new Set([valueField + ":" + a]);
+  const additionalValues = extra(f.additionalValues).map(item => {
+    assertKnownKeys(item, ["field", "aggregation", "label"], path);
+    const col = field(item.field), op = aggregation(item.aggregation);
+    const key = col + ":" + op;
+    if (used.has(key)) throw new Error(path + " 汇总指标重复");
+    used.add(key);
+    return { field: col, aggregation: op, label: label(item.label) };
+  });
+  const additionalFilterValues = f.additionalFilterValues === undefined ? [] :
+    asArray(f.additionalFilterValues, path).map(v => asString(v, path));
+  if (additionalFilterValues.length >= 1_000_000 || additionalFilterValues.length && (f.filterValue == null ||
+      new Set([f.filterValue, ...additionalFilterValues]).size !== additionalFilterValues.length + 1))
+    throw new Error(path + " 筛选取值缺失、重复或过多");
+  for (const [flag, levels] of [[f.rowSubtotals, rowLevels], [f.columnSubtotals, columnLevels]] as const) {
+    if (flag !== undefined && (typeof flag !== "boolean" || flag && !levels.length)) throw new Error(path + " 小计配置无效");
+  }
+  if (f.filterField == null && f.filterValue != null) throw new Error(path + " 缺少筛选字段");
+  return {
+    id: asNonEmptyString(p.id, path + ".id"), output,
+    source: { sheetId: asNonEmptyString(source.sheetId, path + ".source.sheetId"), range },
+    fields: {
+      rowField, columnField, valueField,
+      ...(additionalFilterValues.length ? { additionalFilterValues } : {}),
+      ...(f.rowSubtotals ? { rowSubtotals: true } : {}),
+      ...(f.columnSubtotals ? { columnSubtotals: true } : {}),
+      ...(rowLevels.length ? { rowLevels } : {}),
+      ...(columnLevels.length ? { columnLevels } : {}),
+      ...(additionalValues.length ? { additionalValues } : {}),
+      aggregation: a, filterField: f.filterField == null ? null : field(f.filterField),
+      filterValue: f.filterValue == null ? null : asString(f.filterValue, path),
+      rowSort: sort(f.rowSort), columnSort: sort(f.columnSort),
+      rowLabel: label(f.rowLabel), columnLabel: label(f.columnLabel), valueLabel: label(f.valueLabel),
+    },
+  };
+}
+
+function parseSmartTable(value: unknown): SmartTable {
+  const table = asRecord(value, "smartTable");
+  assertKnownKeys(table, ["version","fields","views","announcement","dashboard","automations","deletedRecords"], "smartTable");
+  const names = new Set<string>();
+  function unique(value: unknown) {
+    const name = asNonEmptyString(value, "智能表名称");
+    if (name.trim() !== name || [...name].length > 80 || names.has(name)) throw new Error("智能表名称重复或无效");
+    names.add(name);
+    return name;
+  }
+  const fields = asArray(table.fields, "fields").map((raw): SmartField => {
+    const f = asRecord(raw, "field");
+    assertKnownKeys(f, ["name","kind","options"], "field");
+    const options = asStringArray(f.options, "options");
+    const kind = f.kind;
+    if (kind !== "text" && kind !== "number" && kind !== "date" && kind !== "select" && kind !== "multiSelect" && kind !== "member" && kind !== "relation" && kind !== "checkbox" && kind !== "image")
+      throw new Error("智能表列类型无效");
+    if ((kind === "multiSelect" && options.some(o => /[,，\r\n]/.test(o))) || (kind === "select" || kind === "multiSelect") !== !!options.length || options.length > 100 || new Set(options).size !== options.length ||
+      options.some(s => !s || s.trim() !== s || [...s].length > 80)) throw new Error("智能表列选项无效");
+    return { name: unique(f.name), kind, options };
+  });
+  names.clear();
+  const views = asArray(table.views, "views").map((raw): SmartView => {
+    const v = asRecord(raw, "view");
+    assertKnownKeys(v, ["name","kind","start","end","group","filter","query","sort","descending","thenBy","conditions","subgroups"], "view");
+    const kind = v.kind;
+    if (kind !== "grid" && kind !== "board" && kind !== "calendar" && kind !== "gallery" && kind !== "gantt" && kind !== "form")
+      throw new Error("智能表视图类型无效");
+    const view: SmartView = { name: unique(v.name), kind, query: asString(v.query,"query"), descending: asBoolean(v.descending,"descending") };
+    for (const key of ["start","end","group","sort","filter"] as const) {
+      if (v[key] == null) continue;
+      const i = asNonNegativeInteger(v[key],key);
+      if (!fields[i] || fields[i].kind === "image" || ((key === "start" || key === "end") && fields[i].kind !== "date"))
+        throw new Error("智能表视图列引用无效");
+      view[key] = i;
+    }
+    const column = (value: unknown) => {
+      const i = asNonNegativeInteger(value, "column");
+      if (!fields[i] || fields[i].kind === "image") throw new Error("智能表视图列引用无效");
+      return i;
+    };
+    if (v.conditions !== undefined) {
+      view.conditions = asArray(v.conditions, "conditions").map(item => {
+        const c = asRecord(item, "condition");
+        assertKnownKeys(c, ["column", "query"], "condition");
+        const query = asString(c.query, "query");
+        if (!query.trim() || [...query].length > 200) throw new Error("筛选条件无效");
+        return { column: column(c.column), query };
+      });
+      if (view.conditions.length > 15) throw new Error("最多支持 16 个筛选条件");
+    }
+    if (v.thenBy !== undefined) {
+      view.thenBy = asArray(v.thenBy, "thenBy").map(item => {
+        const s = asRecord(item, "sort");
+        assertKnownKeys(s, ["column", "descending"], "sort");
+        return { column: column(s.column), descending: asBoolean(s.descending, "descending") };
+      });
+      if (view.thenBy.length && (view.sort == null || view.thenBy.length > 15 ||
+        new Set([view.sort, ...view.thenBy.map(s => s.column)]).size !== view.thenBy.length + 1))
+        throw new Error("排序列无效或重复");
+    }
+    if (v.subgroups !== undefined) {
+      view.subgroups = asArray(v.subgroups, "subgroups").map(column);
+      if (view.subgroups.length && (view.group == null || (kind !== "grid" && kind !== "gallery" && kind !== "board") ||
+        view.subgroups.length > 2 || new Set([view.group, ...view.subgroups]).size !== view.subgroups.length + 1))
+        throw new Error("分组列无效或重复");
+    }
+    if ([...view.query].length > 200 || (kind === "board" && view.group == null) ||
+        ((kind === "calendar" || kind === "gantt") && view.start == null) || (kind === "gantt" && view.end == null))
+      throw new Error("智能表视图设置无效");
+    return view;
+  });
+  const announcement = asString(table.announcement,"announcement");
+  if (table.version !== 1 || !fields.length || fields.length > 128 || !views.length || views.length > 32 ||
+      [...announcement].length > 2000) throw new Error("智能表定义无效");
+  function label(raw: unknown) {
+    const text = asNonEmptyString(raw, "名称");
+    if (text.trim() !== text || [...text].length > 80) throw new Error("智能表名称无效");
+    return text;
+  }
+  function ref(raw: unknown, image = false) {
+    if (raw == null) return undefined;
+    const index = asNonNegativeInteger(raw, "列");
+    if (!fields[index] || (!image && fields[index].kind === "image")) throw new Error("智能表引用列无效");
+    return index;
+  }
+  const dashboard = asArray(table.dashboard === undefined ? [] : table.dashboard,"dashboard").map((raw): SmartChart => {
+    const c = asRecord(raw,"chart");
+    assertKnownKeys(c,["title","kind","group","value","aggregation","wide"],"chart");
+    const {kind, aggregation} = c, group = ref(c.group), value = ref(c.value);
+    if ((kind !== "metric" && kind !== "bar" && kind !== "column" && kind !== "line" && kind !== "donut") ||
+        (aggregation !== "sum" && aggregation !== "count" && aggregation !== "average") ||
+        (kind === "metric") !== (group === undefined) || (aggregation === "count") !== (value === undefined) ||
+        (value !== undefined && fields[value].kind !== "number")) throw new Error("仪表盘设置无效");
+    return {title: label(c.title), kind, aggregation, group, value, wide:asBoolean(c.wide,"wide")};
+  });
+  names.clear();
+  const automations = asArray(table.automations === undefined ? [] : table.automations,"automations").map((raw): SmartRule => {
+    const r = asRecord(raw,"rule");
+    assertKnownKeys(r,["id","name","trigger","enabled","column","filter","equals","recipient"],"rule");
+    const {trigger} = r, column = ref(r.column,true), filter = ref(r.filter);
+    const equals = asString(r.equals,"equals"), recipient = asString(r.recipient,"recipient");
+    if ((trigger !== "created" && trigger !== "updated" && trigger !== "due") ||
+        (trigger === "created" && column !== undefined) || (trigger === "due" && (column === undefined || fields[column].kind !== "date")) ||
+        [...equals].length > 200 || (filter === undefined) !== (equals === "") ||
+        recipient.trim() !== recipient || [...recipient].length > 128) throw new Error("自动化流程设置无效");
+    return {id:unique(r.id), name:label(r.name), enabled:asBoolean(r.enabled,"enabled"), trigger, column, filter, equals, recipient};
+  });
+  if (dashboard.length > 32 || automations.length > 16) throw new Error("智能表图表或流程超出上限");
+  const deletedRecords = asArray(table.deletedRecords === undefined ? [] : table.deletedRecords, "deletedRecords").map(item => {
+    const entry = asRecord(item, "deletedRecord");
+    assertKnownKeys(entry, ["row", "revision"], "deletedRecord");
+    const row = asNonNegativeInteger(entry.row, "row"), revision = asNonNegativeInteger(entry.revision, "revision");
+    if (!row || row >= 1048576 || !revision || !Number.isSafeInteger(revision)) throw new Error("回收站记录位置无效");
+    return { row, revision };
+  });
+  if (deletedRecords.length > 1000 || new Set(deletedRecords.map(r => r.revision + "/" + r.row)).size !== deletedRecords.length)
+    throw new Error("回收站记录过多或重复");
+  return {version:1, fields, views, announcement, ...(deletedRecords.length ? {deletedRecords} : {}), ...(dashboard.length ? {dashboard} : {}), ...(automations.length ? {automations} : {})};
+}
+
+// Same wire format as oo_schema::SmartRelation. Row 0 is the header.
+export function smartRelation(value: unknown) {
+  if (typeof value !== "string") return null;
+  const parts = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})@([1-9]\d*):(0|[1-9]\d*):([1-9]\d*)$/.exec(value);
+  if (!parts) return null;
+  const [, book, rev, index, record] = parts;
+  const revision = Number(rev), sheet = Number(index), row = Number(record);
+  if (!Number.isSafeInteger(revision) || sheet >= 65536 || row >= 1048576) return null;
+  return { book: book!, revision, sheet, row };
+}
+
+export function validSmartValue(field: SmartField, value: unknown): boolean {
+  switch (field.kind) {
+    case "checkbox": return typeof value === "boolean";
+    case "text": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "member": return typeof value === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(value);
+    case "relation": return !!smartRelation(value);
+    case "multiSelect": {
+      if (typeof value !== "string") return false;
+      const values = value.split(",");
+      return new Set(values).size === values.length && values.every(v => field.options.includes(v));
+    }
+    case "select": return typeof value === "string" && field.options.includes(value);
+    case "image": return typeof value === "string" && value.length <= 524311 && /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(value);
+    case "date": return typeof value === "string" && /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) &&
+      Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
+  }
+}
+
+function validateSmartRecords(sheet: SheetModel) {
+  const {fields} = sheet.metadata.smartTable!;
+  let headers = 0;
+  for (const c of sheet.cells) {
+    if (c.row >= 1_048_576 || c.formula != null) throw new Error("智能表行号或公式无效");
+    if (c.value == null) continue;
+    const field = fields[c.column];
+    if (!field || (c.row === 0 ? c.value !== field.name : !validSmartValue(field, c.value))) throw new Error("智能表列内容无效");
+    if (!c.row) headers++;
+  }
+  if (headers !== fields.length || sheet.metadata.mergedRanges.length || sheet.metadata.pivots?.length)
+    throw new Error("智能表表头或区域无效");
+}
+
 function parseSheetMetadata(value: unknown, name: string): SheetMetadata {
   if (value === undefined || value === null) return defaultSheetMetadata();
   const record = asRecord(value, name);
@@ -1866,12 +2703,60 @@ function parseSheetMetadata(value: unknown, name: string): SheetMetadata {
   const rowCount = record.rowCount === undefined || record.rowCount === null ? null : asNonNegativeInteger(record.rowCount, `${name}.rowCount`);
   const columnCount = record.columnCount === undefined || record.columnCount === null ? null : asNonNegativeInteger(record.columnCount, `${name}.columnCount`);
   if (rowCount !== null && freeze.rows > rowCount || columnCount !== null && freeze.columns > columnCount) throw new Error(`${name}.freeze 超出 worksheet 边界`);
+  const pivots = asArray(record.pivots === undefined ? [] : record.pivots, name + ".pivots").map((v, i) => parsePivot(v, name + ".pivots[" + i + "]"));
+  const chartIds = new Set<string>();
+  const charts = asArray(record.charts === undefined ? [] : record.charts, `${name}.charts`).map((item, index): SpreadsheetChart => {
+    const path = `${name}.charts[${index}]`;
+    const chart = asRecord(item, path);
+    assertKnownKeys(chart, ["id", "title", "type", "range", "seriesInRows", "showLegend", "showDataLabels", "frame"], path);
+    const id = asNonEmptyString(chart.id, `${path}.id`);
+    if (chartIds.has(id)) throw new Error(`${path}.id 重复`);
+    chartIds.add(id);
+    const type = chart.type;
+    if (type !== "column" && type !== "bar" && type !== "line" && type !== "area" && type !== "pie" && type !== "donut" && type !== "scatter") {
+      throw new Error(`${path}.type 无效`);
+    }
+    const range = parseGridRange(chart.range, `${path}.range`);
+    if (range.endRow >= 1_048_576 || range.endColumn >= 16_384) throw new Error(`${path}.range 超出工作表边界`);
+    let frame: SpreadsheetChartFrame | undefined;
+    if (chart.frame != null) {
+      const box = asRecord(chart.frame, `${path}.frame`);
+      assertKnownKeys(box, ["x", "y", "width", "height"], `${path}.frame`);
+      const x = asNonNegativeInteger(box.x, `${path}.frame.x`);
+      const y = asNonNegativeInteger(box.y, `${path}.frame.y`);
+      const width = asNonNegativeInteger(box.width, `${path}.frame.width`);
+      const height = asNonNegativeInteger(box.height, `${path}.frame.height`);
+      if (x > 16_000_000 || y > 32_000_000 || width < 200 || width > 4096 || height < 128 || height > 4096) {
+        throw new Error(`${path}.frame 图表位置或尺寸超出边界`);
+      }
+      frame = { x, y, width, height };
+    }
+    return {
+      ...(frame && { frame }),
+      id, type, range, title: asString(chart.title, `${path}.title`),
+      seriesInRows: asBoolean(chart.seriesInRows, `${path}.seriesInRows`),
+      showLegend: asBoolean(chart.showLegend, `${path}.showLegend`),
+      showDataLabels: asBoolean(chart.showDataLabels, `${path}.showDataLabels`),
+    };
+  });
   const mergedRanges = parseRanges(record.mergedRanges, `${name}.mergedRanges`);
   const conditionalFormats = asArray(record.conditionalFormats ?? [], `${name}.conditionalFormats`).map((item, index) => parseConditionalFormat(item, `${name}.conditionalFormats[${index}]`));
   const dataValidations = asArray(record.dataValidations ?? [], `${name}.dataValidations`).map((item, index) => parseDataValidation(item, `${name}.dataValidations[${index}]`));
   const autoFilter = record.autoFilter === undefined || record.autoFilter === null ? null : parseFilter(record.autoFilter, `${name}.autoFilter`);
   const sort = record.sort === undefined || record.sort === null ? null : parseSort(record.sort, `${name}.sort`);
   const media = asArray(record.media ?? [], `${name}.media`).map((item, index) => parseMedia(item, `${name}.media[${index}]`));
+  const mediaIds = new Set<string>(), anchors = new Set<string>();
+  for (const item of media) {
+    if (mediaIds.has(item.id)) throw new Error(`${name}.media 标识重复`);
+    mediaIds.add(item.id);
+    if (item.relationship === "floatingImage") continue;
+    const { startRow: row, startColumn: column } = item.anchor;
+    if (mergedRanges.some(r => row >= r.startRow && row <= r.endRow && column >= r.startColumn && column <= r.endColumn
+      && (row !== r.startRow || column !== r.startColumn))) throw new Error(`${name}.media 位于合并区域内部`);
+    const key = row + ":" + column;
+    if (anchors.has(key)) throw new Error(`${name}.media 单元格重复`);
+    anchors.add(key);
+  }
   const seenRows = new Set<number>();
   const rowLayout = asArray(record.rowLayout ?? [], `${name}.rowLayout`).map((item, index): SheetRowLayout => {
     const entry = asRecord(item, `${name}.rowLayout[${index}]`);
@@ -1881,7 +2766,7 @@ function parseSheetMetadata(value: unknown, name: string): SheetMetadata {
     seenRows.add(row);
     return { row, height: height as number | null, hidden: entry.hidden === true };
   });
-  return { visibility, rowCount, columnCount, freeze, autoFilter, sort, conditionalFormats, dataValidations, mergedRanges, media, ...(rowLayout.length ? { rowLayout } : {}) };
+  return { ...(record.smartTable == null ? {} : {smartTable: parseSmartTable(record.smartTable)}), visibility, rowCount, columnCount, freeze, autoFilter, sort, conditionalFormats, dataValidations, mergedRanges, media, ...(pivots.length ? { pivots } : {}), ...(charts.length ? { charts } : {}), ...(rowLayout.length ? { rowLayout } : {}) };
 }
 
 function defaultSheetMetadata(): SheetMetadata {
@@ -1961,7 +2846,7 @@ function parseDataValidation(value: unknown, name: string): DataValidationRule {
   let parsed: DataValidationKind;
   if (type === "list") parsed = { type: "list", value: asArray(kind.value, `${name}.kind.value`).map((item, index) => asString(item, `${name}.kind.value[${index}]`)) };
   else if (type === "wholeNumber" || type === "decimal") { const data = asRecord(kind.value, `${name}.kind.value`); parsed = { type, value: { min: asFiniteNumber(data.min, `${name}.kind.value.min`), max: asFiniteNumber(data.max, `${name}.kind.value.max`) } } as DataValidationKind; }
-  else if (type === "date") { const data = asRecord(kind.value, `${name}.kind.value`); parsed = { type: "date", value: { minSerial: asFiniteNumber(data.minSerial, `${name}.kind.value.minSerial`), maxSerial: asFiniteNumber(data.maxSerial, `${name}.kind.value.maxSerial`) } }; }
+  else if (type === "date") { const data = asRecord(kind.value, `${name}.kind.value`); parsed = { type: "date", value: { min_serial: asFiniteNumber(data.min_serial, `${name}.kind.value.min_serial`), max_serial: asFiniteNumber(data.max_serial, `${name}.kind.value.max_serial`) } }; }
   else if (type === "customFormula") parsed = { type: "customFormula", value: asString(kind.value, `${name}.kind.value`) };
   else throw new Error(`${name}.kind.type 无效`);
   return { id: asNonEmptyString(record.id, `${name}.id`), range: parseGridRange(record.range, `${name}.range`), kind: parsed, allowBlank: record.allowBlank === undefined ? false : asBoolean(record.allowBlank, `${name}.allowBlank`), errorMessage: record.errorMessage === undefined || record.errorMessage === null ? null : asString(record.errorMessage, `${name}.errorMessage`) };
@@ -2007,7 +2892,20 @@ export function parseCellStyle(value: unknown, name: string): CellStyle {
 
 function parseMedia(value: unknown, name: string): SheetMedia {
   const record = asRecord(value, name);
-  return { id: asNonEmptyString(record.id, `${name}.id`), relationship: asNonEmptyString(record.relationship, `${name}.relationship`), contentType: asNonEmptyString(record.contentType, `${name}.contentType`), target: asNonEmptyString(record.target, `${name}.target`), anchor: parseGridRange(record.anchor, `${name}.anchor`) };
+  const { relationship } = record;
+  const target = asNonEmptyString(record.target, `${name}.target`);
+  const contentType = asNonEmptyString(record.contentType, `${name}.contentType`);
+  const anchor = parseGridRange(record.anchor, `${name}.anchor`);
+  if (relationship !== "cellImage" && relationship !== "floatingImage" && relationship !== "attachment")
+    throw new Error(`${name}.relationship 不支持`);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(target) || new TextEncoder().encode(contentType).length > 255 ||
+      /[\p{Cc}]/u.test(contentType) || !contentType.trim() ||
+      (relationship !== "attachment" && !/^image\/(png|jpeg|gif|webp)$/.test(contentType)))
+    throw new Error(`${name} 资源标识或类型无效`);
+  if (anchor.endRow >= 1_048_576 || anchor.endColumn >= 16_384 ||
+      (relationship !== "floatingImage" && (anchor.startRow !== anchor.endRow || anchor.startColumn !== anchor.endColumn)))
+    throw new Error(`${name}.anchor 无效`);
+  return { id: asNonEmptyString(record.id, `${name}.id`), relationship, target, contentType, anchor };
 }
 
 function parseMindmapModel(value: unknown): MindmapModel {
@@ -2247,6 +3145,63 @@ function validateMindmapParents(nodes: MindmapNode[]): void {
   for (const node of nodes) visit(node.id);
 }
 
+export type WhiteboardTopic = SceneElement & { typeId: "whiteboard.topic"; attrs: { text: string; locked?: boolean } };
+export type TopicPlacement = { type: "root"; x: number; y: number } | { type: "child" | "sibling"; anchor: string };
+
+export function isWhiteboardTopic(el: SceneElement): el is WhiteboardTopic {
+  return el.typeId === "whiteboard.topic";
+}
+
+export type WhiteboardCard =
+  | { typeId: "whiteboard.link"; attrs: { href: string; title: string; locked?: boolean } }
+  | { typeId: "whiteboard.artifact"; attrs: { targetId: string; locked?: boolean } }
+  | { typeId: "whiteboard.attachment"; attrs: { assetId: string; fileName: string; size: number; locked?: boolean } };
+
+export const whiteboardWebLink = webLink;
+
+export function isWhiteboardCard(el: SceneElement): el is SceneElement & WhiteboardCard {
+  return el.typeId === "whiteboard.link" || el.typeId === "whiteboard.artifact" || el.typeId === "whiteboard.attachment";
+}
+
+function validateWhiteboardCard(el: SceneElement) {
+  if (!isWhiteboardCard(el)) return;
+  const id = (s: unknown) => typeof s === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
+  const label = (s: unknown) => typeof s === "string" && s.trim() && Array.from(s).length <= 255 && !/\p{Cc}/u.test(s);
+  const only = (...keys: string[]) => Object.keys(el.attrs).every(key => key === "locked" || keys.includes(key));
+  const valid = el.typeId === "whiteboard.link"
+    ? only("href", "title") && label(el.attrs.title) && typeof el.attrs.href === "string" && whiteboardWebLink(el.attrs.href)
+    : el.typeId === "whiteboard.artifact"
+      ? only("targetId") && id(el.attrs.targetId)
+      : only("assetId", "size", "fileName") && id(el.attrs.assetId) && label(el.attrs.fileName)
+        && ![".", ".."].includes(el.attrs.fileName) && !/[/\\]/.test(el.attrs.fileName)
+        && Number.isSafeInteger(el.attrs.size) && el.attrs.size > 0;
+  if (!valid || el.children.length || (el.attrs.locked !== undefined && typeof el.attrs.locked !== "boolean")) {
+    throw new Error("白板卡片的内容或引用无效");
+  }
+}
+
+export type DiagramFrame =
+  | {kind:"page"; grid:"none"|"dots"|"squares"}
+  | {kind:"pool"; vertical:boolean; lanes:string[]};
+
+export function diagramFrame(el: SceneElement): DiagramFrame | undefined {
+  if(el.typeId !== "whiteboard.frame" || el.attrs.diagram === undefined) return undefined;
+  const d = asRecord(el.attrs.diagram, "diagram"), t = el.transform;
+  if(t.width < 180 || t.width > 8192 || t.height < 128 || t.height > 8192 || t.rotation !== 0)
+    throw new Error("流程图尺寸或旋转角度无效");
+  if(d.kind === "page"){
+    assertKnownKeys(d,["kind","grid"],"diagram");
+    if(d.grid !== "none" && d.grid !== "dots" && d.grid !== "squares") throw new Error("页面网格无效");
+    return {kind:d.kind,grid:d.grid};
+  }
+  if(d.kind !== "pool") throw new Error("流程图分区类型无效");
+  assertKnownKeys(d,["kind","vertical","lanes"],"diagram");
+  const lanes = asStringArray(d.lanes,"lanes"), vertical = asBoolean(d.vertical,"vertical");
+  if(!lanes.length || lanes.length>32 || lanes.some(s=>!s.trim() || [...s].length>48) ||
+      (vertical?t.width:t.height)<48*lanes.length) throw new Error("泳道设置无效");
+  return {kind:d.kind,vertical,lanes};
+}
+
 function parseWhiteboardModel(value: unknown): WhiteboardModel {
   const record = asRecord(value, "whiteboard data");
   const cameraRecord = asRecord(record.camera, "whiteboard camera");
@@ -2256,10 +3211,28 @@ function parseWhiteboardModel(value: unknown): WhiteboardModel {
     scale: asFiniteNumber(cameraRecord.scale, "whiteboard camera.scale"),
   };
   if (camera.scale <= 0) throw new Error("whiteboard camera.scale 必须大于 0");
-  return {
-    elements: parseSceneElements(record.elements, "whiteboard elements"),
-    camera,
-  };
+  const elements = parseSceneElements(record.elements, "whiteboard elements");
+  elements.forEach(validateWhiteboardCard);
+  if (elements.some(el=>el.typeId==="whiteboard.pdf")) {
+    const pages=elements[0]?.attrs.pages;
+    if(elements.length!==1 || elements[0]!.children.length || typeof pages!=="number" || !Number.isSafeInteger(pages) || pages<1 || pages>2000)
+      throw new Error("PDF 页面信息无效");
+  }
+  for (const el of elements) {
+    diagramFrame(el);
+    if (el.typeId === "whiteboard.shape" && el.attrs.textInset !== undefined) {
+      const n = asFiniteNumber(el.attrs.textInset, "图形文字边距");
+      if(n < 0 || n > 64) throw new Error("图形文字边距无效");
+    }
+  }
+  const topics = new Set(elements.filter(isWhiteboardTopic).map(el => el.id));
+  for (const el of elements) {
+    if (el.children.some(id => topics.has(id) !== isWhiteboardTopic(el))) throw new Error("白板脑图分支只能连接脑图节点");
+    if (isWhiteboardTopic(el) && (typeof el.attrs.text !== "string" ||
+      (el.attrs.locked !== undefined && typeof el.attrs.locked !== "boolean") ||
+      Object.keys(el.attrs).some(key => key !== "text" && key !== "locked"))) throw new Error("白板脑图节点属性无效");
+  }
+  return { elements, camera };
 }
 
 function parseSceneElements(value: unknown, name: string): SceneElement[] {
@@ -2291,11 +3264,14 @@ function parseSceneElements(value: unknown, name: string): SceneElement[] {
     } satisfies SceneElement;
   });
   const byId = new Map(elements.map((element) => [element.id, element]));
+  const owners = new Set<string>();
   for (const element of elements) {
     const children = new Set<string>();
     for (const child of element.children) {
       if (children.has(child)) throw new Error(`scene element 子节点重复：${child}`);
       children.add(child);
+      if (owners.has(child)) throw new Error(`scene element 有多个父节点：${child}`);
+      owners.add(child);
       if (!byId.has(child)) throw new Error(`scene element 引用了不存在的子节点：${child}`);
     }
   }
@@ -2450,7 +3426,18 @@ export function parseDocumentReferences(value: unknown): DocumentReferences {
   const ids = new Set<string>(); const names = new Set<string>(); const generated = new Set<string>();
   const base = (raw: unknown, keys: string[], isGenerated = false) => { const row = asRecord(raw, "reference"); assertKnownKeys(row, keys, "reference"); const id = referenceId(row.id), blockId = referenceId(row.blockId); if (ids.has(id) || (isGenerated && generated.has(blockId))) throw new Error("引用 id 或生成段落重复"); ids.add(id); if (isGenerated) generated.add(blockId); return { row, id, blockId }; };
   const bookmarks = asArray(row.bookmarks, "bookmarks").map(raw => { const { row, id, blockId } = base(raw, ["id", "name", "blockId"]); const name = asNonEmptyString(row.name, "bookmark.name"); if (!name.trim() || Array.from(name).length > 256 || names.has(name.trim())) throw new Error("书签名称无效或重复"); names.add(name.trim()); return { id, name, blockId }; });
-  const captions = asArray(row.captions, "captions").map(raw => { const { row, id, blockId } = base(raw, ["id", "targetBlockId", "blockId", "label"], true); const targetBlockId = referenceId(row.targetBlockId); const label = asNonEmptyString(row.label, "caption.label"); if (!label.trim() || Array.from(label).length > 64 || targetBlockId === blockId) throw new Error("题注无效"); return { id, targetBlockId, blockId, label }; });
+  const captions = asArray(row.captions, "captions").map(raw => { const { row, id, blockId } = base(raw, ["id", "targetBlockId", "blockId", "label", "chapterLevel", "chapterSeparator", "hideLabel"], true); const targetBlockId = referenceId(row.targetBlockId); const label = asNonEmptyString(row.label, "caption.label"); if (!label.trim() || Array.from(label).length > 64 || targetBlockId === blockId) throw new Error("题注无效"); const caption: DocumentCaption = { id, targetBlockId, blockId, label };
+    if (row.hideLabel !== undefined) caption.hideLabel = asBoolean(row.hideLabel, "hideLabel");
+    if (row.chapterLevel != null) {
+      caption.chapterLevel = asPositiveInteger(row.chapterLevel, "chapterLevel");
+      if (caption.chapterLevel > 9) throw new Error("题注章节级别无效");
+    }
+    if (row.chapterSeparator != null) {
+      caption.chapterSeparator = asString(row.chapterSeparator, "chapterSeparator");
+      if (!caption.chapterLevel || !["-", ".", ":", "—", "–"].includes(caption.chapterSeparator)) throw new Error("题注章节分隔符无效");
+    }
+    return caption;
+  });
   const crossReferences = asArray(row.crossReferences, "crossReferences").map((raw): DocumentCrossReference => { const { row, id, blockId } = base(raw, ["id", "blockId", "targetId", "display"], true); if (!["text", "number", "labelAndNumber"].includes(String(row.display))) throw new Error("交叉引用显示方式无效"); return { id, blockId, targetId: referenceId(row.targetId), display: row.display as ReferenceDisplay }; });
   if (ids.size > 10000) throw new Error("文档引用过多"); return { bookmarks, captions, crossReferences };
 }

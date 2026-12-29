@@ -2,6 +2,7 @@
 import type { DocumentPrintProjection } from "@open-office/schema/api";
 import { describe, expect, it } from "vitest";
 import { defaultImageTransform, type DocumentBlock, type DocumentModel } from "@open-office/schema/artifact";
+import { currentToc, readTocSettings } from "../src/runtime/tocSettings.js";
 import { projectDocumentContent, projectPrintSection } from "../src/interaction/documentSelection.js";
 
 const paragraph = (id: string, text = id): DocumentBlock => ({
@@ -16,6 +17,39 @@ const model = (root: string[], blocks: DocumentBlock[]): DocumentModel => ({
 const assetUrl = (id: string) => `/assets/${id}`;
 
 describe("read-only print section", () => {
+  it("projects the complete outline across sections, keeps active settings independent and escapes titles", () => {
+    const toc = (id: string, raw: unknown): DocumentBlock => ({ ...paragraph(id), kind: { type: "extension", typeId: "oo.toc" },
+      content: null, data: { type: "extension", data: { typeId: "oo.toc", raw } } });
+    const front = toc("front", { title: "<目录>", maxLevel: 2, showPageNumbers: false });
+    const other = toc("other", {});
+    const heading = (id: string, level: number): DocumentBlock => ({ ...paragraph(id), kind: { type: "heading", level } });
+    const group = heading("Part 1", 1);
+    group.children.push("A#B");
+    const doc = model(["front", group.id, "omit", "other"], [other, heading("omit", 3), heading("A#B", 2), group, front]);
+    const before = JSON.stringify(doc);
+    expect(currentToc(doc, group.id)).toBe(front);
+    expect(currentToc(doc, other.id)).toBe(other);
+    const flow = projectPrintSection(doc, ["front"], assetUrl, false, []);
+    expect(flow.textContent).toBe("<目录>Part 1A#B");
+    expect(flow.querySelectorAll("a")).toHaveLength(2);
+    expect(flow.querySelector("a[href], [data-toc-number]")).toBeNull();
+    const viewer = projectDocumentContent(doc, assetUrl).container;
+    expect(viewer.querySelector("p")?.innerHTML).toBe("&lt;目录&gt;");
+    expect(viewer.querySelectorAll("a")).toHaveLength(5);
+    expect(viewer.querySelectorAll("[id]")).toHaveLength(3);
+    for (const link of viewer.querySelectorAll("a")) {
+      expect([...viewer.querySelectorAll("[id]")].find(node => node.id === decodeURIComponent(link.hash.slice(1)))?.textContent).toBe(link.textContent);
+    }
+    expect(JSON.stringify(doc)).toBe(before);
+  });
+
+  it("falls back safely for malformed directory hints", () => {
+    const defaults = { title: "文档目录", maxLevel: 9, indent: true, showPageNumbers: true };
+    for (const raw of [null, [], { title: "  ", maxLevel: 10, indent: 0 }, { title: "x".repeat(49), maxLevel: 1.5, showPageNumbers: "false" }]) {
+      expect(readTocSettings(raw)).toEqual(defaults);
+    }
+  });
+
   it("uses the canonical section roots, preserving descendant order, list numbering and page controls", () => {
     const a = paragraph("a");
     const b = paragraph("b");
@@ -104,4 +138,21 @@ describe("read-only print section", () => {
     expect(viewer.querySelector("#reference-bookmark")).not.toBeNull();
     expect(viewer.querySelector("a")?.href).toBe("https://example.com/");
   });
+});
+
+it("keeps deep heading semantics and named defaults in print and clipboard HTML", async () => {
+  const { parseRichClipboard, containsParagraphStyles } = await import("../src/interaction/richClipboard.js");
+  const heading = paragraph("heading");
+  heading.kind = { type: "heading", level: 9 };
+  const title = paragraph("title");
+  title.presentation.namedStyle = { name: "AgentBuffTitle" };
+  const doc = model(["title", "heading"], [title, heading]);
+  const preview = projectPrintSection(doc, doc.root, assetUrl, true, []);
+  expect(preview.querySelector("h6[aria-level='9']")?.textContent).toBe("heading");
+  expect(preview.querySelector("p")?.style.fontSize).toBe("24pt");
+  const html = projectDocumentContent(doc, assetUrl, doc, true).container.innerHTML;
+  expect(containsParagraphStyles(html)).toBe(true);
+  const blocks = await parseRichClipboard(html + '<p data-agentbuff-style="untrusted">third</p>', async () => "unused", () => "id");
+  expect(blocks.map(b => b.kind)).toEqual([title.kind, heading.kind, title.kind]);
+  expect(blocks.map(b => b.presentation.namedStyle)).toEqual([title.presentation.namedStyle, null, null]);
 });

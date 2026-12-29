@@ -1,3 +1,4 @@
+import { continueAfterBlock } from "../behaviors/blockContinuation.js";
 import { DocumentPrintContext } from "../../runtime/documentOutput.js";
 import { useCallback, useContext, useDeferredValue, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 
@@ -224,6 +225,14 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
           options={CODE_LANGUAGES.map((language) => ({ value: language.id, label: language.label }))}
           onValueChange={(language) => updateConfig({ language })}
         />
+        {!printing && !session.state.editingLocked && (
+          <button type="button" className="code-block__tool code-block__tool--continue"
+            aria-label="在此块下方继续正文" title="在代码块下方继续正文（⌘ / Ctrl + Enter）"
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => continueAfterBlock(session, block.id)}>
+            <span aria-hidden="true">↵</span> 继续正文
+          </button>
+        )}
         <button className="code-block__tool code-block__tool--copy" type="button" onClick={() => void copy()} aria-label="复制代码" title={copied ? "已复制" : "复制代码"}>
           <Icon name={copied ? "check" : "copy"} />
           <span className="sr-only">{copied ? "已复制" : "复制代码"}</span>
@@ -275,10 +284,13 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
             className="code-block__textarea"
             defaultValue={source}
             aria-label="代码内容"
+            aria-description="回车在代码内换行，末尾按下方向键或按 Ctrl / ⌘ + Enter 在下方继续正文"
+            readOnly={session.state.editingLocked}
+            onFocus={() => session.setActiveBlock(block.id)}
             spellCheck={false}
             wrap={config.wrap ? "soft" : "off"}
             onInput={() => commitSource(true)}
-            onBlur={() => void session.save()}
+            onBlur={() => void session.save("blur")}
             onScroll={(event) => {
               const target = event.currentTarget;
               const highlight = target.parentElement?.querySelector<HTMLElement>(".code-block__highlight");
@@ -286,9 +298,20 @@ export function CodeBlockView({ block, session }: { block: DocumentBlock; sessio
               if (gutterRef.current) gutterRef.current.scrollTop = target.scrollTop;
             }}
             onKeyDown={(event) => {
-              if (event.key !== "Tab") return;
-              event.preventDefault();
+              if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+                || session.state.editingLocked || event.shiftKey || event.altKey) return;
               const element = event.currentTarget;
+              const mod = event.metaKey || event.ctrlKey;
+              const down = !mod && event.key === "ArrowDown" && element.selectionStart === element.value.length;
+              if (down || (mod && event.key === "Enter")) {
+                event.preventDefault();
+                if (event.repeat) return;
+                commitSource();
+                continueAfterBlock(session, block.id, down ? "down" : "line");
+                return;
+              }
+              if (event.key !== "Tab" || mod) return;
+              event.preventDefault();
               const indentation = indentText(config);
               const start = element.selectionStart;
               const end = element.selectionEnd;

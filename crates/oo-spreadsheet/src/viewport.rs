@@ -90,24 +90,72 @@ pub struct SparseGridViewport {
     pub materialized_cell_count: usize,
 }
 
+// A row-major sheet can be read in O(window) without scanning every row
+// before the viewport. The last cell suggests a stride, never proves it.
+// Verify every requested coordinate before using the candidate offsets.
+fn dense_window(cells: &[CellModel], viewport: GridViewport) -> Option<Vec<&CellModel>> {
+    let last = cells.last()?;
+    let width = last.column.checked_add(1)? as usize;
+    let height = last.row.checked_add(1)? as usize;
+    if width.checked_mul(height)? != cells.len()
+        || viewport.end_column as usize > width
+        || viewport.end_row as usize > height
+    {
+        return None;
+    }
+    let mut window = Vec::with_capacity(viewport.cell_count().min(4096) as usize);
+    for row in viewport.start_row..viewport.end_row {
+        let start = row as usize * width;
+        let slice =
+            &cells[start + viewport.start_column as usize..start + viewport.end_column as usize];
+        for (col, cell) in (viewport.start_column..viewport.end_column).zip(slice) {
+            if (cell.row, cell.column) != (row, col) {
+                return None;
+            }
+            window.push(cell);
+        }
+    }
+    Some(window)
+}
+
 impl SparseGridViewport {
     pub fn project(
         model: &SpreadsheetModel,
         sheet_id: &str,
         viewport: GridViewport,
     ) -> Result<Self, ViewportError> {
+        if viewport.start_row >= viewport.end_row || viewport.start_column >= viewport.end_column {
+            return Err(ViewportError::EmptyRange);
+        }
         let sheet = model
             .sheets
             .iter()
             .find(|sheet| sheet.id == sheet_id)
             .ok_or_else(|| ViewportError::MissingSheet(sheet_id.into()))?;
-        let mut cells = sheet
-            .cells
-            .iter()
-            .filter(|cell| viewport.contains(cell.row, cell.column))
+        let matches = dense_window(&sheet.cells, viewport).unwrap_or_else(|| {
+            // Coordinates are unique in a validated sheet. Stop once every
+            // requested position has been found, even if more rows follow. Sparse
+            // and imported sheets may be unordered, so never stop on row alone.
+            let area = viewport.cell_count();
+            let reserve = area.min(4096).min(sheet.cells.len() as u64) as usize;
+            let mut matches = Vec::with_capacity(reserve);
+            for cell in &sheet.cells {
+                if viewport.contains(cell.row, cell.column) {
+                    matches.push(cell);
+                    if matches.len() as u64 == area {
+                        break;
+                    }
+                }
+            }
+            // Sort references, not cloned values and styles. The exact length
+            // avoids reallocating the much larger projected cell array.
+            matches.sort_unstable_by_key(|cell| (cell.row, cell.column));
+            matches
+        });
+        let cells = matches
+            .into_iter()
             .map(|cell| ViewportCell::from_cell(sheet_id, cell))
             .collect::<Vec<_>>();
-        cells.sort_by_key(|cell| (cell.address.row, cell.address.column));
         let materialized_cell_count = cells.len();
         Ok(Self {
             sheet_id: sheet_id.into(),
@@ -167,6 +215,39 @@ mod tests {
     }
 
     #[test]
+    fn imported_cells_after_out_of_window_rows_still_project_in_grid_order() {
+        let model = SpreadsheetModel {
+            sheets: vec![SheetModel {
+                id: "sheet-1".into(),
+                name: "Sheet 1".into(),
+                cells: [(3, 1), (6, 1), (2, 1), (2, 0), (3, 0), (8, 0)]
+                    .into_iter()
+                    .map(|(row, column)| CellModel {
+                        row,
+                        column,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for end in [2, 3] {
+            let grid = GridViewport::new(2, 4, 0, end).unwrap();
+            let projection = SparseGridViewport::project(&model, "sheet-1", grid).unwrap();
+            assert_eq!(projection.is_sparse(), end == 3);
+            assert_eq!(
+                projection
+                    .cells
+                    .iter()
+                    .map(|c| (c.address.row, c.address.column))
+                    .collect::<Vec<_>>(),
+                [(2, 0), (2, 1), (3, 0), (3, 1)]
+            );
+        }
+    }
+
+    #[test]
     fn rejects_empty_window_and_unknown_sheet() {
         assert_eq!(
             GridViewport::new(0, 0, 0, 1),
@@ -210,13 +291,35 @@ mod perf_bench {
         }
     }
 
-    /// R7 budget: 100k sparse cells with a 200x50 viewport must project only the
+    #[test]
+    fn local_shifts_and_import_order_cannot_fake_dense_offsets() {
+        let mut model = dense_model(4, 5);
+        let view = GridViewport::new(1, 3, 1, 4).unwrap();
+        let expected = SparseGridViewport::project(&model, "sheet-1", view).unwrap();
+        assert_eq!(expected.cells.len(), 6);
+        assert_eq!(expected.cells[0].value, Some(6.into()));
+        assert_eq!(expected.cells[5].value, Some(13.into()));
+        // Same last coordinate and length, but one of the window's cells is
+        // now before the first candidate row.
+        model.sheets[0].cells.swap(0, 13);
+        assert!(dense_window(&model.sheets[0].cells, view).is_none());
+        assert_eq!(
+            SparseGridViewport::project(&model, "sheet-1", view).unwrap(),
+            expected
+        );
+        model.sheets[0].cells[0].column += 2;
+        let sparse = SparseGridViewport::project(&model, "sheet-1", view).unwrap();
+        assert!(sparse.is_sparse());
+        assert_eq!(sparse.cells.len(), 5);
+    }
+
+    /// R7 budget: 100k cells with a 50x50 viewport must project only the
     /// in-window materialized cells (no DOM/JSON for empty regions).
     /// Runs in the regular test suite so the budget is enforced in CI.
     #[test]
     fn perf_viewport_projects_bounded_window() {
         let model = dense_model(200, 500); // 100k materialized cells
-        let viewport = GridViewport::new(40, 90, 20, 70).unwrap(); // 200x50 window
+        let viewport = GridViewport::new(40, 90, 20, 70).unwrap(); // 50x50 window
 
         let started = Instant::now();
         let projection = SparseGridViewport::project(&model, "sheet-1", viewport).unwrap();

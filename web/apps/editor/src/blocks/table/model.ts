@@ -1,3 +1,4 @@
+import { cellPlainText } from "./cellImages.js";
 import type { TableBlock, TableRange } from "@open-office/schema/artifact";
 
 /**
@@ -84,7 +85,7 @@ export interface TableFormatState {
   strikethrough: boolean;
   fontSize: number | null;
   textColor: string | null;
-  highlightColor: string | null;
+  shadingColor: string | null;
   fillColor: string | null;
   horizontalAlign: "left" | "center" | "right" | null;
   verticalAlign: "top" | "middle" | "bottom" | null;
@@ -325,7 +326,7 @@ export function tableSelectionFormatState(table: TableBlock, selection: TableSel
     strikethrough: booleanActive("strikethrough"),
     fontSize: typeof fontSizeValue === "number" ? fontSizeValue : null,
     textColor: commonString("color"),
-    highlightColor: commonString("highlight"),
+    shadingColor: commonString("shading"),
     fillColor: styleValues("fillColor"),
     horizontalAlign: styleValues("horizontalAlign"),
     verticalAlign: styleValues("verticalAlign"),
@@ -347,7 +348,7 @@ export function tableCellTextSelectionFormatState(
   if (!cell || selection.start >= selection.end) return null;
   const runs = cell.content.runs.filter((run) => run.end > selection.start && run.start < selection.end);
   const values = <K extends keyof typeof runs[number]["style"]>(key: K) => runs.map((run) => run.style[key]);
-  const commonString = (key: "color" | "highlight") => {
+  const commonString = (key: "color" | "shading") => {
     const value = commonValue(values(key));
     return typeof value === "string" ? value : null;
   };
@@ -359,7 +360,7 @@ export function tableCellTextSelectionFormatState(
     strikethrough: runs.length > 0 && values("strikethrough").every((value) => value === true),
     fontSize: typeof fontSize === "number" ? fontSize : null,
     textColor: commonString("color"),
-    highlightColor: commonString("highlight"),
+    shadingColor: commonString("shading"),
     fillColor: cell.style?.fillColor ?? null,
     horizontalAlign: cell.style?.horizontalAlign ?? null,
     verticalAlign: cell.style?.verticalAlign ?? null,
@@ -420,6 +421,16 @@ export function tableAxisSpan(table: TableBlock, selection: TableSelection, axis
   }
   const bounds = range && indexBounds(table, range);
   return bounds ? axis === "row" ? bounds.rows : bounds.columns : null;
+}
+
+export function tableInnerEdges(table: TableBlock, selection: TableSelection) {
+  if (mergedRangeForSelection(table, selection)) return { horizontal: false, vertical: false };
+  const rows = tableAxisSpan(table, selection, "row");
+  const columns = tableAxisSpan(table, selection, "column");
+  return {
+    horizontal: !!rows && rows[1] > rows[0],
+    vertical: !!columns && columns[1] > columns[0],
+  };
 }
 
 export function rowIndexForSelection(table: TableBlock, selection: TableSelection): number | null {
@@ -505,11 +516,12 @@ export function tableBoundaryCrossesMerge(
 
 export function tableSelectionText(table: TableBlock, selection: TableSelection): string {
   if (selection.kind === "cell") {
-    return table.rows.find((row) => row.id === selection.rowId)?.cells.find((cell) => cell.id === selection.cellId)?.content.text ?? "";
+    const cell = table.rows.find((row) => row.id === selection.rowId)?.cells.find((cell) => cell.id === selection.cellId);
+    return cell ? cellPlainText(cell) : "";
   }
   if (selection.kind === "row") {
     const row = table.rows.find((candidate) => candidate.id === selection.id);
-    return row?.cells.map((cell) => quoteTableField(cell.content.text)).join("\t") ?? "";
+    return row?.cells.map((cell) => quoteTableField(cellPlainText(cell))).join("\t") ?? "";
   }
   if (selection.kind === "range") {
     const rowIndexes = [table.rows.findIndex((row) => row.id === selection.startRowId), table.rows.findIndex((row) => row.id === selection.endRowId)];
@@ -517,15 +529,15 @@ export function tableSelectionText(table: TableBlock, selection: TableSelection)
     if ([...rowIndexes, ...columnIndexes].some((index) => index < 0)) return "";
     const [fromRow, toRow] = rowIndexes[0] <= rowIndexes[1] ? rowIndexes : [rowIndexes[1], rowIndexes[0]];
     const [fromColumn, toColumn] = columnIndexes[0] <= columnIndexes[1] ? columnIndexes : [columnIndexes[1], columnIndexes[0]];
-    return table.rows.slice(fromRow, toRow + 1).map((row) => row.cells.slice(fromColumn, toColumn + 1).map((cell) => quoteTableField(cell.content.text)).join("\t")).join("\n");
+    return table.rows.slice(fromRow, toRow + 1).map((row) => row.cells.slice(fromColumn, toColumn + 1).map((cell) => quoteTableField(cellPlainText(cell))).join("\t")).join("\n");
   }
   if (selection.kind === "column") {
     const columnIndex = table.columns.findIndex((column) => column.id === selection.id);
     return columnIndex < 0
       ? ""
-      : table.rows.map((row) => quoteTableField(row.cells[columnIndex]?.content.text ?? "")).join("\n");
+      : table.rows.map((row) => quoteTableField(row.cells[columnIndex] ? cellPlainText(row.cells[columnIndex]) : "")).join("\n");
   }
-  return table.rows.map((row) => row.cells.map((cell) => quoteTableField(cell.content.text)).join("\t")).join("\n");
+  return table.rows.map((row) => row.cells.map((cell) => quoteTableField(cellPlainText(cell))).join("\t")).join("\n");
 }
 
 function quoteTableField(text: string): string {

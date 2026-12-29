@@ -8,7 +8,7 @@ test("a failed mindmap text commit survives reload in the durable local queue", 
   const artifactId = (await response.json() as { id: string }).id;
   try {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact:true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("recoverable draft");
     await page.route("**/transactions", async route => {
@@ -24,6 +24,12 @@ test("a failed mindmap text commit survives reload in the durable local queue", 
     await page.reload();
     await expect(page.locator(".mindmap-node")).toContainText("recoverable draft");
     await expect(page.getByLabel("离线同步")).toContainText("保存在本机");
+    const downloads: string[] = [];
+    page.on("download", download => downloads.push(download.suggestedFilename()));
+    await page.getByRole("button",{name:"文件菜单"}).click();
+    await page.getByRole("menuitem",{name:"导出完整数据 (.json)"}).click();
+    await expect(page.getByText("最新更改尚未同步，请同步后再导出或打印")).toBeVisible();
+    expect(downloads).toEqual([]);
     await page.unroute("**/transactions");
     await page.getByRole("button", { name: "重试同步" }).click();
     await expect(page.getByLabel("离线同步")).toHaveCount(0);

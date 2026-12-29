@@ -1,3 +1,4 @@
+import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type Page } from "@playwright/test";
 import { deleteFixture } from "../support/fixtures.js";
 
@@ -38,6 +39,7 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await panel.getByRole("button", { name: "关闭查找替换" }).click();
     await page.getByTitle("撤销", { exact: true }).click();
     await expect(page.locator("[data-cell='1:0']")).toHaveText("apple");
+    checkedControl("表格", "开始", "查找");
   });
 
   test("table style gallery applies optional header column and alternating columns", async ({ page }) => {
@@ -54,6 +56,8 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await expect(page.locator("[data-cell='0:2']")).toHaveCSS("background-color", "rgb(255, 255, 255)");
     await page.reload();
     await expect(page.locator("[data-cell='0:1']")).toHaveCSS("background-color", "rgb(245, 237, 255)");
+    checkedControl("表格", "开始", "表格样式");
+    for (const label of ["标题行", "标题列", "紫色表格样式 · 隔列填充色"]) checkedControl("表格", "开始 · 表格样式", label);
   });
 
   test("applying a style activates a contextual tab and edits retain the original range", async ({ page }) => {
@@ -65,6 +69,7 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await expect(tab).toHaveAttribute("aria-selected", "true");
     const ribbon = page.getByRole("toolbar", { name: "表格样式", exact: true });
     await expect(ribbon.getByRole("button", { name: "蓝色表格样式", exact: true })).toHaveAttribute("aria-pressed", "true");
+    checkedControl("表格", "开始 · 表格样式", "蓝色表格样式");
     await page.screenshot({ path: "test-results/table-style-context.png" });
     await page.locator("[data-cell='1:1']").click();
     await ribbon.getByRole("button", { name: "绿色表格样式", exact: true }).click();
@@ -87,7 +92,8 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await page.getByTitle("条件格式", { exact: true }).click();
     await page.getByRole("button", { name: "突出显示单元格", exact: true }).click();
     expect(await page.locator(".ssr__wide-popup").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await page.getByLabel("条件类型").selectOption("lessThan");
+    await page.getByRole("combobox", { name: "条件类型" }).click();
+    await page.getByRole("option", { name: "小于", exact: true }).click();
     await page.getByLabel("小于", { exact: true }).fill("10");
     await page.getByRole("button", { name: "应用", exact: true }).click();
     await expect(page.locator("[data-cell='0:0']")).toHaveCSS("background-color", "rgb(255, 241, 240)");
@@ -102,6 +108,9 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await page.getByRole("menuitem", { name: "合并并居中", exact: true }).click();
     await expect(page.locator("[data-cell='3:0']")).toHaveCSS("width", "200px");
     await expect(page.locator("[data-cell='3:0']")).toHaveCSS("text-align", "center");
+    for (const label of ["条件格式", "合并选项"]) checkedControl("表格", "开始", label);
+    for (const label of ["突出显示单元格", "管理条件格式"]) checkedControl("表格", "开始 · 条件格式", label);
+    checkedControl("表格", "开始 · 合并选项", "合并并居中");
   });
 
   test("data ribbon persists column filters and enforces editable validation rules", async ({ page }) => {
@@ -110,7 +119,8 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await page.locator("[data-cell='2:0']").click({ modifiers: ["Shift"] });
     await page.getByRole("tab", { name: "数据", exact: true }).click();
     const ribbon = page.getByRole("toolbar", { name: "数据", exact: true });
-    await ribbon.getByLabel("筛选条件").selectOption("greaterThan");
+    await ribbon.getByRole("combobox", { name: "筛选条件" }).click();
+    await page.getByRole("option", { name: "大于", exact: true }).click();
     await ribbon.getByLabel("筛选值").fill("10");
     await ribbon.getByRole("button", { name: "应用筛选", exact: true }).click();
     await expect(page.locator("[data-cell='0:0']")).toHaveCount(0);
@@ -120,12 +130,13 @@ test.describe("Spreadsheet functional toolbar panels", () => {
 
     await page.locator("[data-cell='0:1']").click();
     await page.locator("[data-cell='1:1']").click({ modifiers: ["Shift"] });
-    await ribbon.getByLabel("验证类型").selectOption("wholeNumber");
+    await ribbon.getByRole("combobox", { name: "验证类型" }).click();
+    await page.getByRole("option", { name: "整数范围", exact: true }).click();
     await ribbon.getByLabel("最小值").fill("0");
     await ribbon.getByLabel("最大值").fill("10");
     await ribbon.getByLabel("错误提示").fill("请输入 0 到 10 的整数");
     await ribbon.getByRole("button", { name: "应用验证", exact: true }).click();
-    await expect(ribbon.getByLabel("现有数据验证")).toContainText("B1:B2 · wholeNumber");
+    await expect(ribbon.getByLabel("现有数据验证")).toContainText("B1:B2 · 整数范围");
 
     await page.locator("[data-cell='0:1']").dblclick();
     await page.locator("input.ss-grid__editor").fill("11");
@@ -134,8 +145,9 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await expect(page.locator("[data-cell='0:1']")).toHaveText("");
 
     await enter(page, 0, 1, "5");
-    await ribbon.getByRole("button", { name: "删除 B1:B2 · wholeNumber", exact: true }).click();
+    await ribbon.getByRole("button", { name: "删除 B1:B2 · 整数范围", exact: true }).click();
     await enter(page, 0, 1, "11");
+    for (const label of ["筛选条件", "筛选值", "应用筛选", "清除", "验证类型", "错误提示", "应用验证"]) checkedControl("表格", "数据", label);
   });
 
   test("formula projection covers lookup, text, statistics, financial, and typed unsupported errors", async ({ page }) => {
@@ -154,4 +166,45 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await formula(4, "=IFERROR(FOO(), 42)", "42");
     await formula(5, "=FOO()", "#unsupportedFunction");
   });
+
+  for (const [tab, menu] of [["开始", "冻结"], ["视图", "冻结窗格"]]) {
+    test(`${tab} freezes each axis, pins the selected corner across scrolling and reload, then unfreezes`, async ({ page, request }) => {
+      await enter(page, 0, 0, "固定内容");
+      const corner = page.locator('[data-cell="0:0"]');
+      await page.locator('[data-cell="2:2"]').click();
+      const ribbon = page.getByRole("toolbar", { name: tab, exact: true });
+      const open = () => page.getByRole("tab", { name: tab, exact: true }).click();
+      await open();
+      const check = async (rows: number, columns: number) => {
+        await expect.poll(async () => {
+          const result = await request.get(`http://127.0.0.1:8788/api/artifacts/${artifactId}/snapshot`);
+          return (await result.json()).artifact.payload.data.sheets[0].metadata.freeze;
+        }).toEqual({ rows, columns });
+        await expect(page.locator(".ss-grid__frozen-top")).toHaveCount(rows ? 1 : 0);
+        await expect(page.locator(".ss-grid__frozen-left")).toHaveCount(columns ? 1 : 0);
+        await expect(page.locator(".ss-grid__frozen-corner")).toHaveCount(rows && columns ? 1 : 0);
+      };
+      const choose = async (name: string, rows: number, columns: number) => {
+        await ribbon.getByRole("button", { name: menu, exact: true }).click();
+        await page.getByRole("menuitem", { name, exact: true }).click();
+        await check(rows, columns);
+        checkedControl("表格", tab + " · " + menu, name);
+      };
+      await choose("冻结首行", 1, 0);
+      await choose("冻结首列", 0, 1);
+      await choose("冻结至当前单元格", 2, 2);
+      await page.reload();
+      await check(2, 2);
+      await expect(corner).toHaveText("固定内容");
+      const original = await corner.boundingBox();
+      const viewport = page.locator(".ss-grid__viewport");
+      await viewport.evaluate(el => el.scrollTo(1200, 3200));
+      await expect.poll(() => viewport.evaluate(el => [el.scrollLeft, el.scrollTop])).toEqual([1200, 3200]);
+      await expect(corner).toHaveText("固定内容");
+      expect(await corner.boundingBox()).toEqual(original);
+      await open();
+      await choose("取消冻结", 0, 0);
+      checkedControl("表格", tab, menu);
+    });
+  }
 });

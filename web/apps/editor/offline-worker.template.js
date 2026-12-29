@@ -126,6 +126,8 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (!assetAllowed(url)) return;
+  // Downloads must check the active viewer and must never replace the cached app shell.
+  if (url.pathname.startsWith("/api/") && (request.cache === "no-store" || request.mode === "navigate")) return;
   const navigation = request.mode === "navigate";
   const key = navigation ? cacheKey("/") : cacheKey(url);
   const generation = cacheGeneration(key);

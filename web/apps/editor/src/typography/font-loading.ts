@@ -49,10 +49,15 @@ export function observeRenderedFonts(root: HTMLElement): () => void {
     scheduled = false;
     if (disposed) return;
     const values = new Set<string>();
+    // The picker registers previews on intersection. Scanning the entire
+    // catalog here would queue every stylesheet ahead of document saves.
+    const collect = (node: HTMLElement) => {
+      if (node.style.fontFamily && !node.hasAttribute("data-font-preview")) values.add(node.style.fontFamily);
+    };
     for (const node of pending) {
       if (!node.isConnected) continue;
-      if (node.style.fontFamily) values.add(node.style.fontFamily);
-      for (const child of node.querySelectorAll<HTMLElement>('[style*="font-family"]')) values.add(child.style.fontFamily);
+      collect(node);
+      for (const child of node.querySelectorAll<HTMLElement>('[style*="font-family"]')) collect(child);
     }
     pending.clear();
     for (const value of values) for (const family of value.split(',')) {

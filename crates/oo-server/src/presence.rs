@@ -26,6 +26,7 @@ const MAX_IDENTIFIER_BYTES: usize = 128;
 
 #[derive(Debug, Clone, Default)]
 pub struct PresenceStore {
+    pub(crate) slide_locks: crate::presentation_locks::SlideLocks,
     entries: HashMap<String, HashMap<String, PresenceEntry>>,
 }
 
@@ -98,6 +99,8 @@ pub struct ArtifactPresencePage {
     pub artifact_id: String,
     pub participants: Vec<ArtifactPresenceParticipant>,
     pub ttl_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slide_locks: Option<Vec<crate::presentation_locks::LockView>>,
 }
 
 /// `PUT /api/artifacts/{id}/presence/{sessionId}` updates one in-memory
@@ -150,15 +153,22 @@ pub(crate) async fn page(
     user: &CurrentUser,
     id: &str,
 ) -> Result<ArtifactPresencePage, AppError> {
-    let (_, artifact) = load_presence_artifact(state, user, id).await?;
-    Ok(current_page(state, id, &artifact).await)
+    let (meta, artifact) = load_presence_artifact(state, user, id).await?;
+    current_page(state, user, &meta, &artifact).await
 }
 
 pub(crate) async fn current_page(
     state: &AppState,
-    id: &str,
+    user: &CurrentUser,
+    meta: &crate::db::ArtifactMeta,
     artifact: &oo_schema::ArtifactEnvelope,
-) -> ArtifactPresencePage {
+) -> Result<ArtifactPresencePage, AppError> {
+    let id = meta.id.as_str();
+    let slide_locks = if let ArtifactPayload::Presentation(deck) = &artifact.payload {
+        Some(crate::presentation_locks::views(state, meta, user, deck).await?)
+    } else {
+        None
+    };
     let mut store = state.presence.lock().await;
     purge_artifact(&mut store, id);
     if let Some(entries) = store.entries.get_mut(id) {
@@ -175,11 +185,12 @@ pub(crate) async fn current_page(
         })
         .unwrap_or_default();
     participants.sort_by(|left, right| left.session_id.cmp(&right.session_id));
-    ArtifactPresencePage {
+    Ok(ArtifactPresencePage {
+        slide_locks,
         artifact_id: id.to_string(),
         participants,
         ttl_ms: PRESENCE_TTL.as_millis() as u64,
-    }
+    })
 }
 
 fn purge_artifact(store: &mut PresenceStore, artifact_id: &str) {
@@ -208,7 +219,7 @@ async fn load_presence_artifact(
     Ok(loaded)
 }
 
-fn validate_session_id(value: &str) -> Result<(), AppError> {
+pub(crate) fn validate_session_id(value: &str) -> Result<(), AppError> {
     if value.is_empty()
         || value.len() > MAX_IDENTIFIER_BYTES
         || !value

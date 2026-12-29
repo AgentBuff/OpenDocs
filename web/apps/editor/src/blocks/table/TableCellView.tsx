@@ -1,10 +1,11 @@
-import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 
-import type { RichText, TableCellStyle } from "@open-office/schema/artifact";
+import { retainedCellImages } from "./cellImages.js";
+import type { RichText, TableCellImage, TableCellStyle } from "@open-office/schema/artifact";
 
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
-import { richTextEquals, richTextFromHtml, richTextToDom } from "../richText.js";
-import { replaceChildrenPreservingSelection } from "../../utils/blockSelection.js";
+import { richTextEquals, richTextFromHtml } from "../richText.js";
+import { useTextSurface } from "../useTextSurface.js";
 
 export interface TableCellViewProps {
   blockId: string;
@@ -16,6 +17,7 @@ export interface TableCellViewProps {
   rowIndex: number;
   columnIndex: number;
   content: RichText;
+  images?: TableCellImage[];
   style?: TableCellStyle;
   session: BlockSessionApi;
   selected?: boolean;
@@ -40,6 +42,7 @@ export function TableCellView({
   rowIndex,
   columnIndex,
   content,
+  images,
   style,
   session,
   selected = false,
@@ -52,11 +55,9 @@ export function TableCellView({
   const ref = useRef<HTMLTableCellElement>(null);
   const composingRef = useRef(false);
   const compositionTextRef = useRef<string | null>(null);
-  useEffect(() => {
-    const element = ref.current;
-    if (!element || composingRef.current || richTextEquals(richTextFromHtml(element), content)) return;
-    replaceChildrenPreservingSelection(element, () => element.replaceChildren(richTextToDom(content)));
-  }, [content]);
+  useTextSurface(ref, composingRef, content, blockId, rowId, cellId, null, undefined, images, session.assetUrl);
+  const commit = (input: RichText, coalesce = true) =>
+    session.updateTableCell(blockId, rowId, cellId, input, coalesce, retainedCellImages(ref.current!, images));
   const readInput = (): RichText => {
     const input = richTextFromHtml(ref.current!);
     // Plain browser text has explicit default runs. Preserve rich input, but let the canonical
@@ -71,7 +72,8 @@ export function TableCellView({
   const diagonal = (edge: "diagonalDown" | "diagonalUp") => {
     const border = style?.borders?.[edge];
     if (!border) return undefined;
-    const direction = edge === "diagonalDown" ? "to bottom right" : "to top right";
+    // The visible line is perpendicular to the gradient axis.
+    const direction = edge === "diagonalDown" ? "to top right" : "to bottom right";
     const half = Math.max(0.5, border.width / 2);
     return `linear-gradient(${direction}, transparent calc(50% - ${half}px), ${border.color} 50%, transparent calc(50% + ${half}px))`;
   };
@@ -93,9 +95,11 @@ export function TableCellView({
         fontStyle: defaults?.italic ? "italic" : undefined,
         textDecoration: defaults ? [defaults.underline && "underline", defaults.strikethrough && "line-through"].filter(Boolean).join(" ") || undefined : undefined,
         fontFamily: defaults?.fontFamily ?? undefined,
-        fontSize: defaults?.fontSize ? `${defaults.fontSize}px` : undefined,
+        fontSize: defaults?.fontSize ? `${defaults.fontSize}pt` : undefined,
         color: defaults?.color ?? undefined,
         backgroundColor: style?.fillColor,
+        "--doc-fill": style?.fillColor,
+        "--doc-ink": defaults?.color ?? undefined,
         textAlign: style?.horizontalAlign,
         verticalAlign: style?.verticalAlign,
         borderTop: borderStyle("top"),
@@ -114,7 +118,7 @@ export function TableCellView({
         composingRef.current = false;
         if (ref.current) {
           const input = readInput(); compositionTextRef.current = input.text;
-          session.updateTableCell(blockId, rowId, cellId, input);
+          commit(input);
         }
       }}
       onInput={() => {
@@ -122,7 +126,7 @@ export function TableCellView({
           const input = readInput();
           const duplicateComposition = compositionTextRef.current !== null && compositionTextRef.current === input.text;
           compositionTextRef.current = null;
-          if (!duplicateComposition) session.updateTableCell(blockId, rowId, cellId, input);
+          if (!duplicateComposition) commit(input);
         }
       }}
       onKeyDown={(event) => {
@@ -134,15 +138,23 @@ export function TableCellView({
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
         if (!range || !ref.current?.contains(range.commonAncestorContainer)) return;
         range.deleteContents();
-        const newline = document.createTextNode("\n");
+        // Keep a real line break plus the same trailing caret placeholder
+        // used by richTextToDom. A lone final newline in a text node leaves
+        // the browser's insertion point on the previous visual line.
+        const newline = document.createElement("br");
         range.insertNode(newline);
         range.setStartAfter(newline);
         range.collapse(true);
+        const tail = range.cloneRange();
+        tail.setEnd(ref.current, ref.current.childNodes.length);
+        if (!tail.toString() && !tail.cloneContents().querySelector("br,img[data-cell-picture]")) {
+          ref.current.append(document.createElement("br"));
+        }
         selection?.removeAllRanges();
         selection?.addRange(range);
-        session.updateTableCell(blockId, rowId, cellId, readInput(), false);
+        commit(readInput(), false);
       }}
-      onBlur={() => void session.save()}
+      onBlur={() => void session.save("blur")}
     />
   );
 }

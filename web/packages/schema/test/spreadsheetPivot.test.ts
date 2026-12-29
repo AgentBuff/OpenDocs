@@ -1,0 +1,60 @@
+import { expect, it } from "vitest";
+import { parseSpreadsheetModel } from "../src/artifact.js";
+
+const range = { startRow: 0, endRow: 15, startColumn: 0, endColumn: 3 };
+const source = { sheetId: "src", range };
+const output = { startRow: 1, endRow: 4, startColumn: 1, endColumn: 4 };
+const fields = { rowField: 0, columnField: 1, valueField: 3, aggregation: "sum", filterField: 2, filterValue: "",
+  rowLabel: null, columnLabel: null, valueLabel: "销售额", rowSort: "ascending", columnSort: null };
+const pivot = { id: "p", source, fields, output };
+const parse = (pivots: object[]) => parseSpreadsheetModel({ sheets: [
+  { id: "out", name: "结果", metadata: { pivots }, cells: [] },
+  { id: "src", name: "明细", cells: [] },
+] });
+
+it("retains blank-value filters and forward references", () => {
+  expect(parse([pivot]).sheets[0].metadata.pivots).toEqual([pivot]);
+});
+
+it("rejects invalid sources, fields, collisions and unbounded results", () => {
+  for (const bad of [
+    { source: { sheetId: "missing", range } }, { source: { sheetId: "out", range } },
+    { source: { ...source, range: { ...range, endRow: 0 } } }, { source: { ...source, range: { ...range, endRow: 999999 } } },
+    { output: { ...output, endRow: 700000 } }, { output: { ...output, endColumn: 16384 } },
+    { output: { ...output, startRow: 4 } }, { extra: true },
+    ...[{ rowField: -1 }, { columnField: 4 }, { valueField: 1.5 }, { filterField: null }, { aggregation: "custom" },
+      { rowSort: "desc" }, { valueLabel: " " }, { unsafe: true }].map(patch => ({ fields: { ...fields, ...patch } })),
+  ]) expect(() => parse([{ ...pivot, ...bad }])).toThrow();
+  expect(() => parse([pivot, { ...pivot, id: "other" }])).toThrow();
+  expect(() => parse([pivot, { ...pivot, output: { ...output, startRow: 6, endRow: 9 } }])).toThrow();
+});
+
+it("validates each nested field, sort, caption and measure pair against the source", () => {
+  const level = { field: 2, sort: "descending", label: "渠道" };
+  const measure = { field: 3, aggregation: "average", label: null };
+  const multi = { ...pivot, output: { ...output, endRow: 12, endColumn: 10 },
+    fields: { ...fields, rowLevels: [level], columnLevels: [{ ...level, field: 0 }], additionalValues: [measure] } };
+  expect(parse([multi]).sheets[0].metadata.pivots).toEqual([multi]);
+  for (const patch of [
+    { rowLevels: [{ field: 0 }] }, { rowLevels: [level, level] }, { columnLevels: [{ field: 1 }] },
+    { columnField: null }, { columnLevels: [{ field: 4 }] }, { rowLevels: [{ ...level, sort: "asc" }] },
+    { rowLevels: [{ ...level, label: " " }] }, { columnLevels: null }, { rowLevels: [{ ...level, unknown: 1 }] },
+    { additionalValues: [measure, measure] }, { additionalValues: [{ ...measure, aggregation: "sum" }] },
+    { additionalValues: [{ ...measure, field: 4 }] }, { additionalValues: [{ ...measure, aggregation: "avg" }] },
+    { additionalValues: [{ ...measure, label: "a".repeat(129) }] },
+    { additionalValues: Array.from({ length: 8 }, (_, i) => ({ field: i % 4, aggregation: i < 4 ? "max" : "min" })) },
+  ]) expect(() => parse([{ ...multi, fields: { ...multi.fields, ...patch } }])).toThrow();
+});
+
+it("preserves explicit blank members and refuses ambiguous filters or orphaned subtotals", () => {
+  const level = { field: 2, sort: null, label: null };
+  const multi = { ...pivot, output: { ...output, endRow: 12, endColumn: 10 },
+    fields: { ...fields, rowLevels: [level], columnLevels: [level], rowSubtotals: true, columnSubtotals: true,
+      additionalFilterValues: ["门店", "线上"] } };
+  expect(parse([multi]).sheets[0].metadata.pivots).toEqual([multi]);
+  for (const patch of [
+    { rowLevels: [] }, { columnLevels: [] }, { rowSubtotals: 1 }, { columnSubtotals: null },
+    { additionalFilterValues: [""] }, { additionalFilterValues: ["A", "A"] }, { additionalFilterValues: [12] },
+    { filterValue: null }, { filterField: null }, { additionalFilterValues: null }
+  ]) expect(() => parse([{ ...multi, fields: { ...multi.fields, ...patch } }])).toThrow();
+});

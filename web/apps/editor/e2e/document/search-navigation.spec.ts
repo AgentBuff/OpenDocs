@@ -40,10 +40,13 @@ test.describe("Document search, replace and navigation", () => {
     await page.getByRole("button", { name: "下一个匹配" }).click();
     await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe("路线图");
 
+    await page.getByRole("button", { name: "展开替换" }).click();
     await page.getByRole("textbox", { name: "替换内容" }).fill("计划");
     await page.getByRole("button", { name: "替换", exact: true }).click();
     await waitForPersistedText(request, fixture.artifactId, "路线图 😀 计划");
     await page.getByRole("button", { name: "全部替换" }).click();
+    await page.getByRole("dialog", { name: "确认全部替换" }).getByRole("button", { name: "确定" }).click();
+    await page.getByRole("dialog", { name: "替换结果" }).getByRole("button", { name: "确定" }).click();
     await waitForPersistedText(request, fixture.artifactId, "计划 😀 计划");
 
     await page.getByRole("button", { name: "关闭查找" }).click();

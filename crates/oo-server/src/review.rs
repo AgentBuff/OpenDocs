@@ -1,10 +1,14 @@
-//! Durable Document review threads.
+//! Durable review threads across all five artifact kinds.
 //!
 //! Comments and suggestions are collaboration metadata, not RichText styles
-//! and not a second Document model. Anchors refer to stable schema entities
-//! and are resolved against the current immutable snapshot on every read.
+//! and not a second model. Documents anchor to text ranges. Whiteboards use
+//! fixed scene coordinates. Slide, object and topic anchors follow stable
+//! identifiers, including across reordering and restoration from history.
 
+mod advance;
 mod suggestion;
+pub(crate) mod xlsx;
+pub(crate) use advance::Acceptance;
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,11 +17,11 @@ use axum::http::StatusCode;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use oo_schema::{ArtifactPayload, BlockData, DocumentModel, RichText};
+use oo_schema::{ArtifactPayload, BlockData, DocumentModel, GridRange, RichText, SpreadsheetModel};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
-use crate::artifact_routes::{authorize, load_artifact, Role};
+use crate::artifact_routes::{authorize, load_artifact, load_canonical_artifact, Role};
 use crate::auth::CurrentUser;
 use crate::db::ArtifactKind;
 use crate::error::AppError;
@@ -49,11 +53,185 @@ pub struct DocumentReviewAnchor {
     pub ranges: Vec<DocumentReviewRange>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WhiteboardReviewAnchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<PdfSelection>,
+    pub version: u8,
+    pub revision: u64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Coordinates are fractions of the upright page, independent of device DPI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PdfSelection {
+    pub page: u64,
+    pub style: PdfStyle,
+    pub color: String,
+    pub quote: String,
+    pub rects: Vec<[f64; 4]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfStyle {
+    Highlight,
+    Underline,
+    Strikeout,
+    Note,
+}
+
+impl PdfSelection {
+    fn valid(&self, pages: u64) -> bool {
+        (1..=pages).contains(&self.page)
+            && self.quote.chars().count() <= 4096
+            && matches!(self.color.as_str(), "yellow" | "red" | "green" | "blue")
+            && (1..=128).contains(&self.rects.len())
+            && self.rects.iter().all(|&[x, y, w, h]| {
+                x >= 0. && y >= 0. && w > 0. && h > 0. && x + w <= 1.000001 && y + h <= 1.000001
+            })
+            && (matches!(self.style, PdfStyle::Note) || !self.quote.trim().is_empty())
+    }
+}
+
+/// Grid addresses move with whole-row and whole-column transactions.
+/// When merged, the top-left cell represents the entire protected range.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpreadsheetReviewAnchor {
+    pub version: u8,
+    pub revision: u64,
+    pub sheet_id: String,
+    pub row: u32,
+    pub column: u32,
+}
+impl SpreadsheetReviewAnchor {
+    fn range(&self, model: &SpreadsheetModel) -> Option<GridRange> {
+        if self.version != 1
+            || self.row >= 1_048_576
+            || self.column >= 16_384
+            || self.sheet_id.trim().is_empty()
+        {
+            return None;
+        }
+        let sheet = model.sheets.iter().find(|s| s.id == self.sheet_id)?;
+        let (row, column) = (self.row, self.column);
+        let merged = sheet.metadata.merged_ranges.iter().find(|r| {
+            (r.start_row..=r.end_row).contains(&row)
+                && (r.start_column..=r.end_column).contains(&column)
+        });
+        match merged {
+            Some(r) if (r.start_row, r.start_column) != (row, column) => None,
+            Some(r) => Some(*r),
+            None => Some(GridRange {
+                start_row: row,
+                end_row: row,
+                start_column: column,
+                end_column: column,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SlideAnchor {
+    pub version: u8,
+    pub revision: u64,
+    pub slide_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TopicAnchor {
+    pub version: u8,
+    pub revision: u64,
+    pub topic_id: String,
+}
+
+/// Build one lookup per snapshot, not one scan for each message.
+#[derive(Default)]
+struct SceneTargets<'a> {
+    slides: HashMap<&'a str, HashSet<&'a str>>,
+    topics: HashSet<&'a str>,
+}
+impl<'a> SceneTargets<'a> {
+    fn index(payload: &'a ArtifactPayload) -> Self {
+        let mut targets = Self::default();
+        match payload {
+            ArtifactPayload::Presentation(deck) => {
+                for slide in &deck.slides {
+                    targets.slides.insert(
+                        &slide.id,
+                        slide.nodes.iter().map(|node| node.id.as_str()).collect(),
+                    );
+                }
+            }
+            ArtifactPayload::Mindmap(map) => targets
+                .topics
+                .extend(map.nodes.iter().map(|n| n.id.as_str())),
+            _ => {}
+        }
+        targets
+    }
+    fn contains(&self, anchor: &ReviewAnchor) -> bool {
+        match anchor {
+            ReviewAnchor::Slide(a) => {
+                a.version == 1
+                    && self.slides.get(a.slide_id.as_str()).is_some_and(|objects| {
+                        a.object_id
+                            .as_ref()
+                            .is_none_or(|id| objects.contains(id.as_str()))
+                    })
+            }
+            ReviewAnchor::Topic(a) => a.version == 1 && self.topics.contains(a.topic_id.as_str()),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReviewAnchor {
+    Slide(SlideAnchor),
+    Topic(TopicAnchor),
+    Document(DocumentReviewAnchor),
+    Whiteboard(WhiteboardReviewAnchor),
+    Spreadsheet(SpreadsheetReviewAnchor),
+}
+
+impl ReviewAnchor {
+    fn revision(&self) -> u64 {
+        match self {
+            Self::Slide(a) => a.revision,
+            Self::Topic(a) => a.revision,
+            Self::Document(a) => a.revision,
+            Self::Whiteboard(a) => a.revision,
+            Self::Spreadsheet(a) => a.revision,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StructureChange {
+    JoinParagraphs,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentSuggestion {
     pub original_text: String,
     pub replacement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure: Option<StructureChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<suggestion::FormatChange>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,7 +239,7 @@ pub struct DocumentSuggestion {
 pub struct CreateReviewRequest {
     pub thread_id: String,
     pub message_id: String,
-    pub anchor: DocumentReviewAnchor,
+    pub anchor: ReviewAnchor,
     pub body: String,
     #[serde(default)]
     pub mentions: Vec<String>,
@@ -176,7 +354,7 @@ pub struct ReviewThread {
     pub state: ReviewState,
     pub state_version: u64,
     pub author_id: String,
-    pub anchor: Option<DocumentReviewAnchor>,
+    pub anchor: Option<ReviewAnchor>,
     pub anchor_state: ReviewAnchorState,
     pub base_revision: u64,
     pub quoted_text: String,
@@ -190,9 +368,18 @@ pub struct ReviewThread {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer: Option<ReviewViewer>,
     pub artifact_id: String,
     pub revision: u64,
     pub threads: Vec<ReviewThread>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewViewer {
+    user_id: String,
+    can_comment: bool,
 }
 
 pub async fn list(
@@ -200,8 +387,28 @@ pub async fn list(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<ReviewPage>, AppError> {
-    let (_, artifact) = load_document(&state, &user, &id).await?;
-    let document = document(&artifact.payload)?;
+    // Polling a board only needs the role and current revision, not a full scene read.
+    let meta = authorize(&state, &user, &id, Role::Viewer).await?;
+    let (mut current, mut revision, viewer) = match meta.kind {
+        ArtifactKind::Document => {
+            let (_, artifact) = load_document(&state, &user, &id).await?;
+            (Some(artifact.payload), artifact.revision, None)
+        }
+        ArtifactKind::Whiteboard
+        | ArtifactKind::Spreadsheet
+        | ArtifactKind::Mindmap
+        | ArtifactKind::Presentation => {
+            let can_comment = crate::artifact_security::can_comment(&state, &user, &meta).await?;
+            (
+                None,
+                meta.version as u64,
+                Some(ReviewViewer {
+                    user_id: user.id.clone(),
+                    can_comment,
+                }),
+            )
+        }
+    };
     let rows = sqlx::query(
         "SELECT thread_id, kind, state, state_version, author_id, anchor_json, anchor_context_json, base_revision, suggestion_json, created_at, updated_at
          FROM artifact_review_threads WHERE artifact_id = ? ORDER BY updated_at, thread_id",
@@ -209,6 +416,13 @@ pub async fn list(
     .bind(&id)
     .fetch_all(&state.pool)
     .await?;
+    // A file without discussions needs no snapshot read on each poll.
+    let policy = crate::spreadsheet_protection::restrictions(&state, &user, &meta).await?;
+    if needs_target_check(meta.kind) && !rows.is_empty() {
+        let (_, artifact) = load_canonical_artifact(&state, &user, &id).await?;
+        revision = artifact.revision;
+        current = Some(artifact.payload);
+    }
     let message_rows = sqlx::query(
         "SELECT m.message_id, m.thread_id, m.author_id, m.body, m.mentions_json, m.created_at
          FROM artifact_review_messages m JOIN artifact_review_threads t ON t.thread_id = m.thread_id
@@ -229,19 +443,83 @@ pub async fn list(
             created_at: row.try_get("created_at")?,
         });
     }
+    let targets = current
+        .as_ref()
+        .map(SceneTargets::index)
+        .unwrap_or_default();
     let mut threads = Vec::with_capacity(rows.len());
     for row in rows {
         let thread_id: String = row.try_get("thread_id")?;
         let anchor_json: String = row.try_get("anchor_json")?;
-        let anchor: DocumentReviewAnchor = decode_json(&anchor_json, "review anchor")?;
+        let anchor: ReviewAnchor = decode_json(&anchor_json, "review anchor")?;
         let context: Option<Vec<String>> = row
             .try_get::<Option<String>, _>("anchor_context_json")?
             .as_deref()
             .map(|value| decode_json(value, "review anchor context"))
             .transpose()?;
-        let (anchor_state, quoted_text) =
-            anchor_status(document, &anchor, context.as_deref(), artifact.revision);
         let suggestion_json: Option<String> = row.try_get("suggestion_json")?;
+        let suggestion: Option<DocumentSuggestion> = suggestion_json
+            .as_deref()
+            .map(|value| decode_json(value, "review suggestion"))
+            .transpose()?;
+        let (anchor_state, quoted_text, anchor) = match (current.as_ref(), anchor) {
+            (Some(ArtifactPayload::Document(model)), ReviewAnchor::Document(mut a)) => {
+                let (mut status, text) = anchor_status(model, &a, context.as_deref(), revision);
+                if status == ReviewAnchorState::Current
+                    && row.try_get::<String, _>("state")? == "open"
+                {
+                    if suggestion.as_ref().is_some_and(|s| s.structure.is_some())
+                        && row.try_get::<i64, _>("base_revision")? as u64 != revision
+                    {
+                        status = ReviewAnchorState::Stale;
+                    }
+                    if let Some(format) = suggestion.as_ref().and_then(|s| s.format.as_ref()) {
+                        if !format.matches(model, &a)? {
+                            status = ReviewAnchorState::Stale;
+                        }
+                    }
+                }
+                a.revision = revision;
+                (status, text, ReviewAnchor::Document(a))
+            }
+            (Some(ArtifactPayload::Presentation(_)), mut a @ ReviewAnchor::Slide(_))
+            | (Some(ArtifactPayload::Mindmap(_)), mut a @ ReviewAnchor::Topic(_)) => {
+                if !targets.contains(&a) {
+                    continue;
+                }
+                match &mut a {
+                    ReviewAnchor::Slide(anchor) => anchor.revision = revision,
+                    ReviewAnchor::Topic(anchor) => anchor.revision = revision,
+                    _ => unreachable!(),
+                }
+                (ReviewAnchorState::Current, String::new(), a)
+            }
+            (Some(ArtifactPayload::Spreadsheet(model)), ReviewAnchor::Spreadsheet(mut a)) => {
+                let Some(range) = a.range(model) else {
+                    continue;
+                };
+                if policy.private_range(&a.sheet_id, range)
+                    || !policy.can_view_range(&a.sheet_id, range)
+                {
+                    continue;
+                }
+                a.revision = revision;
+                (
+                    ReviewAnchorState::Current,
+                    String::new(),
+                    ReviewAnchor::Spreadsheet(a),
+                )
+            }
+            (None, ReviewAnchor::Whiteboard(mut a)) if meta.kind == ArtifactKind::Whiteboard => {
+                a.revision = revision;
+                (
+                    ReviewAnchorState::Current,
+                    String::new(),
+                    ReviewAnchor::Whiteboard(a),
+                )
+            }
+            _ => return Err(AppError::Internal("评论锚点与文件类型不符".into())),
+        };
         threads.push(ReviewThread {
             thread_id: thread_id.clone(),
             artifact_id: id.clone(),
@@ -249,17 +527,11 @@ pub async fn list(
             state: ReviewState::parse(&row.try_get::<String, _>("state")?)?,
             state_version: row.try_get::<i64, _>("state_version")? as u64,
             author_id: row.try_get("author_id")?,
-            anchor: (anchor_state == ReviewAnchorState::Current).then_some(DocumentReviewAnchor {
-                revision: artifact.revision,
-                ..anchor
-            }),
+            anchor: (anchor_state == ReviewAnchorState::Current).then_some(anchor),
             anchor_state,
             base_revision: row.try_get::<i64, _>("base_revision")? as u64,
             quoted_text,
-            suggestion: suggestion_json
-                .as_deref()
-                .map(|value| decode_json(value, "review suggestion"))
-                .transpose()?,
+            suggestion,
             messages: messages.remove(&thread_id).unwrap_or_default(),
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
@@ -267,7 +539,8 @@ pub async fn list(
     }
     Ok(Json(ReviewPage {
         artifact_id: id,
-        revision: artifact.revision,
+        revision,
+        viewer,
         threads,
     }))
 }
@@ -308,7 +581,7 @@ pub async fn create_suggestion(
         ReviewKind::Suggestion,
         request.thread_id,
         request.message_id,
-        request.anchor,
+        ReviewAnchor::Document(request.anchor),
         request.body,
         request.mentions,
         Some(request.suggestion),
@@ -326,13 +599,17 @@ async fn create_thread(
     kind: ReviewKind,
     thread_id: String,
     message_id: String,
-    anchor: DocumentReviewAnchor,
+    anchor: ReviewAnchor,
     body: String,
     mentions: Vec<String>,
     suggestion: Option<DocumentSuggestion>,
 ) -> Result<(), AppError> {
     let _write_guard = state.write_lock.lock().await;
-    authorize(state, user, artifact_id, Role::Editor).await?;
+    if kind == ReviewKind::Comment {
+        require_comment(state, user, artifact_id).await?;
+    } else {
+        authorize(state, user, artifact_id, Role::Editor).await?;
+    }
     let request_json = serde_json::to_string(&serde_json::json!({
         "kind": kind, "threadId": thread_id, "messageId": message_id,
         "anchor": anchor, "body": body, "mentions": mentions, "suggestion": suggestion,
@@ -349,33 +626,106 @@ async fn create_thread(
         }
         return Err(AppError::BadRequest("review threadId 已用于不同的请求".into()));
     }
-    let (_, artifact) = load_document(state, user, artifact_id).await?;
+    if kind == ReviewKind::Suggestion
+        && crate::document_protection::read(state, artifact_id)
+            .await?
+            .mode
+            == crate::document_protection::Mode::CommentsOnly
+    {
+        return Err(AppError::Forbidden);
+    }
+    let (meta, artifact) = load_canonical_artifact(state, user, artifact_id).await?;
     validate_identifier(&thread_id, "threadId")?;
     validate_identifier(&message_id, "messageId")?;
     validate_message(&body, &mentions)?;
-    if anchor.revision != artifact.revision {
+    if anchor.revision() != artifact.revision {
         return Err(AppError::VersionConflict);
     }
-    let current_document = document(&artifact.payload)?;
-    let context = anchor_context(current_document, &anchor)?;
-    let selected = quoted_text(&anchor, &context);
-    if context.iter().map(String::len).sum::<usize>() > MAX_ANCHOR_CONTEXT_BYTES {
-        return Err(AppError::BadRequest("批注范围过大，请缩小选区".into()));
-    }
-    if let Some(suggestion) = &suggestion {
-        suggestion::replacement_parts(&suggestion.replacement, anchor.ranges.len())?;
-        if suggestion.original_text == suggestion.replacement {
-            return Err(AppError::BadRequest("建议没有更改选中文字".into()));
+    let context = match (&artifact.payload, &anchor) {
+        (ArtifactPayload::Document(current_document), ReviewAnchor::Document(anchor)) => {
+            let context = anchor_context(current_document, anchor)?;
+            let selected = quoted_text(anchor, &context);
+            if context.iter().map(String::len).sum::<usize>() > MAX_ANCHOR_CONTEXT_BYTES {
+                return Err(AppError::BadRequest("批注范围过大，请缩小选区".into()));
+            }
+            if let Some(suggestion) = &suggestion {
+                if suggestion.replacement.len() > MAX_BODY_BYTES {
+                    return Err(AppError::BadRequest("suggestion replacement 过长".into()));
+                }
+                if suggestion.structure.is_some() {
+                    suggestion::commands(current_document, anchor, suggestion)?;
+                } else if let Some(format) = &suggestion.format {
+                    if suggestion.original_text != suggestion.replacement
+                        || !format.changes_anything()?
+                    {
+                        return Err(AppError::BadRequest(
+                            "格式建议必须只更改选中文字的格式".into(),
+                        ));
+                    }
+                    if !format.matches(current_document, anchor)? {
+                        return Err(AppError::VersionConflict);
+                    }
+                } else {
+                    suggestion::replacement_parts(&suggestion.replacement, anchor.ranges.len())?;
+                    if suggestion.original_text == suggestion.replacement {
+                        return Err(AppError::BadRequest("建议没有更改选中文字".into()));
+                    }
+                }
+                if suggestion.original_text != selected {
+                    return Err(AppError::BadRequest(
+                        "suggestion originalText 与当前锚点文本不一致".into(),
+                    ));
+                }
+            }
+            context
         }
-        if suggestion.replacement.len() > MAX_BODY_BYTES {
-            return Err(AppError::BadRequest("suggestion replacement 过长".into()));
+        (ArtifactPayload::Spreadsheet(model), ReviewAnchor::Spreadsheet(cell))
+            if suggestion.is_none() =>
+        {
+            let range = cell
+                .range(model)
+                .ok_or_else(|| AppError::BadRequest("工作表、单元格地址或批注版本无效".into()))?;
+            let policy = crate::spreadsheet_protection::restrictions(state, user, &meta).await?;
+            if policy.private_range(&cell.sheet_id, range)
+                || !policy.can_edit_range(&cell.sheet_id, range)
+            {
+                return Err(AppError::Forbidden);
+            }
+            Vec::new()
         }
-        if suggestion.original_text != selected {
-            return Err(AppError::BadRequest(
-                "suggestion originalText 与当前锚点文本不一致".into(),
-            ));
+        (ArtifactPayload::Presentation(_), ReviewAnchor::Slide(_))
+        | (ArtifactPayload::Mindmap(_), ReviewAnchor::Topic(_))
+            if suggestion.is_none() =>
+        {
+            if !SceneTargets::index(&artifact.payload).contains(&anchor) {
+                return Err(AppError::BadRequest(
+                    "评论所指的页面、对象或主题不存在，或锚点版本不受支持".into(),
+                ));
+            }
+            Vec::new()
         }
-    }
+        (ArtifactPayload::Whiteboard(board), ReviewAnchor::Whiteboard(point))
+            if suggestion.is_none() =>
+        {
+            match (board.pdf_pages(), point.pdf.as_ref()) {
+                (None, None) => (),
+                (Some(pages), Some(pdf))
+                    if pdf.valid(pages)
+                        && point.x == pdf.rects[0][0]
+                        && point.y == pdf.rects[0][1] => {}
+                _ => return Err(AppError::BadRequest("PDF 批注范围无效".into())),
+            }
+            if point.version != 1
+                || ![point.x, point.y]
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= 10_000_000.0)
+            {
+                return Err(AppError::BadRequest("白板评论坐标或版本无效".into()));
+            }
+            Vec::new()
+        }
+        _ => return Err(AppError::BadRequest("评论锚点与文件类型不符".into())),
+    };
     let now = Utc::now();
     let accept_transaction_id = uuid::Uuid::new_v4().to_string();
     let anchor_json = serde_json::to_string(&anchor)
@@ -401,7 +751,7 @@ async fn create_thread(
         .bind(artifact_id)
         .fetch_optional(&mut *transaction)
         .await?;
-    if revision != i64::try_from(anchor.revision).ok() {
+    if revision != i64::try_from(anchor.revision()).ok() {
         return Err(AppError::VersionConflict);
     }
     sqlx::query(
@@ -441,13 +791,86 @@ async fn create_thread(
     Ok(())
 }
 
+// Hold the same lock as spreadsheet edits and protection changes through the
+// write. Document suggestion acceptance acquires its own lock in the kernel.
+async fn require_comment(
+    state: &AppState,
+    user: &CurrentUser,
+    id: &str,
+) -> Result<crate::db::ArtifactMeta, AppError> {
+    let meta = authorize(state, user, id, Role::Viewer).await?;
+    if !crate::artifact_security::can_comment(state, user, &meta).await? {
+        return Err(AppError::Forbidden);
+    }
+    Ok(meta)
+}
+
+fn needs_target_check(kind: ArtifactKind) -> bool {
+    matches!(
+        kind,
+        ArtifactKind::Spreadsheet | ArtifactKind::Presentation | ArtifactKind::Mindmap
+    )
+}
+
+async fn check_thread_access<'a>(
+    state: &'a AppState,
+    user: &CurrentUser,
+    id: &str,
+    thread_id: &str,
+    replying: bool,
+) -> Result<(ArtifactKind, Option<tokio::sync::MutexGuard<'a, ()>>), AppError> {
+    // Never hold this lock across suggestion acceptance: it executes its own transaction.
+    if !replying {
+        let meta = authorize(state, user, id, Role::Editor).await?;
+        if !needs_target_check(meta.kind) {
+            return Ok((meta.kind, None));
+        }
+    }
+    let guard = state.write_lock.lock().await;
+    let meta = if replying {
+        require_comment(state, user, id).await?
+    } else {
+        authorize(state, user, id, Role::Editor).await?
+    };
+    if !needs_target_check(meta.kind) {
+        return Ok((meta.kind, Some(guard)));
+    }
+    let raw: String = sqlx::query_scalar(
+        "SELECT anchor_json FROM artifact_review_threads WHERE artifact_id = ? AND thread_id = ?",
+    )
+    .bind(id)
+    .bind(thread_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("批注不存在".into()))?;
+    let (_, artifact) = load_canonical_artifact(state, user, id).await?;
+    if meta.kind != ArtifactKind::Spreadsheet {
+        let anchor: ReviewAnchor = decode_json(&raw, "scene anchor")?;
+        if !SceneTargets::index(&artifact.payload).contains(&anchor) {
+            return Err(AppError::VersionConflict);
+        }
+        return Ok((meta.kind, Some(guard)));
+    }
+    let cell: SpreadsheetReviewAnchor = decode_json(&raw, "cell anchor")?;
+    let ArtifactPayload::Spreadsheet(model) = artifact.payload else {
+        return Err(AppError::Forbidden);
+    };
+    let range = cell.range(&model).ok_or(AppError::VersionConflict)?;
+    let policy = crate::spreadsheet_protection::restrictions(state, user, &meta).await?;
+    if policy.private_range(&cell.sheet_id, range) || !policy.can_edit_range(&cell.sheet_id, range)
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok((meta.kind, Some(guard)))
+}
+
 pub async fn reply(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((id, thread_id)): Path<(String, String)>,
     Json(request): Json<CreateReviewMessageRequest>,
 ) -> Result<StatusCode, AppError> {
-    authorize(&state, &user, &id, Role::Editor).await?;
+    let (kind, _guard) = check_thread_access(&state, &user, &id, &thread_id, true).await?;
     validate_identifier(&thread_id, "threadId")?;
     validate_identifier(&request.message_id, "messageId")?;
     validate_message(&request.body, &request.mentions)?;
@@ -455,14 +878,14 @@ pub async fn reply(
         .map_err(|error| AppError::Internal(format!("review mentions 序列化失败：{error}")))?;
     let now = Utc::now();
     let mut transaction = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let exists: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM artifact_review_threads WHERE artifact_id = ? AND thread_id = ?",
+    let thread_state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM artifact_review_threads WHERE artifact_id = ? AND thread_id = ?",
     )
     .bind(&id)
     .bind(&thread_id)
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await?;
-    if exists == 0 {
+    if thread_state.is_none() {
         return Err(AppError::NotFound(format!(
             "Review thread {thread_id} 不存在"
         )));
@@ -497,6 +920,10 @@ pub async fn reply(
         }
         return Ok(StatusCode::CREATED);
     }
+    // A previously accepted retry above is valid even after resolution.
+    if kind != ArtifactKind::Document && thread_state.as_deref() != Some("open") {
+        return Err(AppError::VersionConflict);
+    }
     sqlx::query("UPDATE artifact_review_threads SET updated_at = ? WHERE thread_id = ?")
         .bind(now)
         .bind(thread_id)
@@ -506,15 +933,57 @@ pub async fn reply(
     Ok(StatusCode::CREATED)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeletePdfReview {
+    expected_state_version: u64,
+    expected_messages: i64,
+}
+
+/// Only the author or file owner may remove a PDF note. Refuse a stale
+/// confirmation if another reader added a reply or changed resolution state.
+pub async fn delete_pdf_review(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((id, thread)): Path<(String, String)>,
+    Json(request): Json<DeletePdfReview>,
+) -> Result<StatusCode, AppError> {
+    let _guard = state.write_lock.lock().await;
+    let meta = require_comment(&state, &user, &id).await?;
+    let row=sqlx::query("SELECT author_id,anchor_json FROM artifact_review_threads WHERE artifact_id=? AND thread_id=? AND kind='comment'")
+        .bind(&id).bind(&thread).fetch_optional(&state.pool).await?
+        .ok_or_else(||AppError::NotFound("批注不存在".into()))?;
+    if meta.kind != ArtifactKind::Whiteboard
+        || (meta.owner_id != user.id && row.try_get::<String, _>("author_id")? != user.id)
+    {
+        return Err(AppError::Forbidden);
+    }
+    let anchor: ReviewAnchor =
+        decode_json(&row.try_get::<String, _>("anchor_json")?, "review anchor")?;
+    if !matches!(
+        anchor,
+        ReviewAnchor::Whiteboard(WhiteboardReviewAnchor { pdf: Some(_), .. })
+    ) {
+        return Err(AppError::BadRequest("仅可移除 PDF 批注".into()));
+    }
+    let changed=sqlx::query("DELETE FROM artifact_review_threads WHERE artifact_id=? AND thread_id=? AND state_version=? AND (SELECT COUNT(*) FROM artifact_review_messages WHERE thread_id=?)=?")
+      .bind(id).bind(&thread).bind(request.expected_state_version as i64).bind(&thread).bind(request.expected_messages)
+      .execute(&state.pool).await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::VersionConflict);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn update(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((id, thread_id)): Path<(String, String)>,
     Json(request): Json<UpdateReviewRequest>,
 ) -> Result<StatusCode, AppError> {
-    authorize(&state, &user, &id, Role::Editor).await?;
+    let (_, _guard) = check_thread_access(&state, &user, &id, &thread_id, false).await?;
     let row = sqlx::query(
-        "SELECT kind, state, state_version, anchor_json, anchor_context_json, suggestion_json, accept_transaction_id
+        "SELECT kind, state, state_version, base_revision, anchor_json, anchor_context_json, suggestion_json, accept_transaction_id
          FROM artifact_review_threads WHERE artifact_id = ? AND thread_id = ?",
     )
     .bind(&id)
@@ -551,6 +1020,24 @@ pub async fn update(
         accept_suggestion(&state, &user, &id, &thread_id, &row).await?;
         return Ok(StatusCode::NO_CONTENT);
     }
+    // Acceptance reauthorizes under the transaction lock. Other decisions
+    // (including resolving/reopening comments) must do the same here.
+    let _decision_guard = if _guard.is_none() {
+        let guard = state.write_lock.lock().await;
+        authorize(&state, &user, &id, Role::Editor).await?;
+        Some(guard)
+    } else {
+        None
+    };
+    if request.state == ReviewState::Rejected {
+        use crate::document_protection::{read, Mode};
+        if matches!(
+            read(&state, &id).await?.mode,
+            Mode::CommentsOnly | Mode::SuggestionsOnly
+        ) {
+            return Err(AppError::Forbidden);
+        }
+    }
     let changed = sqlx::query(
         "UPDATE artifact_review_threads SET state = ?, updated_at = ?, state_version = state_version + 1 WHERE artifact_id = ? AND thread_id = ? AND state_version = ?",
     )
@@ -584,6 +1071,13 @@ async fn accept_suggestion(
     let transaction_id: String = row.try_get("accept_transaction_id")?;
     let (_, artifact) = load_document(state, user, artifact_id).await?;
     let model = document(&artifact.payload)?;
+    // Text equality cannot prove that a section, bookmark, child, or list
+    // was not added to a paragraph the user previously agreed to remove.
+    if suggestion.structure.is_some()
+        && row.try_get::<i64, _>("base_revision")? as u64 != artifact.revision
+    {
+        return Err(AppError::VersionConflict);
+    }
     let context: Option<Vec<String>> = row
         .try_get::<Option<String>, _>("anchor_context_json")?
         .as_deref()
@@ -632,7 +1126,12 @@ async fn accept_suggestion(
         user.clone(),
         artifact_id.to_string(),
         crate::transaction_kernel::prepare(&headers, artifact_id, &body)?,
-        Some(thread_id),
+        Some(Acceptance {
+            thread_id,
+            before: model,
+            anchor: &anchor,
+            suggestion: &suggestion,
+        }),
     )
     .await?;
     Ok(())
@@ -1091,6 +1590,8 @@ mod tests {
             &DocumentSuggestion {
                 original_text: "中🙂Z\n中".into(),
                 replacement: "新\n第一".into(),
+                structure: None,
+                format: None,
             },
         )
         .unwrap();
@@ -1103,6 +1604,29 @@ mod tests {
         assert!(
             matches!(&commands[2],DocumentCommand::UpsertNote{note,..} if note.anchor.start==2 && note.anchor.end==3)
         );
+        let mut format: DocumentSuggestion = serde_json::from_value(serde_json::json!({
+            "originalText":"中🙂Z\n中", "replacement":"中🙂Z\n中",
+            "format":{"attribute":"bold","enabled":true,"original":"0000"}
+        }))
+        .unwrap();
+        let commands = suggestion::commands(&model, &anchor, &format).unwrap();
+        assert_eq!(commands.len(), 2);
+        assert!(
+            matches!(&commands[0], DocumentCommand::PatchInlineRange{range,patch,..} if range.start==1 && range.end==4 && patch.bold==Some(Some(true)))
+        );
+        assert!(
+            matches!(&commands[1], DocumentCommand::PatchTableCellInlineRange{cell_id,range,..} if cell_id=="a" && range.end==1)
+        );
+        format.format = Some(
+            serde_json::from_value(
+                serde_json::json!({"attribute":"bold","enabled":true,"original":"0100"}),
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            suggestion::commands(&model, &anchor, &format),
+            Err(AppError::VersionConflict)
+        ));
         if let BlockData::Table(table) = &mut model.blocks[1].data {
             table.merged_ranges.push(serde_json::from_value(serde_json::json!({"startRowId":"row","endRowId":"row","startColumnId":"left","endColumnId":"right"})).unwrap());
         }

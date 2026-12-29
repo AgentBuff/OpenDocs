@@ -1,7 +1,6 @@
+import { bodyFontSizePt } from "../typography/documentSizes.js";
 import { parseInlineStyle, type InlineStyle, type InlineStylePatch, type RichText } from "@open-office/schema/artifact";
-import { concatRichText, sliceRichText } from "../blocks/richText.js";
-
-const styleKeys = Object.keys(parseInlineStyle(undefined)) as (keyof InlineStyle)[];
+import { concatRichText, inlineStyleKeys, sliceRichText } from "../blocks/richText.js";
 
 export interface TypingTarget { blockId: string; rowId?: string; cellId?: string }
 export interface TypingCaret extends TypingTarget { offset: number; forward?: boolean }
@@ -35,9 +34,21 @@ export class TypingStyle {
   patch(caret: TypingCaret, content: RichText, patch: InlineStylePatch): InlineStyle {
     const current = this.read(caret) ?? inlineStyleAtCaret(content, caret);
     const next: Record<string, unknown> = { ...current };
+    delete next.phonetic;
+    delete next.enclosure;
     for (const [key, value] of Object.entries(patch)) {
-      if (value !== undefined) next[key] = value === null && ["bold", "italic", "underline", "strikethrough"].includes(key) ? false : value;
+      if (key === "fontSizeStep" && (value === 1 || value === -1)) {
+        const size = current.fontSize ?? bodyFontSizePt;
+        next.fontSize = Math.min(512, Math.max(Math.min(size, 1), size + value));
+        continue;
+      }
+      if (value !== undefined) next[key] = value === null && ["bold", "italic", "underline", "strikethrough", "doubleStrike"].includes(key) ? false : value;
     }
+    if (!next.underline) {
+      next.underlineStyle = null;
+      next.underlineColor = null;
+    }
+    if (!next.strikethrough) delete next.doubleStrike;
     const style = parseInlineStyle(next);
     this.pending = { caret: { ...caret }, style };
     return { ...style };
@@ -70,7 +81,13 @@ export class TypingStyle {
       const runs: RichText["runs"] = [];
       for (const run of content.runs) {
         const previous = runs.at(-1);
-        if (previous?.end === run.start && styleKeys.every((key) => previous.style[key] === run.style[key])) previous.end = run.end;
+        if (previous?.end === run.start && inlineStyleKeys.every((key) => {
+          const left = previous.style[key], right = run.style[key];
+          // The engine persists letter spacing as f32. Its JSON round trip can
+          // shorten a fractional CSS pixel value between two keystrokes.
+          return left === right || (key === "letterSpacing" && typeof left === "number"
+            && typeof right === "number" && Math.fround(left) === Math.fround(right));
+        })) previous.end = run.end;
         else runs.push(run);
       }
       this.pending = { ...pending, caret: { ...pending.caret, offset: offset + delta, forward: false } };

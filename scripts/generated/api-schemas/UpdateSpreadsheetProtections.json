@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "expectedRevision",
+    "expectedVersion",
+    "rules"
+  ],
+  "properties": {
+    "expectedRevision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "expectedVersion": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SpreadsheetProtectionRule"
+          },
+          {
+            "properties": {
+              "defaultAccess": {
+                "enum": [
+                  "hidden",
+                  "view"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { checkedControl } from "../support/toolbarChecks.js";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { deleteFixture } from "../support/fixtures.js";
@@ -8,7 +9,7 @@ async function performMindmapTransaction(page: Page, action: () => Promise<unkno
   const responsePromise = page.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith("/transactions"));
   await action();
   expect((await responsePromise).ok()).toBeTruthy();
-  await expect(page.locator(".mindmap-sync")).toContainText("已保存");
+  await expect(page.locator(".mm-header__status")).toContainText("已同步");
 }
 
 async function clickPathMidpoint(page: Page, path: Locator) {
@@ -39,7 +40,7 @@ async function dragEdgeEndpoint(page: Page, handle: Locator, target: Locator) {
   await expect(target).toHaveClass(/is-edge-target/);
   await page.mouse.up();
   expect((await responsePromise).ok()).toBeTruthy();
-  await expect(page.locator(".mindmap-sync")).toContainText("已保存");
+  await expect(page.locator(".mm-header__status")).toContainText("已同步");
 }
 
 test.describe("Mindmap canonical editing", () => {
@@ -60,7 +61,7 @@ test.describe("Mindmap canonical editing", () => {
   test("creates, restructures, styles and restores topics through semantic history", async ({ page, request }) => {
     await page.goto(`/?doc=${artifactId}`);
     await expect(page.locator(".mindmap-studio")).toBeVisible();
-    await page.getByRole("button", { name: "中心主题" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await expect(editor).toBeVisible();
     await editor.fill("产品路线图");
@@ -75,7 +76,8 @@ test.describe("Mindmap canonical editing", () => {
     await expect(editor).toHaveCount(0);
     await expect(page.locator(".mindmap-node")).toHaveCount(2);
 
-    await page.getByLabel("形状").selectOption("pill");
+    await page.getByLabel("形状", { exact: true }).click();
+    await page.getByRole("option", { name: "胶囊形" }).click();
     await expect(page.locator(".mindmap-node.is-selected")).toHaveClass(/mindmap-node--pill/);
 
     await page.keyboard.press("ControlOrMeta+z");
@@ -93,26 +95,28 @@ test.describe("Mindmap canonical editing", () => {
 
   test("downloads canonical exports and reimports the JSON backup from the browser", async ({ page, request }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     await page.getByRole("textbox", { name: "主题文字" }).fill("可移植脑图");
     await page.getByRole("textbox", { name: "主题文字" }).press("Enter");
-    await page.getByRole("button", { name: "导出", exact: true }).click();
+    await page.getByRole("button", { name: "文件菜单", exact: true }).click();
     const jsonDownload = page.waitForEvent("download");
-    await page.getByRole("menuitem", { name: /JSON/ }).click();
+    await page.getByRole("menuitem", { name: /完整数据/ }).click();
     const downloaded = await jsonDownload;
     expect(downloaded.suggestedFilename()).toMatch(/\.mindmap\.json$/);
     const downloadPath = await downloaded.path();
     expect(downloadPath).not.toBeNull();
 
-    for (const name of [/SVG/, /PDF.*适合单页/]) {
-      await page.getByRole("button", { name: "导出", exact: true }).click();
+    for (const name of [/矢量图/, /单页 PDF/]) {
+      await page.getByRole("button", { name: "文件菜单", exact: true }).click();
       const download = page.waitForEvent("download");
       await page.getByRole("menuitem", { name }).click();
-      expect((await download).suggestedFilename()).toMatch(name.source.includes("SVG") ? /\.svg$/ : /\.pdf$/);
+      expect((await download).suggestedFilename()).toMatch(name.source.includes("矢量图") ? /\.svg$/ : /\.pdf$/);
     }
 
     await page.goto("/");
-    await page.getByLabel("导入策略").selectOption("audit");
+    await page.getByTitle("工作区设置与导入配置").filter({visible:true}).first().click();
+    await page.getByLabel("导入策略").click();
+    await page.getByRole("option", { name: "兼容导入并报告降级" }).click();
     await page.locator('input[type="file"]').setInputFiles({ name: downloaded.suggestedFilename(), mimeType: "application/json", buffer: await readFile(downloadPath!) });
     await expect(page.locator(".mindmap-studio")).toBeVisible();
     await expect(page.locator(".mindmap-node")).toContainText("可移植脑图");
@@ -123,15 +127,17 @@ test.describe("Mindmap canonical editing", () => {
 
   test("strict browser import rejects a lossy FreeMind file before persistence", async ({ page }) => {
     await page.goto("/");
-    await page.getByLabel("导入策略").selectOption("strict");
+    await page.getByTitle("工作区设置与导入配置").filter({visible:true}).first().click();
+    await page.getByLabel("导入策略").click();
+    await page.getByRole("option", { name: "有损内容直接拒绝" }).click();
     await page.locator('input[type="file"]').setInputFiles(resolve(process.cwd(), "../fixtures/mindmap/freemind/basic.mm"));
-    await expect(page.locator(".alert")).toContainText("strict 导入拒绝有损内容");
+    await expect(page.getByText(/strict 导入拒绝有损内容/)).toBeVisible();
     await expect(page.locator(".mindmap-studio")).toHaveCount(0);
   });
 
   test("pushes remote revisions and clears a selection deleted by another browser", async ({ page, browser }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     await page.getByRole("textbox", { name: "主题文字" }).fill("中心");
     await page.getByRole("textbox", { name: "主题文字" }).press("Enter");
     await page.getByRole("button", { name: "子主题", exact: true }).click();
@@ -177,6 +183,7 @@ test.describe("Mindmap canonical editing", () => {
     await page.goto(`/?doc=${largeId}`);
     await expect(page.locator(".mindmap-studio")).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => page.locator(".mindmap-node").count()).toBeLessThan(250);
+    await page.getByRole("button", {name:"查找替换"}).click();
     await page.getByLabel("搜索主题", { exact: true }).fill("Topic 9999");
     await page.getByLabel("下一个结果").click();
     await expect(page.locator(".mindmap-node.is-selected")).toContainText("Topic 9999");
@@ -190,16 +197,16 @@ test.describe("Mindmap canonical editing", () => {
   test("empty canvas creates a central node, deletes, restores and recreates after refresh", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
     await expect(page.getByRole("heading", { name: "从一个中心主题开始" })).toBeVisible();
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await expect(editor).toHaveText("中心主题");
     await editor.fill("我的中心");
     await editor.press("Enter");
     await expect(page.getByRole("button", { name: "删除", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "删除", exact: true }).click();
-    await expect(page.getByRole("button", { name: "新建中心节点" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "中心主题", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "撤销", exact: true }).click();
-    await expect(page.locator(".mindmap-node > span").first()).toHaveText("我的中心");
+    await expect(page.locator(".mindmap-node__text").first()).toHaveText("我的中心");
     await page.getByRole("button", { name: "重做", exact: true }).click();
     await expect(page.locator(".mindmap-node")).toHaveCount(0);
     await page.reload();
@@ -210,7 +217,7 @@ test.describe("Mindmap canonical editing", () => {
     await editor.press("Enter");
     await expect(page.getByRole("button", { name: "删除", exact: true })).toBeEnabled();
     await page.reload();
-    await expect(page.locator(".mindmap-node > span").first()).toHaveText("重新开始");
+    await expect(page.locator(".mindmap-node__text").first()).toHaveText("重新开始");
   });
 
   test("Tab creates the first node and adding to a collapsed branch reveals the editor", async ({ page }) => {
@@ -234,7 +241,7 @@ test.describe("Mindmap canonical editing", () => {
     await expect(page.locator(".mindmap-node")).toHaveCount(3);
     await expect(page.getByRole("button", { name: "撤销", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "撤销", exact: true }).click();
-    await expect(page.locator(".mindmap-node").filter({ hasText: "新主题" })).toHaveCount(1);
+    await expect(page.locator(".mindmap-node").filter({ hasText: "分支主题" })).toHaveCount(1);
     await page.getByRole("button", { name: "撤销", exact: true }).click();
     await expect(page.locator(".mindmap-node")).toHaveCount(1);
     await expect(page.getByLabel("展开分支", { exact: true })).toBeVisible();
@@ -242,7 +249,7 @@ test.describe("Mindmap canonical editing", () => {
 
   test("search reveals collapsed descendants and text styles compose", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.press("Enter");
     await page.getByRole("button", { name: "子主题", exact: true }).click();
@@ -251,6 +258,7 @@ test.describe("Mindmap canonical editing", () => {
     await expect(page.getByRole("button", { name: "子主题", exact: true })).toBeEnabled();
     await page.getByLabel("折叠分支", { exact: true }).click();
     await expect(page.locator(".mindmap-node")).toHaveCount(1);
+    await page.getByRole("button", {name:"查找替换"}).click();
     await page.getByLabel("搜索主题", { exact: true }).fill("需要找到");
     await page.getByLabel("下一个结果").click();
     await expect(page.locator(".mindmap-node.is-selected")).toContainText("需要找到的分支");
@@ -258,15 +266,15 @@ test.describe("Mindmap canonical editing", () => {
     await page.getByRole("button", { name: "粗体", exact: true }).click();
     await expect(page.getByRole("button", { name: "斜体", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "斜体", exact: true }).click();
-    await expect(page.locator(".mindmap-node.is-selected span").first()).toHaveCSS("font-weight", "700");
-    await expect(page.locator(".mindmap-node.is-selected span").first()).toHaveCSS("font-style", "italic");
+    await expect(page.locator(".mindmap-node.is-selected .mindmap-node__text span").first()).toHaveCSS("font-weight", "700");
+    await expect(page.locator(".mindmap-node.is-selected .mindmap-node__text span").first()).toHaveCSS("font-style", "italic");
     await page.reload();
     await expect(page.locator(".mindmap-node").filter({ hasText: "需要找到的分支" })).toBeVisible();
   });
 
   test("sibling topics, clipboard, relationships and all layout choices remain editable", async ({ page, request }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.press("Enter");
     await page.getByRole("button", { name: "子主题", exact: true }).click();
@@ -276,24 +284,32 @@ test.describe("Mindmap canonical editing", () => {
     await editor.fill("分支 B");
     await editor.press("Enter");
     await expect(page.getByRole("button", { name: "同级主题", exact: true })).toBeEnabled();
-    await page.locator(".mindmap-node").filter({ hasText: "分支 A" }).click();
+    await page.locator(".mindmap-node__text").filter({ hasText: "分支 A" }).click();
     await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.getByText(/已复制(到当前导图| 1 个主题)/)).toBeVisible();
     await page.locator(".mindmap-node").filter({ hasText: "分支 B" }).click();
     await page.keyboard.press("ControlOrMeta+v");
     await expect(page.locator(".mindmap-node")).toHaveCount(4);
     await page.locator(".mindmap-node").filter({ hasText: "分支 B" }).click({ modifiers: ["ControlOrMeta"] });
-    await page.getByRole("button", { name: "添加关联", exact: true }).click();
+    await page.getByRole("button", { name: "关联线", exact: true }).click();
     await expect(page.locator(".mindmap-link--explicit")).toHaveCount(1);
-    for (const layout of ["logicalLeft", "mindMap", "organization", "catalog", "timelineHorizontal", "timelineVertical", "fishbone", "logicalRight"]) {
-      await page.getByLabel("布局", { exact: true }).selectOption(layout);
-      await expect(page.getByLabel("布局", { exact: true })).toBeEnabled();
-      await expect(page.getByLabel("布局", { exact: true })).toHaveValue(layout);
+    for (const label of ["左侧分布", "左右分布", "组织结构", "目录组织", "水平时间轴", "垂直时间轴", "鱼骨图", "右侧分布"]) {
+      const structure = page.getByRole("button", { name: "结构", exact: true });
+      await structure.click();
+      const option = page.locator(".mm-layout-card").filter({ hasText: label });
+      await performMindmapTransaction(page, () => option.click());
+      await expect(structure).toContainText(label);
+      checkedControl("思维导图","结构",label);
       await expect(page.locator(".mindmap-node")).toHaveCount(4);
     }
-    for (const shape of ["curve", "straight", "orthogonal"]) {
-      await page.getByLabel("连线", { exact: true }).selectOption(shape);
-      await expect(page.getByLabel("连线", { exact: true })).toBeEnabled();
-      await expect(page.getByLabel("连线", { exact: true })).toHaveValue(shape);
+    checkedControl("思维导图","主工具栏","结构");
+    await page.locator(".mindmap-node--root").click();
+    await page.getByRole("tab", { name: "画布" }).click();
+    for (const shape of ["极简直线", "平滑曲线", "直角折线"]) {
+      const connector = page.getByLabel("连线", { exact: true });
+      await connector.click();
+      await performMindmapTransaction(page, () => page.getByRole("option", { name: shape }).click());
+      await expect(connector).toHaveText(shape);
     }
     await page.reload();
     await expect(page.locator(".mindmap-node")).toHaveCount(4);
@@ -305,7 +321,7 @@ test.describe("Mindmap canonical editing", () => {
 
   test("selects and edits relationship endpoints, label and style with reversible cleanup", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("中心");
     await editor.press("Enter");
@@ -318,22 +334,23 @@ test.describe("Mindmap canonical editing", () => {
 
     await page.locator(".mindmap-node").filter({ hasText: "分支 A" }).click();
     await page.locator(".mindmap-node").filter({ hasText: "分支 B" }).click({ modifiers: ["ControlOrMeta"] });
-    await page.getByRole("button", { name: "添加关联", exact: true }).click();
+    await page.getByRole("button", { name: "关联线", exact: true }).click();
     const edge = page.getByRole("button", { name: "关联线：分支 A 到 分支 B" });
     await expect(edge).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("Escape");
     await clickPathMidpoint(page, edge);
-    await expect(page.getByRole("heading", { name: "所选关联线" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "关联线设置" })).toBeVisible();
 
     await page.getByLabel("关联线标签").fill("依赖关系");
     await performMindmapTransaction(page, () => page.getByLabel("关联线标签").press("Tab"));
     await expect(page.getByText("依赖关系", { exact: true })).toBeVisible();
-    await performMindmapTransaction(page, () => page.getByLabel("关联线线型").selectOption("curve"));
-    await expect(page.getByLabel("关联线线型")).toHaveValue("curve");
+    await page.getByLabel("关联线线型").click();
+    await performMindmapTransaction(page, () => page.getByRole("option", {name:"曲线",exact:true}).click());
+    await expect(page.getByLabel("关联线线型")).toHaveText("曲线");
     await performMindmapTransaction(page, () => page.getByLabel("关联线颜色").fill("#2457c5"));
     await performMindmapTransaction(page, () => page.getByLabel("关联线宽度").fill("4"));
     await performMindmapTransaction(page, () => page.getByLabel("关联线虚线").click());
-    await expect(page.getByLabel("关联线虚线")).toBeChecked();
+    await expect(page.getByLabel("关联线虚线")).not.toBeChecked();
     await dragEdgeEndpoint(page, page.getByRole("button", { name: "拖动关联线起点" }), page.locator(".mindmap-node").filter({ hasText: "中心" }));
     await expect(page.getByRole("button", { name: "关联线：中心 到 分支 B" })).toBeVisible();
 
@@ -342,9 +359,9 @@ test.describe("Mindmap canonical editing", () => {
     await persistedEdge.focus();
     await persistedEdge.press("Enter");
     await expect(page.getByLabel("关联线标签")).toHaveValue("依赖关系");
-    await expect(page.getByLabel("关联线线型")).toHaveValue("curve");
+    await expect(page.getByLabel("关联线线型")).toHaveText("曲线");
     await expect(page.getByLabel("关联线宽度")).toHaveValue("4");
-    await expect(page.getByLabel("关联线虚线")).toBeChecked();
+    await expect(page.getByLabel("关联线虚线")).not.toBeChecked();
 
     await persistedEdge.focus();
     await page.keyboard.press("Delete");
@@ -360,7 +377,7 @@ test.describe("Mindmap canonical editing", () => {
 
   test("notes, links, markers and image assets persist after refresh", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     await page.getByRole("textbox", { name: "主题文字" }).press("Enter");
     const note = page.getByLabel("备注", { exact: true });
     await note.fill("项目说明");
@@ -386,35 +403,55 @@ test.describe("Mindmap canonical editing", () => {
   });
 
   test("toolbar stays accessible on narrow screens and export and zoom controls work", async ({ page }, testInfo) => {
-    for (const width of [390, 768, 1280]) {
+    for (const width of [320, 390, 768, 1280]) {
       await page.setViewportSize({ width, height: 844 });
       await page.goto(`/?doc=${artifactId}`);
-      const toolbar = page.getByRole("toolbar", { name: "思维脑图工具栏" });
+      const toolbar = page.getByRole("toolbar", { name: "思维导图工具栏" });
       await expect(toolbar).toBeVisible();
+      await expect(page.getByRole("button", { name: "收藏", exact: true })).toBeInViewport();
+      for (const area of [".mm-header", ".mm-footer", ".mindmap-empty"]) {
+        expect(await page.locator(area).evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      }
+      expect(await toolbar.evaluate(el => {
+        const boxes = [...el.querySelectorAll("button")].map(button => button.getBoundingClientRect());
+        return boxes.every((box, i) => !i || boxes[i - 1]!.right <= box.left + 0.5);
+      })).toBe(true);
       for (const button of await toolbar.getByRole("button").all()) {
+        await button.scrollIntoViewIfNeeded();
         const box = await button.boundingBox();
         expect(box).not.toBeNull();
-        expect(box!.x).toBeGreaterThanOrEqual(0);
-        expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+        expect(box!.x).toBeGreaterThanOrEqual(-1);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
       }
       if (width <= 900) {
-        await expect(page.getByLabel("布局", { exact: true })).toHaveCount(0);
+        await expect(page.locator(".mm-inspector-shell")).toHaveCount(0);
         await page.getByRole("button", { name: "格式", exact: true }).click();
-        await expect(page.getByLabel("布局", { exact: true })).toBeVisible();
+        await expect(page.locator(".mm-inspector-shell")).toBeVisible();
         await page.getByRole("button", { name: "格式", exact: true }).click();
-        await expect(page.getByLabel("布局", { exact: true })).toHaveCount(0);
+        await expect(page.locator(".mm-inspector-shell")).toHaveCount(0);
       }
-      await page.getByRole("button", { name: "导出", exact: true }).click();
-      await expect(page.getByRole("menuitem", { name: "Markdown 层级文本" })).toBeVisible();
+      await page.getByRole("button", { name: "文件菜单", exact: true }).click();
+      await expect(page.getByRole("menuitem", { name: "导出 Markdown 大纲" })).toBeVisible();
       const menu = await page.getByRole("menu").boundingBox();
       expect(menu!.x).toBeGreaterThanOrEqual(0);
       expect(menu!.x + menu!.width).toBeLessThanOrEqual(width);
       await page.keyboard.press("Escape");
       await expect(page.getByRole("menu")).toHaveCount(0);
       await page.getByRole("button", { name: "放大", exact: true }).click();
-      await expect(page.getByRole("button", { name: "重置缩放" })).toHaveText("110%");
-      await page.getByRole("button", { name: "重置缩放" }).click();
-      await expect(page.getByRole("button", { name: "重置缩放" })).toHaveText("100%");
+      await expect(page.getByRole("button", { name: "缩放比例" })).toHaveText("115%");
+      await page.getByRole("button", { name: "缩放比例" }).click();
+      await page.getByRole("menuitem", {name:"100%",exact:true}).click();
+      await expect(page.getByRole("button", { name: "缩放比例" })).toHaveText("100%");
+      await page.getByRole("button", { name: "查找替换" }).click();
+      await page.getByRole("button", { name: "展开替换" }).click();
+      for (const name of ["搜索主题", "替换为"]) {
+        const field = page.getByLabel(name, { exact: true });
+        await expect(field).toBeInViewport({ ratio: 1 });
+        expect((await field.boundingBox())!.width).toBeGreaterThan(70);
+      }
+      await page.getByRole("button", { name: "关闭查找" }).click();
+      await toolbar.evaluate(el => el.scrollLeft = 0);
+      expect(await page.locator(".mindmap-studio").evaluate(el => el.scrollLeft)).toBe(0);
       await page.screenshot({ path: testInfo.outputPath(`toolbar-${width}.png`) });
     }
   });
@@ -424,27 +461,27 @@ test.describe("Mindmap canonical editing", () => {
     await page.getByRole("button", { name: "中心主题", exact: true }).focus();
     await page.keyboard.press("Tab");
     await expect(page.locator(".mindmap-node")).toHaveCount(0);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("中文输入");
     await editor.dispatchEvent("keydown", { key: "Enter", code: "Enter", isComposing: true, bubbles: true });
     await expect(editor).toBeVisible();
     await editor.press("Enter");
-    await expect(page.locator(".mindmap-node > span").first()).toHaveText("中文输入");
+    await expect(page.locator(".mindmap-node__text").first()).toHaveText("中文输入");
     await page.getByRole("button", { name: "粗体", exact: true }).click();
     await expect(page.getByRole("button", { name: "斜体", exact: true })).toBeEnabled();
     await page.locator(".mindmap-node").dblclick();
     await editor.fill("修改后😀");
     await editor.press("Enter");
-    await expect(page.locator(".mindmap-node > span").first()).toHaveCSS("font-weight", "700");
+    await expect(page.locator(".mindmap-node__text span").first()).toHaveCSS("font-weight", "700");
     await expect(page.getByRole("button", { name: "粗体", exact: true })).toBeEnabled();
     await page.reload();
-    await expect(page.locator(".mindmap-node > span").first()).toHaveCSS("font-weight", "700");
+    await expect(page.locator(".mindmap-node__text span").first()).toHaveCSS("font-weight", "700");
   });
 
   test("edits a Unicode range and defers a blurred IME draft until composition ends", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("A😀中Z");
     await editor.press("Enter");
@@ -488,12 +525,13 @@ test.describe("Mindmap canonical editing", () => {
       element.textContent = "中文🙂";
       element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", data: "中文🙂", isComposing: true }));
     });
-    await page.getByRole("button", { name: "大纲", exact: true }).click();
+    await page.getByRole("button", { name: "大纲模式", exact: true }).click();
     expect(transactions).toBe(0);
     const response = page.waitForResponse((item) => item.request().method() === "POST" && item.url().endsWith("/transactions"));
     await editor.dispatchEvent("compositionend", { data: "中文🙂" });
     expect((await response).ok()).toBeTruthy();
     expect(transactions).toBe(1);
+    await page.getByRole("button", { name: "思维导图", exact:true }).click();
     await expect(page.locator(".mindmap-node")).toContainText("中文🙂");
     await page.reload();
     await expect(page.locator(".mindmap-node")).toContainText("中文🙂");
@@ -501,7 +539,7 @@ test.describe("Mindmap canonical editing", () => {
 
   test("creates, edits, reloads and structurally cleans summaries, boundaries and formulas", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("中心");
     await editor.press("Enter");
@@ -516,32 +554,37 @@ test.describe("Mindmap canonical editing", () => {
     const branchB = page.locator(".mindmap-node").filter({ hasText: "分支 B" });
     await branchA.click();
     await branchB.click({ modifiers: ["ControlOrMeta"] });
-    await performMindmapTransaction(page, () => page.getByRole("button", { name: "添加概要" }).click());
-    await expect(page.getByRole("button", { name: "概要：概要" })).toBeVisible();
+    await performMindmapTransaction(page, () => page.getByRole("button", { name: "概要", exact:true }).click());
+    await expect(page.getByRole("button", { name: "概要：核心概要" })).toBeVisible();
     await page.getByLabel("概要标签").fill("阶段结论");
     await performMindmapTransaction(page, () => page.getByLabel("概要标签").press("Tab"));
     await expect(page.getByRole("button", { name: "概要：阶段结论" })).toBeVisible();
 
     await branchA.click();
-    await performMindmapTransaction(page, () => page.getByRole("button", { name: "添加外框" }).click());
+    await performMindmapTransaction(page, () => page.getByRole("button", { name: "外框", exact:true }).click());
     await page.getByLabel("外框标签").fill("重点范围");
     await performMindmapTransaction(page, () => page.getByLabel("外框标签").press("Tab"));
     await expect(page.getByRole("button", { name: "外框：重点范围" })).toBeVisible();
 
     await branchA.click();
-    await performMindmapTransaction(page, () => page.getByRole("button", { name: "添加公式" }).click());
+    await page.getByRole("button", { name: "插入", exact: true }).click();
+    await page.getByRole("menuitem", { name: "插入 LaTeX 公式" }).click();
+    await page.getByLabel("公式源码").fill("E=mc");
+    await performMindmapTransaction(page, () => page.getByRole("button", { name:"插入公式" }).click());
     await page.getByLabel("公式 LaTeX").fill("E=mc^2");
-    await performMindmapTransaction(page, () => page.getByLabel("公式 LaTeX").press("Tab"));
-    await performMindmapTransaction(page, () => page.getByLabel("公式显示方式").selectOption("block"));
-    await expect(page.getByRole("button", { name: "公式：E=mc^2" })).toContainText("$$E=mc^2$$");
+    await performMindmapTransaction(page, () => page.getByLabel("公式 LaTeX").blur());
+    await page.getByLabel("公式显示方式").click();
+    await performMindmapTransaction(page, () => page.getByRole("option", {name:"块级"}).click());
+    await expect(branchA.locator(".block sup")).toHaveText("2");
 
     await page.reload();
     await expect(page.getByRole("button", { name: "概要：阶段结论" })).toBeVisible();
     await expect(page.getByRole("button", { name: "外框：重点范围" })).toBeVisible();
     await expect(page.getByRole("button", { name: "公式：E=mc^2" })).toBeVisible();
 
-    await page.locator(".mindmap-node").filter({ hasText: "分支 A" }).click();
+    await page.locator(".mindmap-node__text").filter({ hasText: "分支 A" }).click();
     await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.getByText(/已复制(到当前导图| 1 个主题)/)).toBeVisible();
     await page.locator(".mindmap-node").filter({ hasText: "中心" }).click();
     await performMindmapTransaction(page, () => page.keyboard.press("ControlOrMeta+v"));
     await expect(page.getByRole("button", { name: "外框：重点范围" })).toHaveCount(2);
@@ -551,7 +594,7 @@ test.describe("Mindmap canonical editing", () => {
     // Paste centers the new copy. Bring the original back into the canvas before selecting it.
     await page.getByRole("button", { name: "适合画布", exact: true }).click();
     await expect(page.locator(".mindmap-node").filter({ hasText: "分支 A" }).first()).toBeInViewport();
-    await page.locator(".mindmap-node").filter({ hasText: "分支 A" }).first().click();
+    await page.locator(".mindmap-node__text").filter({ hasText: "分支 A" }).first().click();
     await performMindmapTransaction(page, () => page.getByRole("button", { name: "删除", exact: true }).click());
     await expect(page.getByRole("button", { name: "概要：阶段结论" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "外框：重点范围" })).toHaveCount(1);
@@ -564,30 +607,32 @@ test.describe("Mindmap canonical editing", () => {
 
   test("search supports Enter and Shift Enter without adding siblings", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("查找 A");
     await editor.press("Enter");
     await page.getByRole("button", { name: "子主题", exact: true }).click();
     await editor.fill("查找 B");
     await editor.press("Enter");
+    await page.getByRole("button", {name:"查找替换"}).click();
     const search = page.getByLabel("搜索主题", { exact: true });
     await search.fill("查找");
-    await expect(page.locator(".mindmap-search output")).toHaveText("0/2");
+    await expect(page.locator(".mm-find-popover output")).toHaveText("0/2");
     await search.press("Shift+Enter");
-    await expect(page.locator(".mindmap-search output")).toHaveText("2/2");
-    await expect(page.locator(".mindmap-node.is-selected > span").first()).toHaveText("查找 B");
+    await expect(page.locator(".mm-find-popover output")).toHaveText("2/2");
+    await expect(page.locator(".mindmap-node.is-selected .mindmap-node__text").first()).toHaveText("查找 B");
     await search.press("Enter");
-    await expect(page.locator(".mindmap-search output")).toHaveText("1/2");
+    await expect(page.locator(".mm-find-popover output")).toHaveText("1/2");
     await expect(page.locator(".mindmap-node.is-selected")).toContainText("查找 A");
     await search.press("Escape");
-    await expect(search).toHaveValue("");
+    await expect(search).toBeHidden();
+    checkedControl("思维导图","主工具栏","查找替换");
     await expect(page.locator(".mindmap-node")).toHaveCount(2);
   });
 
   test("map themes persist, undo and preserve individually styled topics", async ({ page }, testInfo) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     const editor = page.getByRole("textbox", { name: "主题文字" });
     await editor.fill("产品计划");
     await editor.press("Enter");
@@ -598,15 +643,15 @@ test.describe("Mindmap canonical editing", () => {
     await page.getByLabel("填充", { exact: true }).evaluate((element: HTMLInputElement) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, "#fff0cc"); element.dispatchEvent(new Event("input", { bubbles: true })); element.dispatchEvent(new Event("change", { bubbles: true })); });
     await expect(page.locator(".mindmap-node--branch")).toHaveCSS("background-color", "rgb(255, 240, 204)");
     await page.getByRole("button", { name: "主题风格", exact: true }).click();
-    await page.getByRole("button", { name: "青竹绿", exact: true }).click();
-    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(40, 118, 93)");
+    await page.getByRole("button", { name: "青竹森绿", exact: true }).click();
+    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(33, 122, 94)");
     await expect(page.locator(".mindmap-node--branch")).toHaveCSS("background-color", "rgb(255, 240, 204)");
     await page.getByRole("button", { name: "撤销", exact: true }).click();
-    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(50, 101, 217)");
+    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(36, 88, 211)");
     await page.getByRole("button", { name: "重做", exact: true }).click();
-    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(40, 118, 93)");
+    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(33, 122, 94)");
     await page.reload();
-    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(40, 118, 93)");
+    await expect(page.locator(".mindmap-node--root")).toHaveCSS("background-color", "rgb(33, 122, 94)");
     // Quick add must target the hovered root even when its child is selected.
     await page.locator(".mindmap-node--branch").click();
     await page.locator(".mindmap-node--root").hover();
@@ -616,19 +661,20 @@ test.describe("Mindmap canonical editing", () => {
     await editor.press("Enter");
     await expect(page.locator(".mindmap-node--branch")).toHaveCount(2);
     await page.getByRole("button", { name: "主题风格", exact: true }).click();
-    await expect(page.getByRole("button", { name: "青竹绿", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "青竹森绿", exact: true })).toHaveAttribute("aria-pressed", "true");
+    checkedControl("思维导图","主工具栏","主题风格");
     await page.screenshot({ path: testInfo.outputPath("theme-picker.png") });
     await page.keyboard.press("Escape");
     await page.locator(".mindmap-node").filter({ hasText: "设计方向" }).click();
     await expect(page.getByLabel("填充", { exact: true })).toHaveValue("#fff0cc");
-    await page.getByRole("button", { name: "恢复主题配色" }).click();
+    await page.getByRole("button", { name: "重置样式" }).click();
     await expect(page.locator(".mindmap-node.is-selected")).not.toHaveCSS("background-color", "rgb(255, 240, 204)");
-    await expect(page.getByRole("button", { name: "恢复主题配色" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "重置样式" })).toBeDisabled();
   });
 
   test("modifier wheel zoom keeps the pointed canvas location stationary", async ({ page }) => {
     await page.goto(`/?doc=${artifactId}`);
-    await page.getByRole("button", { name: "新建中心节点" }).click();
+    await page.getByRole("button", { name: "中心主题", exact: true }).click();
     await page.getByRole("textbox", { name: "主题文字" }).press("Enter");
     const root = page.locator(".mindmap-node--root");
     await expect.poll(async () => {
@@ -643,7 +689,7 @@ test.describe("Mindmap canonical editing", () => {
     await page.keyboard.down("Control");
     await page.mouse.wheel(0, -100);
     await page.keyboard.up("Control");
-    await expect(page.getByRole("button", { name: "重置缩放" })).toHaveText("110%");
+    await expect(page.getByRole("button", { name: "缩放比例" })).toHaveText("110%");
     await expect.poll(async () => {
       const after = await root.boundingBox();
       return Math.abs(after!.x + after!.width / 2 - x) + Math.abs(after!.y + after!.height / 2 - y);

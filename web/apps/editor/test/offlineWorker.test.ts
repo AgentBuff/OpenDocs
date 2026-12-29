@@ -22,9 +22,9 @@ function worker(quota = false) {
   const template = readFileSync(new URL("../offline-worker.template.js", import.meta.url), "utf8")
     .replace("__OO_CACHE_NAME__", "open-office-shell-test").replace("__OO_SHELL_ASSETS__", "[]");
   runInNewContext(template, { URL, fetch, caches, AbortController, setTimeout, clearTimeout, self: { clients: { claim: async () => undefined }, location: { origin: "https://office.test" }, addEventListener: (name: string, fn: (event: any) => void) => listeners.set(name, fn) } });
-  function request(path: string, mode = "cors"): Promise<Response> | undefined {
+  function request(path: string, mode = "cors", cache = "default"): Promise<Response> | undefined {
     let response: Promise<Response> | undefined;
-    listeners.get("fetch")!({ request: { url: new URL(path, "https://office.test").href, method: "GET", mode }, respondWith: (value: Promise<Response>) => { response = value; } });
+    listeners.get("fetch")!({ request: { url: new URL(path, "https://office.test").href, method: "GET", mode, cache }, respondWith: (value: Promise<Response>) => { response = value; } });
     return response;
   }
   async function warm(urls: string[]) {
@@ -46,6 +46,9 @@ describe("offline app shell transport", () => {
     const w = worker();
     expect(w.request("/api/artifacts/a/snapshot")).toBeUndefined();
     expect(w.request("/api/artifacts/a/reviews")).toBeUndefined();
+    expect(w.request("/api/artifacts/a/assets/f", "navigate")).toBeUndefined();
+    expect(w.request("/api/artifacts/a/assets/f", "cors", "no-store")).toBeUndefined();
+    expect(w.request("/api/artifacts?scope=linkable")).toBeUndefined();
     expect(w.fetch).not.toHaveBeenCalled();
   });
   it("keeps a successful response usable when cache quota is exhausted", async () => {

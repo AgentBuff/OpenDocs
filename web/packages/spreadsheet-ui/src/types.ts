@@ -1,4 +1,4 @@
-import type { GridRange, SortDirection } from "@open-office/schema/artifact";
+import type { GridRange, SheetLink, SheetMedia, SortDirection, PivotFields, SpreadsheetChart } from "@open-office/schema/artifact";
 
 /**
  * Typed Spreadsheet semantic command surface.
@@ -58,6 +58,8 @@ export interface SpreadsheetDeleteSheetPayload {
   type: "deleteSheet";
   sheetId: string;
 }
+
+export type CellShift = "right" | "down" | "left" | "up";
 
 export interface SpreadsheetInsertRowsPayload {
   type: "insertRows";
@@ -123,6 +125,7 @@ export interface SpreadsheetFormatRangePayload {
 
 export interface SpreadsheetClearRangePayload {
   type: "clearRange";
+  cutId?: string;
   sheetId: string;
   range: GridRange;
   mode: "contents" | "formats" | "all";
@@ -141,6 +144,7 @@ export type SpreadsheetPasteMode = "all" | "values" | "formats";
 
 export interface SpreadsheetPasteRangePayload {
   type: "pasteRange";
+  cutId?: string;
   sheetId: string;
   startRow: number;
   startColumn: number;
@@ -236,13 +240,22 @@ export interface SpreadsheetDeleteDataValidationPayload {
 
 /** Discriminated union of every Spreadsheet command the server accepts. */
 export type SpreadsheetSemanticCommand =
+  | { typeId: "spreadsheet.upsertMedia"; payload: { type: "upsertMedia"; sheetId: string; media: SheetMedia } }
+  | { typeId: "spreadsheet.deleteMedia"; payload: { type: "deleteMedia"; sheetId: string; mediaId: string } }
+  | { typeId: "spreadsheet.upsertPivot"; payload: { type: "upsertPivot"; sheetId: string; pivotId: string; source: SheetLink; fields: PivotFields; row: number; column: number } }
+  | { typeId: "spreadsheet.detachPivot"; payload: { type: "detachPivot"; sheetId: string; pivotId: string } }
+  | { typeId: "spreadsheet.upsertChart"; payload: { type: "upsertChart"; sheetId: string; chart: SpreadsheetChart } }
+  | { typeId: "spreadsheet.deleteChart"; payload: { type: "deleteChart"; sheetId: string; chartId: string } }
   | { typeId: "spreadsheet.setCell"; payload: SpreadsheetSetCellPayload }
   | { typeId: "spreadsheet.clearCell"; payload: SpreadsheetClearCellPayload }
+  | { typeId: "spreadsheet.setCellLink"; payload: { type: "setCellLink"; sheetId: string; row: number; column: number; href: string | null; text?: string; tooltip?: string } }
+  | { typeId: "spreadsheet.setCellInternalLink"; payload: { type: "setCellInternalLink"; sheetId: string; row: number; column: number; target: SheetLink; text?: string; tooltip?: string } }
   | { typeId: "spreadsheet.setCellStyle"; payload: SpreadsheetSetCellStylePayload }
   | { typeId: "spreadsheet.setSheetMetadata"; payload: SpreadsheetSetSheetMetadataPayload }
   | { typeId: "spreadsheet.createSheet"; payload: SpreadsheetCreateSheetPayload }
   | { typeId: "spreadsheet.renameSheet"; payload: SpreadsheetRenameSheetPayload }
   | { typeId: "spreadsheet.deleteSheet"; payload: SpreadsheetDeleteSheetPayload }
+  | { typeId: "spreadsheet.shiftCells"; payload: { type: "shiftCells"; sheetId: string; range: GridRange; direction: CellShift } }
   | { typeId: "spreadsheet.insertRows"; payload: SpreadsheetInsertRowsPayload }
   | { typeId: "spreadsheet.deleteRows"; payload: SpreadsheetDeleteRowsPayload }
   | { typeId: "spreadsheet.insertColumns"; payload: SpreadsheetInsertColumnsPayload }

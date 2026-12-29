@@ -112,7 +112,8 @@ describe("printing the measured document preview", () => {
     Object.defineProperty(proto, "decode", { configurable: true, value: () => pending });
     const native = vi.spyOn(window, "print").mockImplementation(() => { expect(document.querySelector(".document-preview-print article p")?.textContent).toBe("正文"); });
     let state!: ReturnType<typeof usePreviewPrint>;
-    function Preview() { state = usePreviewPrint(pages); return null; }
+    const measured = { current: pages };
+    function Preview() { state = usePreviewPrint(measured); return null; }
     try {
       act(() => root.render(<Preview />));
       expect(document.querySelector(".document-preview-print")).toBeNull();
@@ -130,12 +131,35 @@ describe("printing the measured document preview", () => {
     }
   });
 
+  it("uses a replaced measurement flow while preparing the first print without waiting for another render", async () => {
+    const initial = fixture('<p data-box="0:35"><img src="/delayed">旧内容</p>', 1);
+    const measured = { current: initial };
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    Object.defineProperty(initial[0].flow.querySelector("img")!, "decode", { value: () => ready });
+    const native = vi.spyOn(window, "print").mockImplementation(() => {});
+    let state!: ReturnType<typeof usePreviewPrint>;
+    function Preview() { state = usePreviewPrint(measured); return null; }
+    act(() => root.render(<Preview />));
+    await act(async () => {
+      const printing = state.print();
+      initial[0].flow.remove();
+      measured.current = fixture('<p data-box="0:35">更新后的正文</p>', 1);
+      release();
+      await printing;
+    });
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".document-preview-print article p")?.textContent).toBe("更新后的正文");
+    expect(state.printError).toBe("");
+  });
+
   it("reports a failed asset and avoids sending an empty page to the print dialog", async () => {
     const pages = fixture('<p data-box="0:75"><img src="/missing"></p>', 1);
     const image = pages[0].flow.querySelector("img")!;
     Object.defineProperty(image, "decode", { value: () => Promise.reject(new Error("unavailable")) });
     let state!: ReturnType<typeof usePreviewPrint>;
-    function Preview() { state = usePreviewPrint(pages); return null; }
+    const measured = { current: pages };
+    function Preview() { state = usePreviewPrint(measured); return null; }
     const native = vi.spyOn(window, "print").mockImplementation(() => {});
     act(() => root.render(<Preview />));
     await act(async () => { await state.print(); });

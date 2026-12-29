@@ -32,7 +32,7 @@ const formatState: TableFormatState = {
   strikethrough: false,
   fontSize: null,
   textColor: null,
-  highlightColor: null,
+  shadingColor: null,
   fillColor: null,
   horizontalAlign: null,
   verticalAlign: null,
@@ -179,7 +179,9 @@ describe("table selection toolbar menus", () => {
     openMenu("单元格填充颜色更多选项");
     const swatch = themeRoot.querySelector<HTMLElement>(".toolbar-color-swatch");
     expect(swatch, "a colour swatch").not.toBeNull();
-    const color = swatch!.getAttribute("aria-label")!;
+    expect(swatch!.getAttribute("aria-label")).toBe("主题色 1 #ffffff");
+    const color = swatch!.getAttribute("title")!;
+    expect(color).toBe("#ffffff");
     pressAndClick(swatch!);
 
     expect(onFormat).toHaveBeenCalledWith({ fillColor: color });

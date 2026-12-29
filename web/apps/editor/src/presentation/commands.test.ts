@@ -110,8 +110,14 @@ describe("Presentation semantic UI commands", () => {
       { type: "reorderNode", slideId: "slide-1", nodeId: "a", index: 1 },
     ]);
     expect(multiNodeArrangeCommands("slide-1", nodes, ["c", "d"], "selection.sendToBack")).toEqual([
-      { type: "reorderNode", slideId: "slide-1", nodeId: "d", index: 0 },
       { type: "reorderNode", slideId: "slide-1", nodeId: "c", index: 0 },
+      { type: "reorderNode", slideId: "slide-1", nodeId: "d", index: 1 },
+    ]);
+    expect(multiNodeArrangeCommands("slide-1", nodes, ["a", "d"], "selection.bringToFront")).toEqual([
+      { type: "reorderNode", slideId: "slide-1", nodeId: "a", index: 2 },
+    ]);
+    expect(multiNodeArrangeCommands("slide-1", nodes, ["a", "d"], "selection.sendToBack")).toEqual([
+      { type: "reorderNode", slideId: "slide-1", nodeId: "d", index: 1 },
     ]);
     expect(multiNodeArrangeCommands("slide-1", nodes, ["a", "b"], "selection.alignLeft")).toEqual([
       { type: "alignNodes", slideId: "slide-1", nodeIds: ["a", "b"], alignment: "left" },

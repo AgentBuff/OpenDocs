@@ -74,11 +74,31 @@ test.describe("Presentation text and object interactions", () => {
     });
     await page.goto(`/?doc=${artifactId}`);
     await page.getByRole("button", { name: "创建首张幻灯片" }).click();
-    await page.getByRole("button", { name: "形状", exact: true }).first().click();
-    await page.getByRole("button", { name: "形状", exact: true }).first().click();
-    await page.getByRole("button", { name: "形状", exact: true }).first().click();
+    const shape = page.getByRole("button", { name: "形状", exact: true }).first();
+    // A lock claim precedes the transaction. Repeated insertions must use the
+    // next snapshot, even when the lock service is slow.
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/slide-lock", async route => {
+      await pending;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      const claim = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/slide-lock"));
+      await shape.click();
+      await claim;
+      await expect(shape).toBeDisabled({ timeout: 3000 });
+      await expect(page.locator(".presentation-studio__status")).toContainText("正在保存");
+      expect(transactionCommands.flat().filter(cmd => cmd.typeId === "presentation.insertNode")).toHaveLength(0);
+    } finally {
+      release();
+    }
+    await shape.click();
+    await shape.click();
     const nodes = page.locator(".presentation-studio__node--hit-target");
     await expect(nodes).toHaveCount(3);
+    await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
+    expect(transactionCommands.flat().filter(cmd => cmd.typeId === "presentation.insertNode")).toHaveLength(3);
     await nodes.nth(0).focus();
     await nodes.nth(0).press("Enter");
     await nodes.nth(1).focus();
@@ -144,8 +164,10 @@ test.describe("Presentation text and object interactions", () => {
     await page.getByLabel("编辑文本对象").press("ControlOrMeta+Enter");
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
     await page.getByRole("toolbar", { name: "文本工具栏" }).getByRole("button", { name: "打开对象属性" }).click();
-    await page.getByLabel("垂直对齐").selectOption("bottom");
-    await page.getByLabel("自动适应").selectOption("shrinkText");
+    await page.getByLabel("垂直对齐").click();
+    await page.getByRole("option", { name: "底端" }).click();
+    await page.getByLabel("自动适应").click();
+    await page.getByRole("option", { name: "缩小文字" }).click();
     await page.getByRole("button", { name: "应用文本框" }).click();
     const frame = page.locator(".presentation-studio__stage .presentation-studio__text-content");
     await expect(frame).toHaveCSS("justify-content", "flex-end");

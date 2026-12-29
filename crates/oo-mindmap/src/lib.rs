@@ -2349,7 +2349,7 @@ fn insertion_index(
             len: siblings.len(),
         });
     }
-    if let Some(previous) = siblings.get(sibling_index.saturating_sub(1)) {
+    if let Some(previous) = sibling_index.checked_sub(1).and_then(|i| siblings.get(i)) {
         let subtree = graph.collect_subtree(&previous.id)?;
         let last = subtree
             .iter()
@@ -4385,6 +4385,54 @@ mod tests {
             assert!(descriptor.type_id.starts_with("mindmap."));
             assert!(descriptor.scope.starts_with("mindmap."));
         }
+    }
+
+    #[test]
+    fn first_position_precedes_existing_subtrees_on_insert_move_and_undo() {
+        let mut engine = engine();
+        let add = |id: &str, parent: Option<&str>| MindmapCommand::AddNode {
+            node_id: id.into(),
+            parent_id: parent.map(str::to_owned),
+            content: None,
+            attrs: Map::new(),
+            index: 0,
+        };
+        engine
+            .execute(MindmapCommandBatch {
+                base_revision: 0,
+                commands: vec![
+                    add("root", None),
+                    add("a", Some("root")),
+                    add("leaf", Some("a")),
+                    add("b", Some("root")),
+                ],
+            })
+            .unwrap();
+        let ids = |engine: &MindmapEngine| {
+            engine
+                .model()
+                .nodes
+                .iter()
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&engine), ["root", "b", "a", "leaf"]);
+        let initial = engine.model().clone();
+        engine
+            .execute(MindmapCommandBatch {
+                base_revision: 1,
+                commands: vec![MindmapCommand::MoveNode {
+                    node_id: "a".into(),
+                    new_parent_id: Some("root".into()),
+                    index: 0,
+                }],
+            })
+            .unwrap();
+        assert_eq!(ids(&engine), ["root", "a", "leaf", "b"]);
+        engine.undo(2).unwrap();
+        assert_eq!(engine.model(), &initial);
+        engine.redo(3).unwrap();
+        assert_eq!(ids(&engine), ["root", "a", "leaf", "b"]);
     }
 
     #[test]

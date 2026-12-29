@@ -1,3 +1,4 @@
+import { HEADING_LEVELS, paragraphStyleKey } from "../toolbar/documentStyles.js";
 import { useRef, type ReactNode } from "react";
 import type { DocumentBlock, DocumentBlockKind } from "@open-office/schema/artifact";
 import { Icon } from "@open-office/ui";
@@ -29,6 +30,15 @@ export function BlockMenu({
   onInsertTodo,
   onInsertCode,
   onDivider,
+  onInsertFormula,
+  onInsertToc,
+  onInsertCountdown,
+  onInsertPageBreak,
+  onDuplicate,
+  canMoveUp,
+  canMoveDown,
+  onMoveUp,
+  onMoveDown,
 }: {
   block: DocumentBlock;
   onClose: () => void;
@@ -48,10 +58,19 @@ export function BlockMenu({
   onInsertTodo: () => void;
   onInsertCode: () => void;
   onDivider: () => void;
+  onInsertFormula?: () => void;
+  onInsertToc?: () => void;
+  onInsertCountdown?: () => void;
+  onInsertPageBreak?: () => void;
+  onDuplicate?: () => void;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }) {
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const kind = block.kind.type === "heading" ? `heading-${block.kind.level}` : block.kind.type;
+  const kind = paragraphStyleKey(block.kind, block.presentation.namedStyle?.name);
   const styleButton = (value: string, label: string, content: ReactNode) => (
     <button
       key={value}
@@ -90,7 +109,7 @@ export function BlockMenu({
         <div className="block-row__menu-title">样式</div>
         <div className="block-row__menu-grid block-row__menu-grid--styles">
           {styleButton("paragraph", "正文", <span className="block-row__menu-type">T</span>)}
-          {[1, 2, 3, 4, 5, 6].map((level) => styleButton(`heading-${level}`, `标题 ${level}`, <span className="block-row__menu-type">H{level}</span>))}
+          {HEADING_LEVELS.map((level) => styleButton(`heading-${level}`, `标题 ${level}`, <span className="block-row__menu-type">H{level}</span>))}
         </div>
         <div className="block-row__menu-grid block-row__menu-grid--formats">
           {alignButton("left", "左对齐")}
@@ -113,6 +132,9 @@ export function BlockMenu({
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertCallout}><Icon name="highlight" /><span>高亮内容块</span></button>
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertTodo}><Icon name="todo" /><span>待办事项</span></button>
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertCode}><Icon name="code" /><span>代码块</span></button>
+          {onInsertFormula && <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertFormula}><Icon name="text" /><span>公式 (LaTeX)</span></button>}
+          {onInsertToc && <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertToc}><Icon name="ordered-list" /><span>文档目录</span></button>}
+          {onInsertCountdown && <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertCountdown}><Icon name="history" /><span>倒计时</span></button>}
         </div>
       </section>
       <input
@@ -134,6 +156,7 @@ export function BlockMenu({
         className="sr-only"
         type="file"
         accept="image/*"
+        aria-label="在此处上传图片"
         tabIndex={-1}
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];
@@ -148,7 +171,11 @@ export function BlockMenu({
         <div className="block-row__menu-title">结构</div>
         <div className="block-row__menu-list">
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onDivider}><Icon name="divider" /><span>分隔线</span></button>
+          {onInsertPageBreak && <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsertPageBreak}><Icon name="divider" /><span>分页符</span></button>}
           <button className="block-row__menu-item" type="button" role="menuitem" onClick={onInsert}><Icon name="insert" /><span>在下方插入块</span></button>
+          {onDuplicate && <button className="block-row__menu-item" type="button" role="menuitem" onClick={onDuplicate}><Icon name="copy" /><span>创建副本</span></button>}
+          {onMoveUp && <button className="block-row__menu-item" type="button" role="menuitem" disabled={!canMoveUp} onClick={onMoveUp}><Icon name="arrow-up" /><span>上移块</span></button>}
+          {onMoveDown && <button className="block-row__menu-item" type="button" role="menuitem" disabled={!canMoveDown} onClick={onMoveDown}><Icon name="arrow-down" /><span>下移块</span></button>}
           <button className="block-row__menu-item block-row__menu-item--danger" type="button" role="menuitem" onClick={onDelete}><Icon name="delete" /><span>删除块</span></button>
         </div>
       </section>

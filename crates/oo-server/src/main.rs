@@ -4,14 +4,24 @@
 //! - `OO_BIND`：监听地址，默认 `127.0.0.1:8787`
 //! - `OO_DATA_DIR`：数据目录，默认 `./data`
 //! - `OO_DATABASE_URL`：SQLite 连接串，默认 `sqlite://<数据目录>/open-office.db`
-//! - `OO_TRUST_USER_HEADER`：设为 `1` 才信任 `X-OO-User`（默认关闭，仅限本地开发）
+//! - `OO_SQLITE_JOURNAL_MODE`：本地磁盘默认 wal，可显式选择 delete
+//! - `CORE_ISSUER`：AgentBuff Core OIDC Issuer，默认 `http://127.0.0.1:18000`
+//! - `CORE_CLIENT_ID`：Public PKCE OIDC Client ID，默认 `agentbuff-office`
+//! - `CORE_SCOPE`：OIDC Scope，默认 `openid profile email directory.read`
+//! - `CORE_CONSOLE_URL`：Core 控制台入口地址，默认 `http://127.0.0.1:5170`
+//! - `CORE_JWKS_TTL_SECONDS`：JWKS 缓存 TTL（秒），默认 `300`
+//! - `OO_DIRECTORY_FILE`：启动时同步组织与部门成员的 JSON 文件
+//! - `OO_DIRECTORY_REFRESH_SECONDS`：可选的目录刷新间隔，单位为秒
+//! - `OO_DIRECTORY_MAX_AGE_SECONDS`：仅成员模式下可限制目录文件最长有效秒数
 //! - `RUST_LOG`：日志级别，默认 `info`
 
-use std::sync::Arc;
-
-use oo_server::auth::{trust_user_header_from_env, TRUST_USER_HEADER_ENV};
+use oo_server::auth::{jwks_ttl_from_env, CoreOidcVerifier, OidcPublicConfig};
+use oo_server::directory_age::DirectoryAge;
 use oo_server::store::{remove_unreferenced, LocalFsStore};
 use oo_server::{build_router, db, AppState};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::io::AsyncReadExt;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -21,13 +31,81 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let bind = std::env::var("OO_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
+    // Check the exact address that will be bound before opening or migrating a database.
+    let bind = tokio::net::lookup_host(bind)
+        .await?
+        .next()
+        .ok_or("OO_BIND 没有可用的监听地址")?;
+
+    let oidc_config = OidcPublicConfig::from_env()?;
+    let jwks_ttl = jwks_ttl_from_env()?;
+    let oidc = Arc::new(CoreOidcVerifier::new_remote(oidc_config.clone(), jwks_ttl)?);
+
+    let enforce_watermark = match std::env::var("OO_ENFORCE_WATERMARK") {
+        Ok(value) if value == "1" => true,
+        Ok(value) if value == "0" => false,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => return Err("OO_ENFORCE_WATERMARK 须为 0 或 1".into()),
+    };
+    let require_directory_member = match std::env::var("OO_DIRECTORY_MEMBERS_ONLY") {
+        Ok(value) if value == "1" => true,
+        Ok(value) if value == "0" => false,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => return Err("OO_DIRECTORY_MEMBERS_ONLY 须为 0 或 1".into()),
+    };
+    if require_directory_member && std::env::var_os("OO_DIRECTORY_FILE").is_none() {
+        return Err("限制目录成员访问需要 OO_DIRECTORY_FILE".into());
+    }
     let data_dir = std::env::var("OO_DATA_DIR").unwrap_or_else(|_| "./data".into());
     let database_url = std::env::var("OO_DATABASE_URL")
         .unwrap_or_else(|_| format!("sqlite://{data_dir}/open-office.db"));
 
     tokio::fs::create_dir_all(&data_dir).await?;
 
-    let pool = db::connect(&database_url).await?;
+    let journal = match std::env::var("OO_SQLITE_JOURNAL_MODE") {
+        Ok(mode) => mode,
+        Err(std::env::VarError::NotPresent) => "wal".into(),
+        Err(error) => return Err(error.into()),
+    };
+    let directory_path = std::env::var_os("OO_DIRECTORY_FILE").map(std::path::PathBuf::from);
+    let refresh = std::env::var("OO_DIRECTORY_REFRESH_SECONDS").map_or_else(
+        |error| match error {
+            std::env::VarError::NotPresent => Ok(None),
+            _ => Err("OO_DIRECTORY_REFRESH_SECONDS 无效"),
+        },
+        |raw| {
+            raw.parse::<std::num::NonZeroU32>()
+                .map(Some)
+                .map_err(|_| "OO_DIRECTORY_REFRESH_SECONDS 须为正整数")
+        },
+    )?;
+    if refresh.is_some() && directory_path.is_none() {
+        return Err("启用目录刷新需要 OO_DIRECTORY_FILE".into());
+    }
+    let max_age = match std::env::var("OO_DIRECTORY_MAX_AGE_SECONDS") {
+        Err(std::env::VarError::NotPresent) => None,
+        Ok(raw) => {
+            let seconds = raw
+                .parse::<std::num::NonZeroU32>()
+                .map_err(|_| "OO_DIRECTORY_MAX_AGE_SECONDS 须为正整数")?;
+            if !require_directory_member || refresh.is_none_or(|poll| poll >= seconds) {
+                return Err("目录有效期须启用仅成员访问和定时刷新，且须大于刷新间隔".into());
+            }
+            Some(Duration::from_secs(seconds.get().into()))
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let directory = match &directory_path {
+        Some(path) => Some(read_directory(path, max_age.is_some()).await?),
+        None => None,
+    };
+    let directory_age = match (&directory, max_age) {
+        (Some(file), Some(limit)) => Some(Arc::new(DirectoryAge::new(file.modified, limit)?)),
+        _ => None,
+    };
+    let pool = db::connect_online(&database_url, &journal).await?;
+    oo_server::organization::configure(&pool, directory.as_ref().map(|file| file.bytes.as_slice()))
+        .await?;
     let store = Arc::new(LocalFsStore::new(format!("{data_dir}/blobs")).await?);
     // SQL migration 无法读取文件系统里的旧历史对象，默认不猜测对象生命周期。
     // 完成离线历史登记/备份演练后，以 OO_ENABLE_BLOB_GC=1 显式开启回收。
@@ -41,24 +119,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tracing::info!("未执行未引用 Blob 回收；完成离线历史登记后设置 OO_ENABLE_BLOB_GC=1");
     }
-    let trust_user_header = trust_user_header_from_env();
-    if trust_user_header {
-        tracing::warn!(
-            "{TRUST_USER_HEADER_ENV}=1：X-OO-User 可指定任意 Principal，仅供本地开发，不要用于生产"
-        );
-    }
-    let app = build_router(AppState {
+
+    let state = AppState {
         pool,
         store,
         write_lock: Arc::new(tokio::sync::Mutex::new(())),
         presence: Arc::new(tokio::sync::Mutex::new(
             oo_server::presence::PresenceStore::default(),
         )),
-        trust_user_header,
-    });
+        oidc,
+        enforce_watermark,
+        require_directory_member,
+        directory_age,
+    };
+    if let (Some(path), Some(interval), Some(previous)) = (directory_path, refresh, directory) {
+        tokio::spawn(refresh_directory(state.clone(), path, interval, previous));
+    }
+    tokio::spawn(oo_server::reminders_worker(state.clone()));
+    let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    tracing::info!(%bind, %data_dir, "open-office API 已启动");
+    tracing::info!(
+        %bind,
+        %data_dir,
+        issuer = %oidc_config.issuer,
+        client_id = %oidc_config.client_id,
+        "open-office API 已启动（Core OIDC RS256 JWKS）"
+    );
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -71,4 +158,66 @@ async fn shutdown_signal() {
         tracing::error!(error = %e, "无法监听终止信号");
     }
     tracing::info!("正在关闭……");
+}
+
+struct DirectoryFile {
+    bytes: Vec<u8>,
+    modified: SystemTime,
+}
+
+async fn read_directory(path: &std::path::Path, track_age: bool) -> std::io::Result<DirectoryFile> {
+    // Publishers replace the path atomically. Read the timestamp from the
+    // same open file as the bytes so a concurrent rename cannot renew old data.
+    let mut file = tokio::fs::File::open(path).await?;
+    let modified = if track_age {
+        file.metadata().await?.modified()?
+    } else {
+        SystemTime::UNIX_EPOCH
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await?;
+    Ok(DirectoryFile { bytes, modified })
+}
+
+async fn refresh_directory(
+    state: AppState,
+    path: std::path::PathBuf,
+    interval: std::num::NonZeroU32,
+    mut previous: DirectoryFile,
+) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(interval.get().into())).await;
+        let next = match read_directory(&path, state.directory_age.is_some()).await {
+            Ok(file) if file.modified == previous.modified && file.bytes == previous.bytes => {
+                continue
+            }
+            Ok(file) => file,
+            Err(error) => {
+                tracing::warn!(%error, "无法读取组织目录，保留上一次成功的授权并等待重试");
+                continue;
+            }
+        };
+        let _guard = state.write_lock.lock().await;
+        if let Some(age) = &state.directory_age {
+            if age.check_update(next.modified).is_err() {
+                tracing::warn!("目录时间无效、过期或未递增，拒绝更新");
+                continue;
+            }
+        }
+        if next.bytes != previous.bytes {
+            if let Err(error) =
+                oo_server::organization::configure(&state.pool, Some(&next.bytes)).await
+            {
+                tracing::warn!(%error, "组织目录更新失败，未延长有效期");
+                continue;
+            }
+            tracing::info!("已同步组织目录");
+        }
+        if let Some(age) = &state.directory_age {
+            if let Err(error) = age.publish(next.modified) {
+                tracing::warn!(%error, "更新期间组织目录过期，未延长有效期");
+            }
+        }
+        previous = next;
+    }
 }

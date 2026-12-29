@@ -28,7 +28,7 @@ use oo_protocol::{
 use oo_schema::presentation_v5::{
     Deck, SceneNode, Slide, SlideLayout, SlideMaster, SlidePageSpec, Timeline,
 };
-use oo_schema::{ArtifactPayload, DocumentBlock, DocumentBlockKind, DocumentModel};
+use oo_schema::{ArtifactPayload, DocumentBlock, DocumentModel};
 use oo_spreadsheet::GridViewport;
 use oo_whiteboard::export_projection as export_whiteboard_projection;
 
@@ -167,6 +167,14 @@ pub async fn artifact_projection(
     Query(query): Query<ArtifactProjectionQuery>,
 ) -> Result<Response, AppError> {
     let (_meta, artifact) = load_artifact(&state, &user, &id).await?;
+    if kind == "documentPrint" {
+        crate::artifact_security::require_copy(&state, &user, &_meta).await?;
+    }
+    // The same revision can have different projections after a permission change.
+    let mut headers = headers;
+    if kind == "spreadsheet" && _meta.owner_id != user.id {
+        headers.remove(header::IF_NONE_MATCH);
+    }
     let (projection, data) = match (kind.as_str(), &artifact.payload) {
         ("documentPrint", ArtifactPayload::Document(model)) => (
             ArtifactProjectionKind::DocumentPrint,
@@ -264,6 +272,30 @@ pub async fn artifact_projection(
                 ));
             };
             let viewport = query.spreadsheet.viewport()?;
+            if let Some(grid) =
+                crate::spreadsheet_imports::linked_grid(&state, &user, &_meta, model).await?
+            {
+                let data = grid
+                    .project(sheet_id, viewport)
+                    .map_err(AppError::BadRequest)?;
+                // A source change or a revoked grant does not change this artifact's revision.
+                headers.remove(header::IF_NONE_MATCH);
+                let mut response = projection_response(
+                    id,
+                    artifact.revision,
+                    ArtifactProjectionKind::Spreadsheet,
+                    data,
+                    None,
+                    None,
+                    &headers,
+                );
+                response.headers_mut().remove(header::ETAG);
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, no-store"),
+                );
+                return Ok(response);
+            }
             let data = oo_spreadsheet::projection::project_grid(model, sheet_id, viewport)
                 .map_err(|error| {
                     AppError::BadRequest(format!("spreadsheet projection 失败：{error}"))
@@ -822,7 +854,10 @@ pub async fn blocks(
     Query(query): Query<ProjectionQuery>,
 ) -> Result<Response, AppError> {
     let max_bytes = max_bytes(query.max_bytes)?;
-    let includes = parse_includes(query.include.as_deref(), &["content", "headingPath"])?;
+    let includes = parse_includes(
+        query.include.as_deref(),
+        &["content", "headingPath", "refs"],
+    )?;
     let limit = query.limit.unwrap_or(DEFAULT_BLOCK_LIMIT);
     if !(1..=MAX_BLOCK_LIMIT).contains(&limit) {
         return Err(AppError::BadRequest(format!(
@@ -862,7 +897,7 @@ pub async fn blocks(
         let block = by_id
             .get(item_meta.block_id.as_str())
             .ok_or_else(|| AppError::Internal("projection 引用了不存在的 block".into()))?;
-        let item = outline_item(
+        let mut item = outline_item(
             &id,
             block,
             item_meta,
@@ -870,6 +905,9 @@ pub async fn blocks(
             includes.contains("content"),
             includes.contains("headingPath"),
         );
+        if includes.contains("refs") {
+            item["refs"] = block_refs(&id, revision, block, item_meta);
+        }
         items.push(item);
         if index + 1 < metas.len() {
             next_index = Some(index + 1);
@@ -1202,8 +1240,8 @@ fn collect_block_meta_recursive(
     if !visited.insert(id.to_string()) {
         return;
     }
-    if let DocumentBlockKind::Heading { level } = &block.kind {
-        let level = usize::from((*level).max(1));
+    if let Some(level) = block.effective_outline_level() {
+        let level = usize::from(level);
         heading_path.truncate(level.saturating_sub(1));
         heading_path.push(
             block
@@ -1252,6 +1290,9 @@ fn outline_item(
             }))
         }).collect::<Vec<_>>(),
     });
+    if let Some(level) = block.effective_outline_level() {
+        item["outlineLevel"] = level.into();
+    }
     if include_content {
         item["content"] = serde_json::to_value(&block.content).unwrap_or(Value::Null);
     }
@@ -1262,6 +1303,19 @@ fn outline_item(
         item["sourceRef"] = json!({"artifactId": artifact_id, "blockId": block.id});
     }
     item
+}
+
+fn block_refs(artifact_id: &str, revision: u64, block: &DocumentBlock, meta: &BlockMeta) -> Value {
+    json!([{
+        "artifactId": artifact_id,
+        "blockId": block.id,
+        "revision": revision,
+        "textRange": {
+            "start": 0,
+            "end": block.content.as_ref().map(|content| content.text.chars().count()).unwrap_or(0),
+        },
+        "headingPath": meta.heading_path,
+    }])
 }
 
 fn block_item(
@@ -1284,6 +1338,9 @@ fn block_item(
             }))
         }).collect::<Vec<_>>(),
     });
+    if let Some(level) = block.effective_outline_level() {
+        item["outlineLevel"] = level.into();
+    }
     if includes.content {
         item["content"] = serde_json::to_value(&block.content).unwrap_or(Value::Null);
         // The projection envelope keeps its stable `payload` response slot for API clients,
@@ -1291,16 +1348,7 @@ fn block_item(
         item["payload"] = serde_json::to_value(&block.data).unwrap_or(Value::Null);
     }
     if includes.refs {
-        item["refs"] = json!([{
-            "artifactId": artifact_id,
-            "blockId": block.id,
-            "revision": revision,
-            "textRange": {
-                "start": 0,
-                "end": block.content.as_ref().map(|content| content.text.chars().count()).unwrap_or(0),
-            },
-            "headingPath": meta.heading_path,
-        }]);
+        item["refs"] = block_refs(artifact_id, revision, block, meta);
     }
     if includes.heading_path {
         item["headingPath"] = json!(meta.heading_path);

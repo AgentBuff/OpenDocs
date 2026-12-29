@@ -1,3 +1,5 @@
+import { isDirectoryExpiry } from "./directoryAccess.js";
+
 /** Cache only validated read DTOs. Transactions and authoritative snapshots never use this fallback. */
 const PREFIX = "open-office:offline-read:v1:";
 function storage(): Storage | null { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } }
@@ -7,7 +9,7 @@ export async function cachedRead<T>(key: string, read: () => Promise<T>, parse: 
   try { const value = await read(); cacheRead(key, value); return value; }
   catch (reason) {
     const status = reason && typeof reason === "object" && "status" in reason ? Number(reason.status) : null;
-    if (status === 401 || status === 403 || status === 404) { forgetCachedRead(key); throw reason; }
+    if (isDirectoryExpiry(reason) || status === 401 || status === 403 || status === 404) { forgetCachedRead(key); throw reason; }
     const disconnected = typeof navigator !== "undefined" && !navigator.onLine;
     const transient = status !== null ? status >= 500 : disconnected || reason instanceof TypeError;
     if (!transient) throw reason;

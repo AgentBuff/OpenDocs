@@ -1,0 +1,13 @@
+{
+  "oneOf": [
+    {
+      "$ref": "#/components/schemas/DocumentReviewAnchor"
+    },
+    {
+      "$ref": "#/components/schemas/SpreadsheetReviewAnchor"
+    },
+    {
+      "$ref": "#/components/schemas/WhiteboardReviewAnchor"
+    }
+  ]
+}

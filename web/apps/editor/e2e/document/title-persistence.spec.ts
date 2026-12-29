@@ -111,7 +111,7 @@ test.describe("Document title persistence", () => {
       await title.fill("first instance queued title"); await title.press("Enter");
       await page.getByRole("button", { name: "返回文档列表", exact: true }).click();
       await expect(title).toHaveCount(0);
-      await page.locator(".table__body .row--document").filter({ hasText: "E2E original title" }).click();
+      await page.locator(".table__body .row--document").filter({ hasText: "E2E original title" }).filter({ hasText: fixture.artifactId.slice(0, 12) }).click();
       await expect(title).toHaveValue("first instance queued title");
       await expect(page.locator(".editor__status")).toHaveText("正在保存…");
       await title.fill("reopened latest title"); await title.press("Enter");
@@ -139,12 +139,12 @@ test.describe("Document title persistence", () => {
       const title = page.getByRole("textbox", { name: "文档标题", exact: true });
       await title.fill("delayed committed title"); await title.press("Enter"); await firstRequest;
       await page.getByRole("button", { name: "返回文档列表", exact: true }).click();
-      await page.locator(".table__body .row--document").filter({ hasText: "E2E independent title" }).click();
+      await page.locator(".table__body .row--document").filter({ hasText: "E2E independent title" }).filter({ hasText: other.artifactId.slice(0, 12) }).click();
       await title.fill("independent saved title"); await title.press("Enter");
       await expect.poll(() => savedTitle(request, other.artifactId)).toBe("independent saved title");
       expect(await savedTitle(request, fixture.artifactId)).toBe("E2E original title");
       await page.getByRole("button", { name: "返回文档列表", exact: true }).click();
-      await page.locator(".table__body .row--document").filter({ hasText: "E2E original title" }).click();
+      await page.locator(".table__body .row--document").filter({ hasText: "E2E original title" }).filter({ hasText: fixture.artifactId.slice(0, 12) }).click();
       await expect(title).toHaveValue("delayed committed title");
       await expect(page.locator(".editor__status")).toHaveText("正在保存…");
       release();

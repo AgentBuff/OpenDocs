@@ -36,6 +36,17 @@ describe("spreadsheet grid projection parser", () => {
       }],
     };
     expect(parseSpreadsheetStructureProjection(structure).sheets[0].cells).toEqual([]);
+    const withDate = (value: Record<string, number>) => {
+      const sheet = structure.sheets[0];
+      const range = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 };
+      const rule = { id: "dates", range, kind: { type: "date", value } };
+      return parseSpreadsheetStructureProjection({
+        ...structure, sheets: [{ ...sheet, metadata: { ...sheet.metadata, dataValidations: [rule] } }],
+      }).sheets[0].metadata.dataValidations[0];
+    };
+    const bounds = { min_serial: 46000, max_serial: 47000 };
+    expect(withDate(bounds).kind).toEqual({ type: "date", value: bounds });
+    expect(() => withDate({ minSerial: 46000, maxSerial: 47000 })).toThrow("min_serial");
     structure.sheets[0].cells = [{ row: 99_999, column: 99, value: "far", attrs: {} }] as never;
     expect(() => parseSpreadsheetStructureProjection(structure)).toThrow("不得包含 cell payload");
   });

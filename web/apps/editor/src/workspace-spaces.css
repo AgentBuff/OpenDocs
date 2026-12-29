@@ -1,0 +1,163 @@
+.spaces, .space-dialog, .space-map {
+  color: var(--oo-color-text);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.spaces :is(header, nav, .space-admin, .space-tools, .space-list > div, .space-member, footer),
+.space-map header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.spaces :is(header, .space-tools, .space-admin) { margin: 0 0 16px; }
+.spaces :is(nav, .space-entry), .space-member strong { flex: 1 1 180px; }
+.spaces :is(button, a), .space-map button {
+  padding: 8px 12px;
+  border: 1px solid var(--oo-color-border-soft);
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  background: var(--oo-color-surface);
+  color: inherit;
+  text-decoration: none;
+  font: inherit;
+  line-height: 1.35;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.spaces svg { height: 18px; width: 18px; flex-shrink: 0; }
+.spaces :is(nav button, .space-entry) { background: transparent; border-color: transparent; padding-inline: 5px; }
+.spaces nav { gap: 0; }
+.spaces nav button + button::before { content: "›" / ""; color: var(--oo-color-text-secondary); }
+.spaces nav button:last-child { font-weight: 650; }
+.spaces .primary { background: var(--oo-color-accent); color: white; border-color: transparent; }
+.spaces :is(.danger, [role=alert]) { color: var(--oo-color-danger, #c34139); }
+.spaces :is(button,a):is(:hover,:focus-visible), .spaces button[aria-pressed=true] {
+  border-color: var(--oo-color-accent);
+  color: var(--oo-color-accent);
+  background: var(--oo-color-surface-hover);
+}
+.spaces :disabled { opacity: .65; cursor: wait; }
+.spaces small, .spaces p { color: var(--oo-color-text-secondary); line-height: 1.6; }
+.spaces small { font-size: 13px; }
+.space-admin small { margin-right: auto; }
+.space-admin, .space-list, .space-grid > button {
+  background: var(--oo-color-surface);
+  border: 1px solid var(--oo-color-border-soft);
+  border-radius: 12px;
+  padding: 14px 18px;
+}
+.space-admin { background: var(--oo-color-surface-soft); }
+.space-list { padding-block: 4px; }
+.space-list > div { padding-block: 10px; }
+.space-list > div + div { border-top: 1px solid var(--oo-color-border-soft); }
+.spaces .space-entry { font-weight: 550; font-size: 15px; }
+.space-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,260px),1fr)); gap: 12px; }
+.spaces .space-grid > button { display: grid; grid-template-columns: 40px 1fr; padding: 20px; }
+.space-grid svg { grid-row: span 2; width: 28px; height: 28px; color: var(--oo-color-accent); }
+.space-grid strong { font-size: 17px; }
+.space-dialog {
+  width: min(450px,90vw);
+  max-height: 85dvh;
+  box-sizing: border-box;
+  margin: auto;
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid var(--oo-color-border-soft);
+  background: var(--oo-color-surface);
+  box-shadow: 0 18px 65px #13285626;
+}
+.space-dialog::backdrop { background: #1423434d; }
+.space-dialog h2 { font-size: 18px; margin: 0 0 18px; }
+.space-dialog fieldset, .space-dialog label { display: grid; gap: 12px; padding: 0; margin: 0; border: none; min-width: 0; }
+.space-dialog label { gap: 6px; font-weight: 550; }
+.space-dialog p { margin: 0; }
+.space-dialog :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--oo-color-border);
+  background: var(--oo-color-surface-soft);
+  color: inherit;
+  padding: 10px;
+  border-radius: 8px;
+  font: inherit;
+}
+.space-dialog footer { justify-content: flex-end; margin-top: 24px; }
+.space-member { padding-block: 8px; border-bottom: 1px solid var(--oo-color-border-soft); }
+.space-member strong { flex-basis: 90px; }
+.space-watermark {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill,minmax(min(320px,100%),1fr));
+  grid-auto-rows: 184px;
+  align-items: center;
+  print-color-adjust: exact;
+  text-align: center;
+  font: 600 16px/1.25 system-ui, sans-serif;
+}
+html[data-restricted-viewer] img { -webkit-user-drag: none; -webkit-touch-callout: none; }
+html[data-restricted-viewer] a[download] { display: none; }
+.viewer-copy-notice {
+  position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%); z-index: 2147483647;
+  background: #252931; color: white; border-radius: 10px; padding: 10px 18px;
+  font: 14px/1.5 system-ui, sans-serif; max-width: 90vw; width: max-content; pointer-events: none;
+}
+.space-map { height: 100dvh; overflow: auto; background: var(--oo-color-surface); }
+.space-map header { position: sticky; top: 0; padding: 14px; background: var(--oo-color-surface-soft); }
+.space-map img { display: block; margin: 32px auto; background: white; }
+@media (max-width: 900px) { .home .mode-tab-rail { flex-wrap: wrap; } }
+@media print {
+  html[data-restricted-viewer] body { display: none !important; }
+  html[data-restricted-viewer]::after { content: "所有者已限制打印"; }
+  .viewer-copy-notice { display: none; }
+}
+.space-map header { z-index: 1; left: 0; }
+.space-map__preview { position: relative; width: max-content; margin: 32px auto; }
+.space-map__preview img { margin: 0; max-width: none; }
+.space-map__preview button {
+  position: absolute;
+  background: transparent;
+  padding: 0;
+  border: none;
+}
+.space-map__preview button:is(:hover, [aria-pressed=true]) {
+  outline: 2px solid var(--oo-color-accent);
+  outline-offset: 3px;
+}
+
+.watermark-download {
+  position: fixed;
+  bottom: 46px;
+  right: 16px;
+  z-index: 1100;
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 32px));
+  font: 13px/1.5 system-ui, sans-serif;
+}
+.watermark-download button, .watermark-download [role="status"] {
+  border: 1px solid var(--oo-color-border, #dadfe7);
+  border-radius: 7px;
+  background: var(--oo-color-surface, white);
+  box-shadow: 0 2px 8px #192d481a;
+  color: var(--oo-color-text, #1f2937);
+  padding: 7px 12px;
+}
+.watermark-download button { cursor: pointer; }
+.watermark-download button:hover { color: var(--oo-color-accent,#2854cf); }
+.watermark-download button:disabled { cursor: progress; }
+@media print {
+  .watermark-download { display: none !important; }
+  html[data-enforced-watermark] body { display: none !important; }
+  html[data-enforced-watermark]::after { content: "组织要求保留账号水印。请下载水印 PDF 后打印。"; }
+}

@@ -7,7 +7,7 @@ export function reviewRangeElement(range: DocumentReviewAnchor["ranges"][number]
   const row = document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(range.blockId)}"]`);
   return (range.rowId && range.cellId
     ? row?.querySelector<HTMLElement>(`[data-table-row-id="${CSS.escape(range.rowId)}"][data-table-cell-id="${CSS.escape(range.cellId)}"]`)
-    : row?.querySelector<HTMLElement>('.block-row__content[contenteditable="true"]')) ?? null;
+    : row?.querySelector<HTMLElement>('.block-row__content[contenteditable]')) ?? null;
 }
 
 export function clearReviewHighlight(): void {

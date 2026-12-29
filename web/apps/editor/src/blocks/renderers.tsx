@@ -1,14 +1,19 @@
+import { continueAfterBlock } from "./behaviors/blockContinuation.js";
+import { videoType } from "./videoAttachment.js";
+import { useAssetSource } from "../hooks/useAssetSource.js";
 import { DocumentContextMenuContext } from "../interaction/DocumentContextMenuContext.js";
+import { useDocumentColors } from "../chrome/documentColors.js";
 import { FontSettingsDialog } from "../chrome/FontSettingsDialog.js";
 import { readTableToolbarSelectionState } from "../toolbar/selectionState.js";
 import { tableInlineCommand, type TableInlineSelection } from "../toolbar/inlineCommands.js";
 import { tableTextAttrsToInlinePatch } from "./table/commands.js";
-import { useContext, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { TablePropertiesDialog } from "./table/TablePropertiesDialog.js";
-import type { TableBlock, DocumentBlock } from "@open-office/schema/artifact";
+import { defaultImageTransform, type TableBlock, type DocumentBlock, type ImagePlacement } from "@open-office/schema/artifact";
 import { Icon } from "@open-office/ui";
 import type { BlockSessionApi } from "../hooks/useBlockSession.js";
 import { CodeBlockView } from "./code/CodeBlockView.js";
+import { ExtensionBlockView } from "./extension/ExtensionBlockView.js";
 export { ContentBlockRenderer } from "./content/ContentBlockRenderer.js";
 import { ImageBlockToolbar } from "./image/ImageBlockToolbar.js";
 import { ImageCropOverlay } from "./image/ImageCropOverlay.js";
@@ -38,27 +43,48 @@ import { useTableSelectionController } from "./table/useTableSelectionController
 import { readTableCellTextSelection, type TableCellTextSelection } from "../utils/blockSelection.js";
 import { readTypingCaret } from "../utils/typingCaret.js";
 
+
+
+function VideoPlayer({ src, fileName }: { src: string; fileName: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? <span role="alert" className="block-attachment__error">视频无法播放，请检查文件权限或下载后使用本地播放器。</span>
+    : <video aria-label={"播放 " + fileName} controls playsInline preload="metadata" src={src} onError={() => setFailed(true)} />;
+}
+
 export function AttachmentBlockRenderer({ block, session, onSelectObject, selected }: BlockRendererProps) {
+  const source = useAssetSource(block.data.type === "attachment" ? session.assetUrl(block.data.data.assetId) : "");
   if (block.data.type !== "attachment") return null;
-  const { assetId, fileName, size } = block.data.data;
+  const { fileName, size } = block.data.data;
+  const video = videoType(fileName);
   return (
-    <div className={`block-attachment${selected ? " is-selected" : ""}`} role="group" aria-label={`附件 ${fileName}`}
-      tabIndex={0} onFocus={onSelectObject} onPointerDown={(event) => {
-        if (!(event.target instanceof Element && event.target.closest("a"))) {
+    <div className={`block-attachment${video ? " block-attachment--video" : ""}${selected ? " is-selected" : ""}`} role="group" aria-label={`附件 ${fileName}`}
+      tabIndex={0} onFocus={event => { if (event.target === event.currentTarget) onSelectObject?.(); }} onPointerDown={(event) => {
+        if (!(event.target instanceof Element && event.target.closest("a,audio,video"))) {
           event.currentTarget.focus();
           onSelectObject?.();
         }
       }}>
+      {video && source && <VideoPlayer key={source} src={source} fileName={fileName} />}
       <Icon name="attachment" />
       <span className="block-attachment__name">{fileName}</span>
+      {/\.(mp3|wav|m4a|aac|oga|ogg|flac|opus)$/i.test(fileName) && source && (
+        <audio aria-label={"播放 " + fileName} controls preload="none" src={source} />
+      )}
       <span className="block-attachment__size">{formatSize(size)}</span>
-      <a href={session.assetUrl(assetId)} download={fileName} aria-label={`下载 ${fileName}`}><Icon name="download" />下载</a>
+      <a href={source || undefined} download={fileName} aria-label={`下载 ${fileName}`}><Icon name="download" />下载</a>
     </div>
   );
 }
 
 export function DividerBlockRenderer({ block, session }: BlockRendererProps) {
-  return <button className="block-divider" type="button" onClick={() => session.setActiveBlock(block.id)} aria-label="分割线" />;
+  return <button className="block-divider" type="button" onClick={() => session.setActiveBlock(block.id)} aria-label="分割线"
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey || event.shiftKey || event.metaKey || event.ctrlKey) return;
+      if (event.key === "Enter" || event.key === "ArrowDown") {
+        event.preventDefault();
+        if (!event.repeat) continueAfterBlock(session, block.id, "down");
+      }
+    }} />;
 }
 
 export function TableBlockRenderer({ block, session, onTableSelection, editorSelection }: BlockRendererProps) {
@@ -73,6 +99,10 @@ export function CodeBlockRenderer({ block, session }: BlockRendererProps) {
   return <CodeBlockView block={block} session={session} />;
 }
 
+export function ExtensionBlockRenderer({ block, session, selected, onSelectObject }: BlockRendererProps) {
+  return <ExtensionBlockView block={block} session={session} selected={selected} onSelectObject={onSelectObject} />;
+}
+
 export function TableBlockView({ block, session, onTableSelection, editorSelection }: {
   block: DocumentBlock;
   session: BlockSessionApi;
@@ -84,6 +114,7 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
   const [contextMenu, setContextMenu] = useState<TableContextTarget | null>(null);
   const [properties, setProperties] = useState<{ table: TableBlock; selection: TableSelection } | null>(null);
   const menuActions = useContext(DocumentContextMenuContext);
+  const tableColors = useDocumentColors(block.id);
   const [fontTarget, setFontTarget] = useState<{ table: TableBlock; target: TableInlineSelection } | null>(null);
   const menuTextSelection = useRef<TableCellTextSelection | null>(null);
   const {
@@ -121,7 +152,7 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
   const tableCommands = useTableCommandController({
     blockId: block.id,
     table: tablePayload?.data ?? null,
-    selection,
+    selection: contextMenu?.selection ?? selection,
     cellTextSelection: contextMenu ? (menuTextSelection.current && menuTextSelection.current.start !== menuTextSelection.current.end ? menuTextSelection.current : null) : cellTextSelection,
     pasteTextSelection: contextMenu ? menuTextSelection.current : cellTextSelection,
     session,
@@ -155,6 +186,7 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
     if (!normalizedSelection) return;
     // Context menus live in the global overlay portal, so their coordinates
     // stay in viewport space rather than the table's stacking context.
+    tableCommands.clearClipboardError();
     setContextMenu({ selection: normalizedSelection, x: event.clientX, y: event.clientY });
   };
 
@@ -178,16 +210,32 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
     >
       <table className="block-table" aria-label="表格块" data-table-grid="document">
         <colgroup>
-          {grid.columns.map((column) => {
-            const previewWidth = resizePreview?.leftColumnId === column.id
-              ? resizePreview.leftWidth
-              : resizePreview?.rightColumnId === column.id
-                ? resizePreview.rightWidth
-                : null;
-            return <col key={column.id} style={previewWidth !== null
-              ? { width: `${previewWidth}px` }
-              : column.width ? { width: `${column.width}px` } : undefined} />;
-          })}
+          {(() => {
+            const explicitWidths = grid.columns.map((column) => column.width);
+            const allExplicit = explicitWidths.length > 0
+              && explicitWidths.every((width): width is number => typeof width === "number" && width > 0);
+            const totalExplicit = allExplicit
+              ? explicitWidths.reduce((sum, width) => sum + width, 0)
+              : 0;
+            return grid.columns.map((column, colIndex) => {
+              const previewWidth = resizePreview?.leftColumnId === column.id
+                ? resizePreview.leftWidth
+                : resizePreview?.rightColumnId === column.id
+                  ? resizePreview.rightWidth
+                  : null;
+              let widthStyle: CSSProperties | undefined;
+              if (resizePreview !== null) {
+                const liveWidth = previewWidth ?? geometry.columns[colIndex]?.width ?? column.width;
+                if (liveWidth) widthStyle = { width: `${liveWidth}px` };
+              } else if (allExplicit && totalExplicit > 0 && column.width) {
+                // Keep imported Word/persisted column ratios while fitting inside the page content width.
+                widthStyle = { width: `${(column.width / totalExplicit) * 100}%` };
+              } else if (column.width) {
+                widthStyle = { width: `${column.width}px` };
+              }
+              return <col key={column.id} style={widthStyle} />;
+            });
+          })()}
         </colgroup>
         <tbody>
           {grid.rows.map((row) => (
@@ -210,6 +258,7 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
                   rowIndex={grid.rows.indexOf(row)}
                   columnIndex={columnIndex}
                   content={cell.content}
+                  images={cell.images}
                   session={session}
                   selected={selection?.kind !== "cell" && selectionIncludesCell(tablePayload.data, selection, row.id, tablePayload.data.columns[columnIndex]?.id ?? "", cell.id)}
                   style={cell.style}
@@ -292,10 +341,19 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
           <button
             key={`row-${boundaryIndex}`}
             className="block-table__affordance block-table__row-affordance"
-            style={{ left: `${geometry.tableLeft - 9}px`, top: `${top - 9}px` }}
+            data-table-boundary-end={boundaryIndex === geometry.rowBoundaries.length - 1 ? "true" : undefined}
+            style={{
+              left: `${geometry.tableLeft - 16}px`,
+              top: `${top - 9}px`,
+              "--oo-table-guide-span": `${Math.max(0, geometry.tableWidth)}px`,
+            } as CSSProperties}
             type="button"
             aria-label={boundaryIndex === geometry.rowBoundaries.length - 1 ? "在表格末尾添加行" : `在第 ${boundaryIndex + 1} 行前添加行`}
-            title={boundaryIndex === geometry.rowBoundaries.length - 1 ? "添加行" : "在此处添加行"}
+            title={boundaryIndex === geometry.rowBoundaries.length - 1 ? "在末尾添加新行" : `在第 ${boundaryIndex + 1} 行前插入行`}
+            onPointerDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
             onClick={() => session.insertTableRow(block.id, boundaryIndex)}
           >
             <Icon name="plus" />
@@ -303,22 +361,33 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
           </button>
           )
         ))}
-        {geometry.columnBoundaries.map((left, boundaryIndex) => (
-          boundaryIndex === 0 ? null : (
+        {geometry.columnBoundaries.map((left, boundaryIndex) => {
+          const tableHeight = Math.max(0, (geometry.rowBoundaries.at(-1) ?? geometry.tableTop) - geometry.tableTop);
+          const isEnd = boundaryIndex === geometry.columnBoundaries.length - 1;
+          return boundaryIndex === 0 ? null : (
           <button
             key={`column-${boundaryIndex}`}
             className="block-table__affordance block-table__column-affordance"
-            style={{ left: `${left - 9}px`, top: `${geometry.tableTop - 9}px` }}
+            data-table-boundary-end={isEnd ? "true" : undefined}
+            style={{
+              left: `${isEnd ? left - 18 : left - 9}px`,
+              top: `${geometry.tableTop - 16}px`,
+              "--oo-table-guide-span": `${tableHeight}px`,
+            } as CSSProperties}
             type="button"
             aria-label={boundaryIndex === geometry.columnBoundaries.length - 1 ? "在表格末尾添加列" : `在第 ${boundaryIndex + 1} 列前添加列`}
-            title={boundaryIndex === geometry.columnBoundaries.length - 1 ? "添加列" : "在此处添加列"}
+            title={boundaryIndex === geometry.columnBoundaries.length - 1 ? "在末尾添加新列" : `在第 ${boundaryIndex + 1} 列前插入列`}
+            onPointerDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
             onClick={() => session.insertTableColumn(block.id, boundaryIndex)}
           >
             <Icon name="plus" />
             <span className="sr-only">添加列</span>
           </button>
-          )
-        ))}
+          );
+        })}
       </div>
       <TableSelectionLayer
         table={tablePayload.data}
@@ -338,7 +407,7 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
           onInsert={tableCommands.insertAtSelection}
           onMerge={tableCommands.mergeSelection}
           onSplit={tableCommands.splitSelection}
-          onApplyBorderPreset={tableCommands.applyBorderPreset}
+          innerEdges={tableCommands.innerEdges} onApplyBorderPreset={tableCommands.applyBorderPreset}
           canMerge={tableCommands.canMerge}
           canSplit={tableCommands.canSplit}
           formatState={tableCommands.formatState}
@@ -384,17 +453,18 @@ export function TableBlockView({ block, session, onTableSelection, editorSelecti
           } : null}
           onMerge={tableCommands.mergeSelection}
           onSplit={tableCommands.splitSelection}
-          onApplyBorderPreset={tableCommands.applyBorderPreset}
+          innerEdges={tableCommands.innerEdges} onApplyBorderPreset={tableCommands.applyBorderPreset}
           onProperties={() => { setProperties({ table: tablePayload.data, selection: contextMenu.selection }); setContextMenu(null); }}
           canMerge={tableCommands.canMerge}
           canSplit={tableCommands.canSplit}
         />
       )}
-      {fontTarget && <FontSettingsDialog value={readTableToolbarSelectionState(fontTarget.table, fontTarget.target.selection, fontTarget.target.textRange)}
+      {fontTarget && <FontSettingsDialog recent={tableColors.recent.underlineColor} value={readTableToolbarSelectionState(fontTarget.table, fontTarget.target.selection, fontTarget.target.textRange)}
         onClose={() => setFontTarget(null)} onApply={attrs => {
           const patch = tableTextAttrsToInlinePatch(attrs);
           if (patch && Object.keys(patch).length && !session.applyTableProperties(block.id, JSON.stringify(fontTarget.table), [tableInlineCommand(fontTarget.target, patch)]))
             session.reportError("表格已变化，请重新选择要设置的文字。");
+          else if (patch?.underlineColor && patch.underline !== false) tableColors.remember("underlineColor", patch.underlineColor);
           setFontTarget(null);
         }} />}
       {properties && <TablePropertiesDialog blockId={block.id} table={properties.table} selection={properties.selection} onClose={() => setProperties(null)}
@@ -409,19 +479,27 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
   const frameRef = useRef<HTMLDivElement>(null);
   const [intrinsicSize, setIntrinsicSize] = useState<{ width: number; height: number } | null>(null);
   const [resizePreview, setResizePreview] = useState<{ width: number; height: number; offsetX: number; offsetY: number } | null>(null);
-  const [movePreview, setMovePreview] = useState<{ offsetX: number; offsetY: number } | null>(null);
+  const [movePreview, setMovePreview] = useState<ImagePlacement | null>(null);
   const [cropDraft, setCropDraft] = useState<Extract<DocumentBlock["data"], { type: "image" }>['data']["transform"] | null>(null);
   const [cropEditing, setCropEditing] = useState(false);
+  const [cropAspectRatio, setCropAspectRatio] = useState<number | null>(null);
+  useEffect(() => {
+    if (!selected && cropEditing) {
+      setCropEditing(false);
+      setCropDraft(null);
+      setCropAspectRatio(null);
+    }
+  }, [cropEditing, selected]);
   const imageData = block.data.type === "image" ? block.data.data : null;
   const alt = imageData?.alt ?? "";
-  const assetUrl = imageData ? session.assetUrl(imageData.assetId) : "";
+  const assetUrl = useAssetSource(imageData ? session.assetUrl(imageData.assetId) : "");
   const imageTransform = cropEditing ? cropDraft ?? imageData?.transform : imageData?.transform;
   const appliedCrop = imageData?.transform.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
   const cropWidthRatio = Math.max(0.08, 1 - appliedCrop.left - appliedCrop.right);
   const cropHeightRatio = Math.max(0.08, 1 - appliedCrop.top - appliedCrop.bottom);
   const displaySize = resizePreview ?? imageData?.size ?? { width: null, height: null, lockAspectRatio: true };
   const placement = resizePreview
-    ? { offsetX: resizePreview.offsetX, offsetY: resizePreview.offsetY }
+    ? { ...imageData?.placement, offsetX: imageData?.placement.wrapSide === "right" ? 0 : resizePreview.offsetX, offsetY: resizePreview.offsetY }
     : movePreview ?? imageData?.placement ?? { offsetX: 0, offsetY: 0 };
   // An intrinsic image size describes the source asset, not an editor frame.
   // Treating it as a fixed frame makes CSS clamp the width while retaining the
@@ -481,6 +559,7 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
       if (
         nextPlacement.offsetX === imageData?.placement.offsetX
         && nextPlacement.offsetY === imageData?.placement.offsetY
+        && nextPlacement.wrapSide === imageData?.placement.wrapSide
       ) return;
       session.setImageConfig(block.id, { placement: nextPlacement });
     },
@@ -488,12 +567,32 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
 
   if (!imageData) return null;
 
+  const commitCropTransform = (transform: Extract<DocumentBlock["data"], { type: "image" }>["data"]["transform"]) => {
+    if (!imageData) return;
+    const { top, right, bottom, left } = transform.crop;
+    if (top === appliedCrop.top && right === appliedCrop.right && bottom === appliedCrop.bottom && left === appliedCrop.left) return;
+    const frame = frameRef.current;
+    const visibleWidth = Math.max(0.08, 1 - transform.crop.left - transform.crop.right);
+    const visibleHeight = Math.max(0.08, 1 - transform.crop.top - transform.crop.bottom);
+    session.setImageConfig(block.id, {
+      transform,
+      size: frame
+        ? {
+          width: Math.max(1, Math.round((sourceFrameWidth ?? frame.clientWidth) * visibleWidth)),
+          height: Math.max(1, Math.round((sourceFrameHeight ?? frame.clientHeight) * visibleHeight)),
+          lockAspectRatio: imageData.size.lockAspectRatio,
+        }
+        : undefined,
+    });
+  };
+
   return (
     <figure
       ref={rootRef}
-      className={`block-image${selected ? " is-selected" : ""}${failed ? " is-load-failed" : ""}`}
+      className={`block-image${selected ? " is-selected" : ""}${cropEditing ? " is-cropping" : ""}${failed ? " is-load-failed" : ""}`}
+      data-frame-wrap={placement.wrapSide && !block.children.length && !session.projection.findLocation(block.id)?.parentId ? placement.wrapSide : undefined}
       style={{
-        marginLeft: placement.offsetX || undefined,
+        marginLeft: placement.wrapSide === "right" ? "auto" : placement.offsetX || undefined,
         marginTop: placement.offsetY ? `${10 + placement.offsetY}px` : undefined,
       }}
       aria-label={alt || "装饰性图片"}
@@ -501,6 +600,10 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
       role="group"
       tabIndex={0}
       onPointerDown={(event) => {
+        // While cropping, do not steal focus or re-trigger selection side effects when grabbing handles.
+        if (cropEditing && event.target instanceof Element && event.target.closest(".block-image__crop-overlay, .block-image__crop-bar")) {
+          return;
+        }
         // Re-selecting an object after its neighbouring paragraph has taken
         // focus must also move the browser focus back to the object. Without
         // this, root keyboard routing would keep receiving keys on the old
@@ -509,6 +612,9 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
         onSelectObject?.() ?? session.setActiveBlock(block.id);
       }}
       onClick={(event) => {
+        if (cropEditing && event.target instanceof Element && event.target.closest(".block-image__crop-overlay, .block-image__crop-bar")) {
+          return;
+        }
         // The draggable frame deliberately prevents the pointer default while
         // preparing a move. Reassert focus after that gesture has settled so
         // a click (as opposed to a drag) always leaves keyboard ownership on
@@ -518,6 +624,15 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
       }}
       onFocus={() => onSelectObject?.() ?? session.setActiveBlock(block.id)}
       onKeyDown={(event) => {
+        if (cropEditing && event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (cropDraft) commitCropTransform(cropDraft);
+          setCropDraft(null);
+          setCropEditing(false);
+          setCropAspectRatio(null);
+          return;
+        }
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           onSelectObject?.() ?? session.setActiveBlock(block.id);
@@ -531,24 +646,27 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
           image={imageData}
           assetUrl={assetUrl}
           session={session}
+          frameRef={frameRef}
+          cropEditing={cropEditing}
           cropDraft={cropDraft}
+          cropAspectRatio={cropAspectRatio}
+          onCropAspectRatioChange={setCropAspectRatio}
           onCropDraftChange={setCropDraft}
           onCropEditingChange={setCropEditing}
-          onCropCommit={(transform) => {
-            const frame = frameRef.current?.getBoundingClientRect();
-            const visibleWidth = Math.max(0.08, 1 - transform.crop.left - transform.crop.right);
-            const visibleHeight = Math.max(0.08, 1 - transform.crop.top - transform.crop.bottom);
-            session.setImageConfig(block.id, {
-              transform,
-              size: frame
-                ? {
-                  width: Math.max(1, Math.round(frame.width * visibleWidth)),
-                  height: Math.max(1, Math.round(frame.height * visibleHeight)),
-                  lockAspectRatio: imageData.size.lockAspectRatio,
-                }
-                : undefined,
-            });
-          }}
+          onCropCommit={commitCropTransform}
+          onRestore={() => session.setImageConfig(block.id, {
+            assetId: imageData.originalAssetId ?? imageData.assetId,
+            originalAssetId: null,
+            transform: defaultImageTransform(),
+            // ImageSize stores the visible crop, not the full source frame.
+            ...(rendersCroppedWindow && sourceFrameWidth && sourceFrameHeight ? {
+              size: {
+                width: Math.round(sourceFrameWidth),
+                height: Math.round(sourceFrameHeight),
+                lockAspectRatio: imageData.size.lockAspectRatio,
+              },
+            } : {}),
+          })}
         />
       )}
       <div
@@ -564,7 +682,7 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
         ) : (
           <img
             className="block-image__content"
-            src={assetUrl}
+            src={assetUrl || undefined}
             alt={alt}
             draggable={false}
             style={imageStyle}
@@ -578,6 +696,7 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
         {selected && cropEditing && imageTransform && (
           <ImageCropOverlay
             crop={imageTransform.crop}
+            aspectRatio={cropAspectRatio}
             onChange={(nextCrop) => setCropDraft({ ...imageTransform, crop: nextCrop })}
           />
         )}
@@ -602,7 +721,7 @@ export function ImageBlockView({ block, session, selected, onSelectObject }: { b
                   height: geometry.height,
                   lockAspectRatio: imageData.size.lockAspectRatio,
                 },
-                placement: { offsetX: geometry.offsetX, offsetY: geometry.offsetY },
+                placement: { ...imageData.placement, offsetX: imageData.placement.wrapSide === "right" ? 0 : geometry.offsetX, offsetY: geometry.offsetY },
               });
             }}
           />

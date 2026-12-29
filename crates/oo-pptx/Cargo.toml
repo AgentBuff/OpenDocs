@@ -6,14 +6,17 @@ license.workspace = true
 description = "PPTX ↔ typed Presentation Deck 格式适配器"
 
 [dependencies]
+oo-xlsx = { workspace = true }
+roxmltree = "0.20"
 oo-schema = { workspace = true }
-quick-xml = "0.37"
+quick-xml.workspace = true
+oo-xml.workspace = true
 serde_json = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true
 
 [dev-dependencies]
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

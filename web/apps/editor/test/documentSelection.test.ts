@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocumentBlock, DocumentModel } from "@open-office/schema/artifact";
-import { documentClipboardPayload, projectDocumentContent, documentTextRanges, writeDocumentClipboard } from "../src/interaction/documentSelection.js";
+import { listLabel, listOrdinals } from "../src/blocks/listMarkers.js";
+import { documentClipboardPayload, projectDocumentContent, projectPrintSection, documentTextRanges, writeDocumentClipboard } from "../src/interaction/documentSelection.js";
+import { containsParagraphStyles, parseRichClipboard } from "../src/interaction/richClipboard.js";
 import { clipboardTextParagraphs } from "../src/interaction/documentInput.js";
 import { captureDocumentRange, commitCapturedDocumentCut } from "../src/interaction/documentRangeClipboard.js";
 
@@ -13,6 +15,106 @@ const paragraph = (id: string, text: string): DocumentBlock => ({
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("explicit whole-document selection", () => {
+  it("keeps picture layout when transferring the full document as HTML", async () => {
+    const [image] = await parseRichClipboard('<img alt="剪贴板图" src="cid:pic" width="96" height="48" style="margin-left:32px;margin-top:16px">',async () => "pic");
+    const model: DocumentModel = {blocks:[image],root:[image.id],pageSetup:null,references:{bookmarks:[],captions:[],crossReferences:[]},pageSemantics:{sections:[],footnotes:[],endnotes:[]}};
+    const {html} = documentClipboardPayload(model,()=> "cid:pic");
+    const copy = await parseRichClipboard(html,async()=> "pic");
+    expect(copy).toHaveLength(1);
+    expect(copy[0].data).toEqual(image.data);
+    expect(copy[0].data).toMatchObject({data:{size:{width:96,height:48},placement:{offsetX:32,offsetY:16}}});
+  });
+  it.each(["left","right"] as const)("keeps %s picture wrap in the clipboard and preview", async side => {
+    const [image] = await parseRichClipboard(`<img src="cid:pic" width="96" height="48" style="float:${side}">`,async () => "pic");
+    const model: DocumentModel = {blocks:[image],root:[image.id],pageSetup:null,references:{bookmarks:[],captions:[],crossReferences:[]},pageSemantics:{sections:[],footnotes:[],endnotes:[]}};
+    const {html} = documentClipboardPayload(model,()=> "cid:pic");
+    const copy = await parseRichClipboard(html,async()=> "pic");
+    expect(copy[0].data).toMatchObject({data:{placement:{wrapSide:side}}});
+    const reader = projectDocumentContent(model,()=> "cid:pic").container;
+    expect(reader.querySelector("img")?.style.cssFloat).toBe(side);
+    const view = projectPrintSection(model, model.root, ()=> "cid:pic", false, []);
+    expect(view.querySelector("[data-print-image-frame]")?.parentElement?.style.cssFloat).toBe(side);
+  });
+  it("preserves line alignment on copy without rewriting superscripts or trusting unknown input", async () => {
+    const a = paragraph("a", "面积2");
+    a.presentation.textAlignment = "center";
+    const style = {bold:false,italic:false,underline:false,strikethrough:false,color:null,highlight:null,fontFamily:null,fontSize:18,verticalAlign:null};
+    a.content!.runs = [
+      {start:0,end:2,style},
+      {start:2,end:3,style:{...style,verticalAlign:"superscript"}},
+    ];
+    const model: DocumentModel = {blocks:[a],root:[a.id],pageSetup:null,references:{bookmarks:[],captions:[],crossReferences:[]},pageSemantics:{sections:[],footnotes:[],endnotes:[]}};
+    const view = projectDocumentContent(model,()=> "").container;
+    expect(Array.from(view.querySelectorAll<HTMLElement>("[data-run-start]"), el=>el.style.verticalAlign)).toEqual(["middle","super"]);
+    const {html} = documentClipboardPayload(model,()=> "");
+    expect(containsParagraphStyles(html)).toBe(true);
+    expect(html).toContain('data-agentbuff-text-alignment="center"');
+    const [copy] = await parseRichClipboard(html,async()=> "");
+    expect(copy.presentation.textAlignment).toBe("center");
+    expect(copy.content?.runs.map(run=>run.style.verticalAlign)).toEqual([null,"superscript"]);
+    const [untrusted] = await parseRichClipboard(html.replace('alignment="center"', 'alignment="super"'),async()=> "");
+    expect(untrusted.presentation.textAlignment).toBeUndefined();
+    expect(untrusted.content?.text).toBe("面积2");
+  });
+  it("preserves margin signs, line and automatic gaps and distributed text across HTML copy and reader projection", async () => {
+    const a = paragraph("a","记录");
+    const props = { indentStart:-0.5,indentEnd:1.25,spacingBefore:{lineHundredths:75},spacingAfter:"auto",align:"justify",wordBreak:true };
+    Object.assign(a.presentation,props);
+    const model: DocumentModel = {blocks:[a],root:[a.id], pageSetup:null,references:{bookmarks:[], captions:[],crossReferences:[]}, pageSemantics:{sections:[],footnotes:[],endnotes:[]}};
+    const el = projectDocumentContent(model,()=> "").container.querySelector("p")!;
+    expect(el.style.marginInlineStart).toBe("-12px");
+    expect(el.style.marginInlineEnd).toBe("30px");
+    expect(el.style.textAlignLast).toBe("justify");
+    const {html} = documentClipboardPayload(model,()=> "");
+    expect(containsParagraphStyles(html)).toBe(true);
+    const restored = await parseRichClipboard(html, async () => "");
+    expect(restored[0].presentation).toMatchObject(props);
+    const invalid = await parseRichClipboard(html.replace('lineHundredths&quot;:75','lineHundredths&quot;:-1'),async()=> "");
+    expect(invalid[0].presentation.spacingBefore).toBe(0);
+    expect(invalid[0].content?.text).toBe("记录");
+  });
+  it("keeps visual and outline levels separate for reading and whole-document HTML paste", async () => {
+    const a = paragraph("intro","说明"), b = paragraph("appendix","附表");
+    a.presentation.outlineLevel = 9;
+    b.kind = {type:"heading",level:7};
+    b.presentation.outlineLevel = 0;
+    const model: DocumentModel = { blocks:[a,b], root:[a.id,b.id], pageSetup:null, references:{bookmarks:[], captions:[],crossReferences:[]}, pageSemantics:{sections:[],footnotes:[],endnotes:[]} };
+    const {container} = projectDocumentContent(model, () => "");
+    expect(container.querySelector('p[role="heading"][aria-level="9"]')?.textContent).toBe("说明");
+    expect(container.querySelector('h6[role="presentation"]')?.textContent).toBe("附表");
+    expect(container.querySelector("h6")?.style.fontSize).toBe("11pt");
+    expect(container.querySelector("h6")?.style.fontWeight).toBe("700");
+    const {html} = documentClipboardPayload(model, () => "");
+    expect(containsParagraphStyles(html.split("</p>")[0])).toBe(true);
+    const restored = await parseRichClipboard(html, async () => "");
+    expect(restored.map(b => [b.kind, b.presentation.outlineLevel])).toEqual([[a.kind,9],[b.kind,0]]);
+    const invalid = await parseRichClipboard('<p data-agentbuff-outline="10">x</p>', async () => "");
+    expect(invalid[0].presentation.outlineLevel).toBeUndefined();
+  });
+  it("keeps numbering in plain text and HTML across nesting, same-level style changes and non-list paragraphs", () => {
+    const blocks = Array.from({ length: 8 }, (_, n) => paragraph(String(n), "item" + n));
+    for (const i of [0, 2, 5, 7]) blocks[i].presentation.list = { kind: "ordered", level: 0, marker: "upperAlpha" };
+    blocks[1].presentation.list = { kind: "bullet", level: 1, marker: "diamond" };
+    for (const i of [3, 4]) blocks[i].presentation.list = { kind: "ordered", level: 0, marker: "chinese" };
+    const root = blocks.map(b => b.id);
+    const model: DocumentModel = { blocks: [...blocks].reverse(), root, pageSetup: null, references: { bookmarks: [], captions: [], crossReferences: [] }, pageSemantics: { sections: [], footnotes: [], endnotes: [] } };
+    const payload = documentClipboardPayload(model, () => "");
+    const labels = ["A. item0", "◆ item1", "B. item2", "一、 item3", "二、 item4", "A. item5", "item6", "A. item7"];
+    expect(payload.text.split("\n")).toEqual(labels);
+    const html = document.createElement("div");
+    html.innerHTML = payload.html;
+    expect([...html.querySelectorAll("p")].map(p => p.textContent)).toEqual(labels);
+    blocks[0].children = ["2", "5"];
+    expect([...listOrdinals(["0", "7"], new Map(blocks.map(b => [b.id, b])))]).toEqual([["0", 1], ["7", 2], ["2", 1], ["5", 2]]);
+  });
+
+  it("extends alphabetic, Chinese and circled labels for long ordered lists", () => {
+    for (const [marker, n, text] of [["upperAlpha", 27, "AA."], ["lowerAlpha", 52, "az."], ["chinese", 110, "一百一十、"],
+      ["chineseParentheses", 103, "（一百零三）"], ["circled", 21, "㉑"], ["circled", 50, "㊿"], ["circled", 51, "(51)"]] as const) {
+      expect(listLabel({ kind: "ordered", level: 0, marker }, n)).toBe(text);
+    }
+  });
+
   it("links to the original attachment for readers and copies just its portable filename", () => {
     const block = paragraph("attachment", "");
     block.kind = { type: "attachment" };

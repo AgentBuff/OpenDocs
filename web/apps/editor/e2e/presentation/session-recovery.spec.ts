@@ -46,7 +46,12 @@ test.describe("Presentation session completeness and recovery", () => {
     await expect(page.locator(".presentation-studio__thumbnail.is-active")).toHaveAccessibleName("501 Slide 501");
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
     await expect(page.locator(".presentation-studio__error")).toHaveCount(0);
+    const reads: string[] = [];
+    page.on("request", entry => {
+      if (entry.url().includes("/presentation/")) reads.push(entry.url());
+    });
     await page.getByRole("button", { name: "播放演示" }).click();
     await expect(page.locator(".presentation-playback__header")).toContainText("/ 501 张");
+    expect(reads).toEqual([]);
   });
 });

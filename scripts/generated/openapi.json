@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "open-office Artifact API",
-    "version": "0.1.0",
+    "version": "0.1.0-alpha.1",
     "description": "Canonical REST boundary for all Artifact clients."
   },
   "servers": [
@@ -1712,8 +1712,158 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "object"
+                    "type": "object",
+                    "required": [
+                      "version",
+                      "current",
+                      "createdAt",
+                      "name",
+                      "labelVersion",
+                      "canRestore",
+                      "canCopy"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "current": {
+                        "type": "boolean"
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "minLength": 1,
+                        "maxLength": 80
+                      },
+                      "labelVersion": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "canRestore": {
+                        "type": "boolean"
+                      },
+                      "canCopy": {
+                        "type": "boolean"
+                      }
+                    }
                   }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/artifacts/{id}/revisions/{version}/label": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      ],
+      "put": {
+        "operationId": "setRevisionLabel",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "expectedLabelVersion"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "description": "Explicit null removes the label only"
+                  },
+                  "expectedLabelVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Revision label updated"
+          },
+          "400": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -1755,6 +1905,97 @@
             }
           },
           "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/artifacts/{id}/revisions/{version}/copy": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      ],
+      "post": {
+        "operationId": "copyRevision",
+        "description": "Owner creates a new file from an immutable revision, including its referenced media.",
+        "parameters": [
+          {
+            "name": "x-transaction-id",
+            "in": "header",
+            "required": true,
+            "description": "Idempotency key; must equal envelope.transactionId.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Artifact metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactMeta"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "Stable machine-readable error",
             "content": {
               "application/json": {
@@ -1950,6 +2191,128 @@
         }
       }
     },
+    "/api/artifacts/{id}/spreadsheet-protections": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getSpreadsheetProtections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpreadsheetProtectionPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setSpreadsheetProtections",
+        "requestBody": {
+          "required": true,
+          "description": "JSON request",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSpreadsheetProtections"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpreadsheetProtectionPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/artifacts/{id}/collaborators": {
       "parameters": [
         {
@@ -2120,7 +2483,11 @@
               "json",
               "md",
               "svg",
-              "pdf"
+              "pdf",
+              "txt",
+              "html",
+              "csv",
+              "tsv"
             ]
           }
         }
@@ -2128,6 +2495,22 @@
       "get": {
         "operationId": "exportArtifact",
         "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "description": "Export a retained revision (editor or owner)",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "sheetId",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "paper",
             "in": "query",
@@ -2175,6 +2558,26 @@
             "description": "Exported artifact bytes"
           },
           "400": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
             "description": "Stable machine-readable error",
             "content": {
               "application/json": {
@@ -2604,6 +3007,137 @@
           "payload"
         ],
         "type": "object"
+      },
+      "SpreadsheetProtectionRule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sheetId",
+          "range",
+          "defaultAccess",
+          "members"
+        ],
+        "properties": {
+          "sheetId": {
+            "type": "string"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "startRow",
+                  "endRow",
+                  "startColumn",
+                  "endColumn"
+                ],
+                "properties": {
+                  "startRow": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "endRow": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "startColumn": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "endColumn": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  }
+                }
+              }
+            ]
+          },
+          "defaultAccess": {
+            "enum": [
+              "hidden",
+              "view",
+              "edit"
+            ],
+            "description": "Owners configure hidden or view. Other callers receive only their own effective access."
+          },
+          "members": {
+            "type": "object",
+            "additionalProperties": {
+              "enum": [
+                "view",
+                "edit"
+              ]
+            }
+          }
+        }
+      },
+      "SpreadsheetProtectionPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "rules"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/SpreadsheetProtectionRule"
+            }
+          }
+        }
+      },
+      "UpdateSpreadsheetProtections": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedRevision",
+          "expectedVersion",
+          "rules"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/SpreadsheetProtectionRule"
+                },
+                {
+                  "properties": {
+                    "defaultAccess": {
+                      "enum": [
+                        "hidden",
+                        "view"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
       },
       "CollaboratorList": {
         "type": "object",
@@ -3380,6 +3914,82 @@
         },
         "additionalProperties": false
       },
+      "SpreadsheetReviewAnchor": {
+        "type": "object",
+        "required": [
+          "version",
+          "revision",
+          "sheetId",
+          "row",
+          "column"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sheetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1048575
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16383
+          }
+        },
+        "additionalProperties": false
+      },
+      "WhiteboardReviewAnchor": {
+        "type": "object",
+        "required": [
+          "version",
+          "revision",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "x": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          },
+          "y": {
+            "type": "number",
+            "minimum": -10000000,
+            "maximum": 10000000
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReviewAnchor": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DocumentReviewAnchor"
+          },
+          {
+            "$ref": "#/components/schemas/SpreadsheetReviewAnchor"
+          },
+          {
+            "$ref": "#/components/schemas/WhiteboardReviewAnchor"
+          }
+        ]
+      },
       "DocumentReviewPage": {
         "type": "object",
         "required": [
@@ -3395,6 +4005,22 @@
             "type": "integer",
             "minimum": 0
           },
+          "viewer": {
+            "type": "object",
+            "required": [
+              "userId",
+              "canComment"
+            ],
+            "properties": {
+              "userId": {
+                "type": "string"
+              },
+              "canComment": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
           "threads": {
             "type": "array",
             "items": {
@@ -3407,6 +4033,16 @@
                 "kind"
               ],
               "properties": {
+                "anchor": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReviewAnchor"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "threadId": {
                   "type": "string"
                 },
@@ -3458,7 +4094,7 @@
             "maxLength": 128
           },
           "anchor": {
-            "$ref": "#/components/schemas/DocumentReviewAnchor"
+            "$ref": "#/components/schemas/ReviewAnchor"
           },
           "body": {
             "type": "string",

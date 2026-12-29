@@ -32,7 +32,7 @@ describe("typing attributes through the real canonical WASM engine", () => {
     const before = session.readSnapshot();
     const typing = new TypingStyle();
     const style = typing.patch({ blockId: "body", offset: 0 }, empty, {
-      bold: true, italic: true, underline: true, strikethrough: true, fontFamily: "Arial", fontSize: 24,
+      bold: true, italic: true, underline: true, underlineStyle: "dotted", letterSpacing: -0.5, charScale: 115, strikethrough: true, fontFamily: "Arial", fontSize: 24,
       color: "#123456", highlight: "#fedcba", verticalAlign: "subscript",
     });
     expect(session.readSnapshot()).toEqual(before);

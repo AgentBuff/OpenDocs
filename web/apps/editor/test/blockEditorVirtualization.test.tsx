@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { computeDocumentStats } from "../src/runtime/wordStats.js";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,6 @@ import { InteractionStore } from "../src/interaction/interactionStore.js";
 
 vi.mock("../src/blocks/editorRegistry.js", () => ({ createEditorBlockRegistry: () => ({}) }));
 vi.mock("../src/blocks/BlockNode.js", () => ({
-  listOrdinalFor: () => 0,
   BlockNode: ({ blockId }: { blockId: string }) => <div data-block-id={blockId} />,
 }));
 vi.mock("../src/interaction/OverlayCoordinator.js", () => ({ OverlayCoordinator: ({ children }: { children: ReactNode }) => children }));
@@ -66,6 +66,30 @@ describe("BlockEditor virtualization lifecycle", () => {
     expect(container.querySelectorAll("[data-block-id]").length).toBeLessThan(80);
     act(() => observers[0].publish(["p-1", "p-2"]));
     expect(container.querySelectorAll("[data-block-id]")).toHaveLength(2);
+  });
+
+  it("observes every inserted slot even if the structure arrives before the session revision", async () => {
+    const session = largeSession();
+    const ready = { ...session, state: { ...session.state, loading: false } };
+    ready.printProjection = () => ({
+      revision: 1, footnotes: [], endnotes: [], generatedReferences: [],
+      sections: [{
+        sectionId: null, rootBlockIds: [...session.projection.getStructureSnapshot().root],
+        pageSetup: null, header: null, footer: null, pageNumbering: null,
+      }],
+    });
+    render(ready);
+    const snapshot = structuredClone(session.snapshot!);
+    if (snapshot.artifact.payload.kind !== "document") throw new Error("Expected document");
+    const model = snapshot.artifact.payload.data;
+    model.root.splice(1, 0, "inserted", "suffix");
+    model.blocks.push(...["inserted", "suffix"].map(id => ({ ...model.blocks[0], id })));
+    snapshot.artifact.revision++;
+    await act(async () => { session.projection.replaceSnapshot(snapshot); });
+    const current = observers[observers.length - 1];
+    expect(current.observed).toHaveLength(1002);
+    act(() => current.publish(["inserted", "suffix"]));
+    expect(container.querySelector('[data-block-id="suffix"]')).not.toBeNull();
   });
 
   it("reinstalls observers after a history reload with the same roots and keeps the active block mounted", () => {
@@ -139,6 +163,6 @@ function largeSession(): BlockSessionApi {
   };
   return {
     snapshot, projection: new BlockProjectionStore(snapshot), printProjection: () => null, restoreHistoryFocus: vi.fn(),
-    state: { loading: true, activeBlockId: null, error: null, dirty: false, saving: false, revision: 1, wordCount: 1000, blockCount: 1000, canUndo: false, canRedo: false, editingLocked: false, conflicts: null, recoveryWarning: null },
+    state: { loading: true, activeBlockId: null, error: null, dirty: false, saving: false, revision: 1, stats: computeDocumentStats(snapshot.artifact.payload.kind === "document" ? snapshot.artifact.payload.data : null), blockCount: 1000, canUndo: false, canRedo: false, editingLocked: false, conflicts: null, recoveryWarning: null },
   } as unknown as BlockSessionApi;
 }

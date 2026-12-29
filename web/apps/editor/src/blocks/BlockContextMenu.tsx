@@ -1,6 +1,7 @@
 import { MenuItem, MenuPanel, MenuSeparator, Portal } from "@open-office/ui";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { useRef } from "react";
+import { useContextMenuPosition } from "../chrome/useContextMenuPosition.js";
 import { useManagedOverlay } from "../interaction/OverlayCoordinator.js";
 
 export interface BlockContextMenuTarget {
@@ -40,19 +41,15 @@ export function BlockContextMenu({ target, onDismiss, onCut, onCopy, onPaste, on
     rootRef,
     onDismiss: () => onDismiss(),
   });
-  const width = 184;
-  const left = Math.max(8, Math.min(target.x, window.innerWidth - width - 8));
-  const top = Math.max(8, Math.min(target.y, window.innerHeight - 360));
+  useContextMenuPosition(rootRef, target);
   const keepSelection = (event: ReactMouseEvent<HTMLDivElement>) => event.preventDefault();
 
   return (
     <Portal>
-      <div ref={rootRef}>
-      <MenuPanel
+      <MenuPanel ref={rootRef}
         className="block-row__context-menu"
         role="menu"
         aria-label="文档右键菜单"
-        style={{ left, top }}
         onMouseDown={keepSelection}
         onContextMenu={(event) => event.preventDefault()}
       >
@@ -71,7 +68,6 @@ export function BlockContextMenu({ target, onDismiss, onCut, onCopy, onPaste, on
         <MenuItem onClick={() => onSettings("references")}>书签</MenuItem>
         <MenuItem disabled={!target.hasSelection} onClick={onClearFormat}>清除格式</MenuItem>
       </MenuPanel>
-      </div>
     </Portal>
   );
 }

@@ -10,10 +10,10 @@ use oo_protocol::DomainEventRecord;
 pub use oo_schema::ArtifactKind;
 use oo_schema::AssetReference;
 use serde::Serialize;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
-fn artifact_kind_str(kind: ArtifactKind) -> &'static str {
+pub(crate) fn artifact_kind_str(kind: ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Document => "document",
         ArtifactKind::Spreadsheet => "spreadsheet",
@@ -31,6 +31,8 @@ pub struct ArtifactMeta {
     pub kind: ArtifactKind,
     pub title: String,
     pub owner_id: String,
+    #[serde(skip)]
+    pub tenant_id: String,
     /// 原始文件字节数。
     pub size: i64,
     pub version: i64,
@@ -77,12 +79,17 @@ pub struct ArtifactHistoryRecord {
 }
 
 /// 不可变 Artifact snapshot 的登记信息。对象键只在服务内部使用，HTTP 层不会暴露存储布局。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ArtifactSnapshot {
     pub artifact_id: String,
     pub version: i64,
     pub snapshot_key: String,
     pub created_at: DateTime<Utc>,
+    pub name: Option<String>,
+    pub label_version: i64,
+    pub author_id: Option<String>,
+    pub origin: Option<String>,
+    pub restored_from: Option<i64>,
 }
 
 /// Blob references for an Artifact. Keys are opaque to HTTP callers and are
@@ -228,6 +235,7 @@ impl ArtifactMeta {
             kind,
             title: row.try_get("title")?,
             owner_id: row.try_get("owner_id")?,
+            tenant_id: row.try_get("tenant_id").unwrap_or_default(),
             size: row.try_get("size")?,
             version: row.try_get("version")?,
             starred: row.try_get::<i64, _>("starred")? != 0,
@@ -241,10 +249,28 @@ impl ArtifactMeta {
 ///
 /// `url` 形如 `sqlite://data/open-office.db?mode=rwc`，或 `sqlite::memory:`。
 pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
-    let options: SqliteConnectOptions = url
-        .parse::<SqliteConnectOptions>()?
-        .create_if_missing(true)
-        .foreign_keys(true);
+    // Offline maintenance must not change a database's persistent journal mode.
+    connect_pool(url.parse()?).await
+}
+
+/// Online readers need access to committed revisions while another request
+/// publishes or removes a document. Keep the same synchronous durability.
+pub async fn connect_online(url: &str, journal: &str) -> Result<SqlitePool, sqlx::Error> {
+    let mode = match journal.trim().to_ascii_lowercase().as_str() {
+        "wal" => SqliteJournalMode::Wal,
+        "delete" => SqliteJournalMode::Delete,
+        _ => {
+            return Err(sqlx::Error::Configuration(
+                "OO_SQLITE_JOURNAL_MODE 仅支持 wal 或 delete".into(),
+            ))
+        }
+    };
+    let options = url.parse::<SqliteConnectOptions>()?.journal_mode(mode);
+    connect_pool(options).await
+}
+
+async fn connect_pool(options: SqliteConnectOptions) -> Result<SqlitePool, sqlx::Error> {
+    let options = options.create_if_missing(true).foreign_keys(true);
 
     let pool = SqlitePoolOptions::new()
         // 内存库在连接关闭时就消失了，池子必须至少保住一条连接。
@@ -270,6 +296,7 @@ pub struct NewArtifact<'a> {
     pub kind: ArtifactKind,
     pub title: &'a str,
     pub owner_id: &'a str,
+    pub tenant_id: &'a str,
     pub size: i64,
     pub source_key: &'a str,
     pub snapshot_key: &'a str,
@@ -281,24 +308,60 @@ pub async fn insert_artifact(
     pool: &SqlitePool,
     doc: NewArtifact<'_>,
 ) -> Result<ArtifactMeta, sqlx::Error> {
-    let now = Utc::now();
     let mut transaction = pool.begin().await?;
+    let meta = insert_artifact_in_transaction(&mut transaction, doc).await?;
+    transaction.commit().await?;
+    Ok(meta)
+}
+
+/// Native files and copies have an empty source blob. Register both checksums
+/// before exposing the first snapshot to readers or garbage collection.
+pub(crate) async fn insert_native_artifact(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    doc: NewArtifact<'_>,
+    snapshot: &[u8],
+) -> Result<ArtifactMeta, sqlx::Error> {
+    let keys = [
+        (doc.source_key, "source", &[][..]),
+        (doc.snapshot_key, "snapshot", snapshot),
+    ];
+    let meta = insert_artifact_in_transaction(transaction, doc).await?;
+    for (key, kind, bytes) in keys {
+        register_blob_integrity(
+            &mut **transaction,
+            &meta.id,
+            key,
+            kind,
+            &crate::store::checksum(bytes),
+            bytes.len() as i64,
+        )
+        .await?;
+    }
+    Ok(meta)
+}
+
+pub(crate) async fn insert_artifact_in_transaction(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    doc: NewArtifact<'_>,
+) -> Result<ArtifactMeta, sqlx::Error> {
+    let now = Utc::now();
     sqlx::query(
         r#"
-        INSERT INTO artifacts (id, kind, title, owner_id, size, version, source_key, snapshot_key, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+        INSERT INTO artifacts (id, kind, title, owner_id, tenant_id, size, version, source_key, snapshot_key, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
         "#,
     )
     .bind(doc.id)
     .bind(artifact_kind_str(doc.kind))
     .bind(doc.title)
     .bind(doc.owner_id)
+    .bind(doc.tenant_id)
     .bind(doc.size)
     .bind(doc.source_key)
     .bind(doc.snapshot_key)
     .bind(now)
     .bind(now)
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await?;
     sqlx::query(
         "INSERT INTO artifact_snapshots (artifact_id, version, snapshot_key, created_at) \
@@ -308,10 +371,10 @@ pub async fn insert_artifact(
     .bind(1_i64)
     .bind(doc.snapshot_key)
     .bind(now)
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await?;
     insert_domain_events(
-        &mut transaction,
+        transaction,
         doc.id,
         &format!("artifact:create:{}", doc.id),
         1,
@@ -319,13 +382,13 @@ pub async fn insert_artifact(
         now,
     )
     .await?;
-    transaction.commit().await?;
 
     Ok(ArtifactMeta {
         id: doc.id.to_string(),
         kind: doc.kind,
         title: doc.title.to_string(),
         owner_id: doc.owner_id.to_string(),
+        tenant_id: doc.tenant_id.to_string(),
         size: doc.size,
         version: 1,
         starred: false,
@@ -372,15 +435,17 @@ pub async fn rename_artifact(
     get_artifact(pool, id).await
 }
 
-/// 列出某个用户的全部文档，最近更新的排在前面。
-pub async fn list_artifacts(
-    pool: &SqlitePool,
+/// 列出某个用户在当前租户下的全部文档，最近更新的排在前面。
+pub async fn list_artifacts<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    tenant_id: &str,
     owner_id: &str,
 ) -> Result<Vec<ArtifactMeta>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, kind, title, owner_id, size, version, starred, created_at, updated_at
-         FROM artifacts WHERE owner_id = ? ORDER BY updated_at DESC",
+        "SELECT id, kind, title, owner_id, tenant_id, size, version, starred, created_at, updated_at
+         FROM artifacts WHERE tenant_id = ? AND owner_id = ? ORDER BY updated_at DESC",
     )
+    .bind(tenant_id)
     .bind(owner_id)
     .fetch_all(pool)
     .await?;
@@ -388,12 +453,80 @@ pub async fn list_artifacts(
     rows.iter().map(ArtifactMeta::from_row).collect()
 }
 
+/// The picker can open every owned artifact and the shared kinds with a reader.
+/// Project the role in the same query so revocation cannot race a second lookup.
+pub async fn linkable_artifacts(
+    pool: &SqlitePool,
+    tenant_id: &str,
+    user_id: &str,
+) -> Result<Vec<(ArtifactMeta, String)>, sqlx::Error> {
+    Ok(search_candidates(pool, tenant_id, user_id)
+        .await?
+        .into_iter()
+        .map(|candidate| (candidate.meta, candidate.role))
+        .collect())
+}
+
+pub(crate) async fn record_template_source(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    template_id: &str,
+    transaction_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO artifact_template_sources (artifact_id, template_id, transaction_id) VALUES (?, ?, ?)")
+        .bind(id).bind(template_id).bind(transaction_id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+pub(crate) struct SearchCandidate {
+    pub viewer_copy: bool,
+    pub template_id: Option<String>,
+    pub meta: ArtifactMeta,
+    pub role: String,
+    pub source_bytes: Option<i64>,
+}
+
+/// Source bytes distinguish imports from empty original blobs used for native files
+/// and copies. The artifact size itself may include the initial snapshot.
+pub(crate) async fn search_candidates(
+    pool: &SqlitePool,
+    tenant_id: &str,
+    user_id: &str,
+) -> Result<Vec<SearchCandidate>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT a.id, a.kind, a.title, a.owner_id, a.tenant_id, a.size, a.version, a.starred, a.created_at, a.updated_at,
+                CASE WHEN a.owner_id = ?1 THEN 'owner' ELSE c.role END AS access_role, src.size AS source_bytes,
+                COALESCE(sec.allow_copy,1) AS viewer_copy,
+                CASE WHEN init.transaction_id IS NOT NULL THEN tpl.template_id END AS template_id
+         FROM artifacts a LEFT JOIN artifact_effective_collaborators c ON c.artifact_id = a.id AND c.user_id = ?1
+         LEFT JOIN artifact_security sec ON sec.artifact_id=a.id
+         LEFT JOIN artifact_template_sources tpl ON tpl.artifact_id = a.id
+         LEFT JOIN artifact_transactions init ON init.artifact_id = tpl.artifact_id AND init.transaction_id = tpl.transaction_id
+             AND init.version = 2 AND init.author_id = COALESCE(
+                 (SELECT previous_owner FROM artifact_ownership_transfers WHERE artifact_id=a.id AND generation=1),a.owner_id)
+         LEFT JOIN artifact_blob_integrity src ON src.object_key = a.source_key AND src.artifact_id = a.id AND src.object_kind = 'source'
+         WHERE a.tenant_id = ?2 AND (a.owner_id = ?1 OR c.role IN ('viewer','editor'))
+         ORDER BY a.updated_at DESC, a.id"
+    ).bind(user_id).bind(tenant_id).fetch_all(pool).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(SearchCandidate {
+                viewer_copy: row.try_get("viewer_copy")?,
+                meta: ArtifactMeta::from_row(row)?,
+                role: row.try_get("access_role")?,
+                source_bytes: row.try_get("source_bytes")?,
+                template_id: row.try_get("template_id")?,
+            })
+        })
+        .collect()
+}
+
 pub async fn get_artifact(
     pool: &SqlitePool,
     id: &str,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT id, kind, title, owner_id, size, version, starred, created_at, updated_at
+        "SELECT id, kind, title, owner_id, tenant_id, size, version, starred, created_at, updated_at
          FROM artifacts WHERE id = ?",
     )
     .bind(id)
@@ -410,7 +543,7 @@ pub async fn get_artifact_head(
     id: &str,
 ) -> Result<Option<(ArtifactMeta, ArtifactBlobKeys)>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT id, kind, title, owner_id, size, version, starred, created_at, updated_at,
+        "SELECT id, kind, title, owner_id, tenant_id, size, version, starred, created_at, updated_at,
                 source_key, snapshot_key
          FROM artifacts WHERE id = ?",
     )
@@ -449,8 +582,8 @@ pub async fn get_artifact_blob_keys(
     .transpose()
 }
 
-pub async fn register_blob_integrity(
-    pool: &SqlitePool,
+pub async fn register_blob_integrity<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     artifact_id: &str,
     object_key: &str,
     object_kind: &str,
@@ -463,10 +596,11 @@ pub async fn register_blob_integrity(
     if size < 0 || checksum.len() != 64 {
         return Err(sqlx::Error::Protocol("Blob checksum/size 无效".into()));
     }
-    sqlx::query(
+    let written = sqlx::query(
         "INSERT INTO artifact_blob_integrity (object_key, artifact_id, object_kind, checksum, size, verified_at) \
          VALUES (?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(object_key) DO UPDATE SET checksum = excluded.checksum, size = excluded.size, verified_at = excluded.verified_at",
+         ON CONFLICT(object_key) DO UPDATE SET checksum = excluded.checksum, size = excluded.size, verified_at = excluded.verified_at \
+         WHERE artifact_blob_integrity.artifact_id = excluded.artifact_id AND artifact_blob_integrity.object_kind = excluded.object_kind",
     )
     .bind(object_key)
     .bind(artifact_id)
@@ -476,6 +610,11 @@ pub async fn register_blob_integrity(
     .bind(Utc::now())
     .execute(pool)
     .await?;
+    if written.rows_affected() != 1 {
+        return Err(sqlx::Error::Protocol(
+            "校验记录与文件归属或类型不一致".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -503,8 +642,8 @@ pub async fn get_blob_integrity(
     .transpose()
 }
 
-pub async fn insert_artifact_asset(
-    pool: &SqlitePool,
+pub async fn insert_artifact_asset<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     asset: &ArtifactAsset,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -527,11 +666,40 @@ pub async fn insert_artifact_asset(
     Ok(())
 }
 
+/// Asset metadata and its checksum must become visible together.
+pub(crate) async fn register_asset(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    asset: &ArtifactAsset,
+) -> Result<(), sqlx::Error> {
+    insert_artifact_asset(&mut **tx, asset).await?;
+    register_blob_integrity(
+        &mut **tx,
+        &asset.artifact_id,
+        &asset.object_key,
+        "asset",
+        &asset.checksum,
+        asset.size,
+    )
+    .await
+}
+
 fn asset_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ArtifactAsset, sqlx::Error> {
+    let artifact_id: String = row.try_get("artifact_id")?;
+    let object_key: String = row.try_get("object_key")?;
+    // Copies allocate a fresh storage name, so the last component can differ
+    // from asset_id. The containing artifact must still match.
+    if !object_key
+        .strip_prefix(&format!("{artifact_id}/assets/"))
+        .is_some_and(|name| {
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+        })
+    {
+        return Err(sqlx::Error::Protocol("附件路径与文件归属不一致".into()));
+    }
     Ok(ArtifactAsset {
-        artifact_id: row.try_get("artifact_id")?,
+        artifact_id,
         asset_id: row.try_get("asset_id")?,
-        object_key: row.try_get("object_key")?,
+        object_key,
         content_type: row.try_get("content_type")?,
         file_name: row.try_get("file_name")?,
         checksum: row.try_get("checksum")?,
@@ -573,6 +741,7 @@ pub async fn get_artifact_asset(
 }
 
 // A zero count is conclusive only once all retained snapshots are indexed.
+// Only the fixed predicate below is interpolated. Runtime values use SQL bind parameters.
 // Both online deletion and offline GC use this predicate.
 const UNREFERENCED_ASSET: &str = "ref_count = 0 AND NOT EXISTS (\
     SELECT 1 FROM (\
@@ -604,7 +773,7 @@ pub async fn list_unreferenced_artifact_assets_before(
          FROM artifact_assets WHERE {UNREFERENCED_ASSET} AND updated_at < ? \
          ORDER BY updated_at, artifact_id, asset_id LIMIT ?"
     );
-    let rows = sqlx::query(&query)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(cutoff)
         .bind(limit)
         .fetch_all(pool)
@@ -617,7 +786,7 @@ pub async fn set_artifact_asset_references(
     artifact_id: &str,
     references: &[AssetReference],
 ) -> Result<(), sqlx::Error> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let snapshot_key: String =
         sqlx::query_scalar("SELECT snapshot_key FROM artifacts WHERE id = ?")
             .bind(artifact_id)
@@ -636,7 +805,7 @@ pub async fn index_snapshot_asset_references(
     snapshot_key: &str,
     references: &[AssetReference],
 ) -> Result<(), sqlx::Error> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     set_asset_references_in_transaction(&mut transaction, artifact_id, snapshot_key, references)
         .await?;
     transaction.commit().await
@@ -662,6 +831,7 @@ pub async fn unindexed_artifact_snapshot_keys(
 
 pub(crate) const INVALID_ATTACHMENT_REFERENCE: &str =
     "附件资源不存在或文件名、大小与上传记录不一致";
+pub(crate) const INVALID_ASSET_TYPE: &str = "文件资源不存在或类型与上传记录不一致";
 
 /// Index one immutable snapshot while the caller's transaction is open.
 /// Counts include all retained snapshots and are released by the deletion trigger.
@@ -669,7 +839,7 @@ pub(crate) const INVALID_ATTACHMENT_REFERENCE: &str =
 /// A missing asset id is rejected instead of silently producing a snapshot that
 /// cannot be deleted or garbage-collected correctly.  The caller's transaction
 /// then rolls back both the document pointer and the reference update.
-async fn set_asset_references_in_transaction(
+pub(crate) async fn set_asset_references_in_transaction(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     artifact_id: &str,
     snapshot_key: &str,
@@ -704,6 +874,11 @@ async fn set_asset_references_in_transaction(
         .fetch_optional(&mut **transaction)
         .await?
         .ok_or_else(|| {
+            if reference.expected_content_type.is_some()
+                || !reference.allowed_content_types.is_empty()
+            {
+                return sqlx::Error::InvalidArgument(INVALID_ASSET_TYPE.into());
+            }
             if reference.expected_file_name.is_some() {
                 return sqlx::Error::InvalidArgument(INVALID_ATTACHMENT_REFERENCE.into());
             }
@@ -742,11 +917,13 @@ async fn set_asset_references_in_transaction(
             .expected_content_type
             .as_ref()
             .is_some_and(|expected| expected != &content_type)
+            || (!reference.allowed_content_types.is_empty()
+                && !reference
+                    .allowed_content_types
+                    .iter()
+                    .any(|mime| mime.eq_ignore_ascii_case(&content_type)))
         {
-            return Err(sqlx::Error::Protocol(format!(
-                "artifact {artifact_id} asset {} content type 不匹配",
-                reference.asset_id
-            )));
+            return Err(sqlx::Error::InvalidArgument(INVALID_ASSET_TYPE.into()));
         }
         *counts.entry(&reference.asset_id).or_default() += 1;
     }
@@ -766,9 +943,12 @@ pub async fn delete_artifact_asset(
     artifact_id: &str,
     asset_id: &str,
 ) -> Result<bool, sqlx::Error> {
-    let mut transaction = pool.begin().await?;
+    // Parallel cleanup of a failed upload can race another writer. Acquire
+    // the write reservation before reading the reference index so SQLite
+    // can wait instead of failing a deferred read-to-write upgrade.
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let select = format!("SELECT object_key FROM artifact_assets WHERE artifact_id = ? AND asset_id = ? AND {UNREFERENCED_ASSET}");
-    let object_key = sqlx::query_scalar::<_, String>(&select)
+    let object_key = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(select))
         .bind(artifact_id)
         .bind(asset_id)
         .fetch_optional(&mut *transaction)
@@ -778,7 +958,7 @@ pub async fn delete_artifact_asset(
         return Ok(false);
     };
     let delete = format!("DELETE FROM artifact_assets WHERE artifact_id = ? AND asset_id = ? AND {UNREFERENCED_ASSET}");
-    let result = sqlx::query(&delete)
+    let result = sqlx::query(sqlx::AssertSqlSafe(delete))
         .bind(artifact_id)
         .bind(asset_id)
         .execute(&mut *transaction)
@@ -795,6 +975,27 @@ pub async fn delete_artifact_asset(
     Ok(true)
 }
 
+/// Atomic compare-and-set on metadata only. No changes to content or undo history.
+pub async fn set_revision_label(
+    pool: &SqlitePool,
+    id: &str,
+    version: i64,
+    expected: i64,
+    name: Option<&str>,
+    actor: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO artifact_revision_labels (artifact_id, version, name, updated_by, updated_at, label_version)
+         SELECT artifact_id, version, ?, ?, ?, ? + 1
+         FROM artifact_snapshots LEFT JOIN artifact_revision_labels USING (artifact_id, version)
+         WHERE artifact_id = ? AND version = ? AND COALESCE(label_version, 0) = ?
+         ON CONFLICT (artifact_id, version) DO UPDATE SET
+           name = excluded.name, updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at, label_version = excluded.label_version"
+    ).bind(name).bind(actor).bind(Utc::now()).bind(expected).bind(id).bind(version).bind(expected).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// 返回文档的全部 snapshot 对象键，删除文档时一并回收历史版本。
 pub async fn list_artifact_snapshot_keys(
     pool: &SqlitePool,
@@ -809,28 +1010,38 @@ pub async fn list_artifact_snapshot_keys(
     rows.iter().map(|row| row.try_get("snapshot_key")).collect()
 }
 
+// Join by committed revision, not by client actor or the person who named
+// the version. A restore is recorded as an import with an artifactRestored
+// event. Use its source only when it belongs to this exact transaction.
+const SNAPSHOT_SELECT: &str = "
+    SELECT s.artifact_id, s.version, s.snapshot_key, s.created_at, l.name,
+           COALESCE(l.label_version, 0) AS label_version,
+           COALESCE(t.author_id,CASE WHEN s.version=1 THEN (
+               SELECT previous_owner FROM artifact_ownership_transfers WHERE artifact_id=s.artifact_id AND generation=1
+           ) END) AS author_id, t.origin,
+           CASE WHEN t.origin = 'import' THEN (
+               SELECT json_extract(e.payload_json, '$.sourceRevision')
+                 FROM artifact_event_outbox e
+                WHERE e.artifact_id = t.artifact_id AND e.transaction_id = t.transaction_id
+                  AND e.revision = s.version AND e.type_id LIKE '%.artifactRestored'
+                LIMIT 1
+           ) END AS restored_from
+      FROM artifact_snapshots s
+      LEFT JOIN artifact_revision_labels l USING (artifact_id, version)
+      LEFT JOIN artifact_transactions t USING (artifact_id, version)
+     WHERE s.artifact_id = ?";
+
 /// 返回文档的全部 snapshot，最新版本排在前面。
 pub async fn list_artifact_snapshots(
     pool: &SqlitePool,
     id: &str,
 ) -> Result<Vec<ArtifactSnapshot>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT artifact_id, version, snapshot_key, created_at \
-         FROM artifact_snapshots WHERE artifact_id = ? ORDER BY version DESC",
-    )
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SNAPSHOT_SELECT} ORDER BY s.version DESC"
+    )))
     .bind(id)
     .fetch_all(pool)
-    .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(ArtifactSnapshot {
-                artifact_id: row.try_get("artifact_id")?,
-                version: row.try_get("version")?,
-                snapshot_key: row.try_get("snapshot_key")?,
-                created_at: row.try_get("created_at")?,
-            })
-        })
-        .collect()
+    .await
 }
 
 /// 通过文档 id 和版本定位不可变 snapshot；不存在时不泄露存储路径。
@@ -839,23 +1050,13 @@ pub async fn get_artifact_snapshot(
     id: &str,
     version: i64,
 ) -> Result<Option<ArtifactSnapshot>, sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT artifact_id, version, snapshot_key, created_at \
-         FROM artifact_snapshots WHERE artifact_id = ? AND version = ?",
-    )
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SNAPSHOT_SELECT} AND s.version = ?"
+    )))
     .bind(id)
     .bind(version)
     .fetch_optional(pool)
-    .await?;
-    row.map(|row| {
-        Ok(ArtifactSnapshot {
-            artifact_id: row.try_get("artifact_id")?,
-            version: row.try_get("version")?,
-            snapshot_key: row.try_get("snapshot_key")?,
-            created_at: row.try_get("created_at")?,
-        })
-    })
-    .transpose()
+    .await
 }
 
 /// 离线登记一个已经存在且经过上层校验的 snapshot。重复执行安全，不能覆盖已有版本指针。
@@ -1010,6 +1211,7 @@ pub async fn get_artifact_history(
     artifact_id: &str,
     undone: bool,
 ) -> Result<Option<ArtifactHistoryRecord>, sqlx::Error> {
+    // The sort direction is selected only from fixed SQL keywords.
     let order = if undone { "ASC" } else { "DESC" };
     let query = format!(
         "SELECT history_id, artifact_id, transaction_id, before_snapshot_key, after_snapshot_key, \
@@ -1017,7 +1219,7 @@ pub async fn get_artifact_history(
          FROM artifact_history WHERE artifact_id = ? AND is_undone = ? \
          ORDER BY history_id {order} LIMIT 1"
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(artifact_id)
         .bind(i64::from(undone))
         .fetch_optional(pool)
@@ -1035,7 +1237,13 @@ pub async fn artifact_history_state(
     artifact_id: &str,
 ) -> Result<(bool, bool), sqlx::Error> {
     let can_undo: i64 = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM artifact_history WHERE artifact_id = ? AND is_undone = 0)",
+        "SELECT EXISTS(SELECT 1 FROM (
+          SELECT artifact_id,transaction_id FROM artifact_history WHERE artifact_id=? AND is_undone=0
+          ORDER BY history_id DESC LIMIT 1
+        ) h WHERE NOT EXISTS(
+          SELECT 1 FROM spreadsheet_collections c JOIN artifact_transactions t ON t.artifact_id=c.artifact_id
+          WHERE c.artifact_id=h.artifact_id AND t.transaction_id=h.transaction_id AND t.client_actor_id='collection' AND t.origin='system'
+        ))",
     )
     .bind(artifact_id)
     .fetch_one(pool)
@@ -1270,7 +1478,7 @@ pub async fn commit_artifact_transaction(
     pool: &SqlitePool,
     commit: ArtifactTransactionCommit<'_>,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
-    commit_artifact_transaction_internal(pool, commit, None, None).await
+    commit_artifact_transaction_internal(pool, commit, None, None, None, None).await
 }
 
 /// Commit a document snapshot and atomically rebuild its asset references.
@@ -1279,14 +1487,46 @@ pub async fn commit_artifact_transaction_with_assets(
     commit: ArtifactTransactionCommit<'_>,
     references: &[AssetReference],
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
-    commit_artifact_transaction_internal(pool, commit, Some(references), None).await
+    commit_artifact_transaction_internal(pool, commit, Some(references), None, None, None).await
+}
+
+pub(crate) struct SheetSchedule {
+    pub smart: Option<crate::smart_automation::Plan>,
+    pub coordinates: Option<crate::spreadsheet_protection::CoordinatePlan>,
+}
+impl SheetSchedule {
+    async fn apply(
+        self,
+        transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: &str,
+        author: &str,
+        version: i64,
+    ) -> Result<bool, sqlx::Error> {
+        if let Some(plan) = self.smart {
+            plan.apply(transaction, id, author).await?;
+        }
+        if let Some(plan) = self.coordinates {
+            return plan.commit(transaction, id, version).await;
+        }
+        Ok(true)
+    }
+}
+pub(crate) struct SheetUpdate {
+    pub metadata: Option<SheetMetadataUpdate>,
+    pub schedule: SheetSchedule,
+}
+pub(crate) enum SheetMetadataUpdate {
+    Writers(crate::spreadsheet_protection::WriterUpdate),
+    Collection(crate::collection::Update),
 }
 
 pub(crate) async fn commit_artifact_transaction_internal(
     pool: &SqlitePool,
     commit: ArtifactTransactionCommit<'_>,
     references: Option<&[AssetReference]>,
-    accepted_review: Option<&str>,
+    writers: Option<crate::db::SheetUpdate>,
+    accepted_review: Option<(crate::review::Acceptance<'_>, &oo_schema::DocumentModel)>,
+    digest: Option<crate::store::BlobDigest>,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
     let changed_entities_json = serde_json::to_string(commit.changed_entities)
         .map_err(|error| sqlx::Error::Protocol(format!("事务摘要序列化失败：{error}")))?;
@@ -1311,14 +1551,47 @@ pub(crate) async fn commit_artifact_transaction_internal(
         transaction.rollback().await?;
         return Ok(None);
     }
-    if let Some(thread) = accepted_review {
+    let writers = if let Some(update) = writers {
+        if !update
+            .schedule
+            .apply(&mut transaction, commit.id, commit.author_id, next_version)
+            .await?
+        {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
+        update.metadata
+    } else {
+        None
+    };
+    if let Some(SheetMetadataUpdate::Collection(update)) = &writers {
+        if !update.commit(&mut transaction, &commit).await? {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
+    }
+    if let Some(SheetMetadataUpdate::Writers(update)) = writers {
+        let result = sqlx::query(
+            "UPDATE spreadsheet_protections SET privacy_json=? WHERE artifact_id=? AND version=?",
+        )
+        .bind(update.json)
+        .bind(commit.id)
+        .bind(update.version)
+        .execute(&mut *transaction)
+        .await?;
+        if result.rows_affected() != 1 {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
+    }
+    if let Some((decision, after)) = accepted_review {
         let changed = sqlx::query(
             "UPDATE artifact_review_threads SET state = 'accepted', state_version = state_version + 1, updated_at = ?
              WHERE artifact_id = ? AND thread_id = ? AND kind = 'suggestion' AND state = 'open' AND accept_transaction_id = ?",
         )
         .bind(now)
         .bind(commit.id)
-        .bind(thread)
+        .bind(decision.thread_id)
         .bind(commit.transaction_id)
         .execute(&mut *transaction)
         .await?;
@@ -1326,6 +1599,9 @@ pub(crate) async fn commit_artifact_transaction_internal(
             transaction.rollback().await?;
             return Ok(None);
         }
+        decision
+            .advance_open_reviews(&mut transaction, commit.id, after, next_version as u64)
+            .await?;
     }
     sqlx::query(
         "INSERT INTO artifact_snapshots (artifact_id, version, snapshot_key, created_at) \
@@ -1375,6 +1651,17 @@ pub(crate) async fn commit_artifact_transaction_internal(
     .bind(now)
     .execute(&mut *transaction)
     .await?;
+    if let Some(digest) = digest {
+        register_blob_integrity(
+            &mut *transaction,
+            commit.id,
+            commit.snapshot_key,
+            "snapshot",
+            &digest.checksum,
+            digest.size as i64,
+        )
+        .await?;
+    }
     if let Some(references) = references {
         set_asset_references_in_transaction(
             &mut transaction,
@@ -1422,7 +1709,7 @@ pub async fn commit_artifact_history(
     pool: &SqlitePool,
     commit: ArtifactHistoryCommit<'_>,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
-    commit_artifact_history_internal(pool, commit, None).await
+    commit_artifact_history_internal(pool, commit, None, None, None).await
 }
 
 /// Commit an undo/redo snapshot and atomically rebuild its asset references.
@@ -1431,13 +1718,15 @@ pub async fn commit_artifact_history_with_assets(
     commit: ArtifactHistoryCommit<'_>,
     references: &[AssetReference],
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
-    commit_artifact_history_internal(pool, commit, Some(references)).await
+    commit_artifact_history_internal(pool, commit, Some(references), None, None).await
 }
 
-async fn commit_artifact_history_internal(
+pub(crate) async fn commit_artifact_history_internal(
     pool: &SqlitePool,
     commit: ArtifactHistoryCommit<'_>,
     references: Option<&[AssetReference]>,
+    schedule: Option<SheetSchedule>,
+    digest: Option<crate::store::BlobDigest>,
 ) -> Result<Option<ArtifactMeta>, sqlx::Error> {
     let changed_entities_json = serde_json::to_string(commit.changed_entities)
         .map_err(|error| sqlx::Error::Protocol(format!("事务摘要序列化失败：{error}")))?;
@@ -1490,6 +1779,15 @@ async fn commit_artifact_history_internal(
     .bind(now)
     .execute(&mut *transaction)
     .await?;
+    if let Some(schedule) = schedule {
+        if !schedule
+            .apply(&mut transaction, commit.id, commit.author_id, next_version)
+            .await?
+        {
+            transaction.rollback().await?;
+            return Ok(None);
+        }
+    }
     let history_update = sqlx::query(
         "UPDATE artifact_history SET is_undone = ? \
          WHERE history_id = ? AND artifact_id = ? AND is_undone = ?",
@@ -1503,6 +1801,17 @@ async fn commit_artifact_history_internal(
     if history_update.rows_affected() == 0 {
         transaction.rollback().await?;
         return Ok(None);
+    }
+    if let Some(digest) = digest {
+        register_blob_integrity(
+            &mut *transaction,
+            commit.id,
+            commit.snapshot_key,
+            "snapshot",
+            &digest.checksum,
+            digest.size as i64,
+        )
+        .await?;
     }
     if let Some(references) = references {
         set_asset_references_in_transaction(
@@ -1524,6 +1833,44 @@ async fn commit_artifact_history_internal(
     .await?;
     transaction.commit().await?;
     get_artifact(pool, commit.id).await
+}
+
+/// Collect the immutable object keys under the same write reservation as
+/// the owner/revision check and cascades. No caller gets keys before COMMIT.
+pub(crate) async fn remove_owned_artifact(
+    pool: &SqlitePool,
+    expected: &ArtifactMeta,
+) -> Result<Option<Vec<String>>, sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT source_key FROM artifacts WHERE id = ?1
+         UNION SELECT snapshot_key FROM artifacts WHERE id = ?1
+         UNION SELECT snapshot_key FROM artifact_snapshots WHERE artifact_id = ?1
+         UNION SELECT object_key FROM artifact_assets WHERE artifact_id = ?1",
+    )
+    .bind(&expected.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if keys.iter().any(|key| {
+        key.split('/').next() != Some(expected.id.as_str())
+            || key.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || key.contains('\\')
+    }) {
+        return Err(sqlx::Error::Protocol("拒绝删除归属不一致的文件".into()));
+    }
+    let removed =
+        sqlx::query("DELETE FROM artifacts WHERE id = ? AND owner_id = ? AND version = ?")
+            .bind(&expected.id)
+            .bind(&expected.owner_id)
+            .bind(expected.version)
+            .execute(&mut *tx)
+            .await?;
+    if removed.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some(keys))
 }
 
 /// 删除记录，返回是否确实删掉了一行。
@@ -1556,7 +1903,8 @@ mod tests {
             id,
             kind: ArtifactKind::Document,
             title,
-            owner_id: "dev-user",
+            owner_id: "user-1",
+            tenant_id: "tenant-1",
             size: 42,
             source_key: id,
             snapshot_key: id,
@@ -1610,10 +1958,21 @@ mod tests {
         )
         .await
         .unwrap();
+        insert_artifact(
+            &pool,
+            NewArtifact {
+                tenant_id: "tenant-2",
+                ..new_doc("d4", "其他租户的")
+            },
+        )
+        .await
+        .unwrap();
 
-        let list = list_artifacts(&pool, "dev-user").await.unwrap();
-        assert_eq!(list.len(), 2, "不应看到其他用户的文档");
-        assert!(list.iter().all(|d| d.owner_id == "dev-user"));
+        let list = list_artifacts(&pool, "tenant-1", "user-1").await.unwrap();
+        assert_eq!(list.len(), 2, "不应看到其他用户或其他租户的文档");
+        assert!(list
+            .iter()
+            .all(|d| d.owner_id == "user-1" && d.tenant_id == "tenant-1"));
     }
 
     #[tokio::test]
@@ -1859,6 +2218,13 @@ mod tests {
                 AssetReference {
                     expected_file_name: Some("image.png".into()),
                     expected_size: Some(10),
+                    ..AssetReference::by_id("asset-1")
+                },
+            ),
+            (
+                "asset-tx-wrong-media",
+                AssetReference {
+                    allowed_content_types: &["image/jpeg", "image/bmp"],
                     ..AssetReference::by_id("asset-1")
                 },
             ),

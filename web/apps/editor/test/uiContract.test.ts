@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { LINE_HEIGHT_PRESETS } from "../src/chrome/ParagraphSettingsDialog.js";
 
 const sourceFile = (relative: string) => fileURLToPath(new URL(relative, import.meta.url));
 const readSource = (relative: string) => readFileSync(sourceFile(relative), "utf8");
@@ -11,11 +12,13 @@ const paragraphSettingsDialog = readSource("../src/chrome/ParagraphSettingsDialo
 const pageSetupPanel = readSource("../src/chrome/PageSetupPanel.tsx");
 const blockMenu = readSource("../src/blocks/BlockMenu.tsx");
 const blockGutter = readSource("../src/blocks/BlockGutter.tsx");
+const contextMenuPosition = readSource("../src/chrome/useContextMenuPosition.ts");
 const blockContextMenu = readSource("../src/blocks/BlockContextMenu.tsx");
 const blockNode = readSource("../src/blocks/BlockNode.tsx");
 const blockEditor = readSource("../src/blockEditor.tsx");
 const blockSession = readSource("../src/hooks/useBlockSession.ts");
 const colorPalette = readSource("../src/chrome/ColorPalette.tsx");
+const colorMixer = readSource("../src/chrome/ColorMixer.tsx");
 const builtinIcons = readSource("../../../packages/ui/src/icons/builtin.tsx");
 const toolbarItems = readSource("../src/toolbar/items.ts");
 const toolbarSelectionState = readSource("../src/toolbar/selectionState.ts");
@@ -97,7 +100,9 @@ describe("editor UI contracts", () => {
     expect(colorPalette).toContain("toolbar-color-standard-row");
     expect(colorPalette).toContain("toolbar-color-recent-row");
     expect(colorPalette).toContain("更多颜色");
-    expect(colorPalette).toContain('type="color"');
+    expect(colorPalette).toContain("<ColorMixer");
+    expect(colorMixer).toContain('type="color"');
+    expect(colorMixer).toContain('type="range"');
     expect(colorPalette).toContain('name="arrow-right"');
     expect(blockToolbar).toContain('"--oo-toolbar-color-value"');
     expect(builtinIcons).not.toContain('M9 41H39');
@@ -109,8 +114,10 @@ describe("editor UI contracts", () => {
     expect(toolbarItems).toContain('label: "清除格式", icon: "eraser"');
     expect(toolbarItems).not.toContain('icon: "format-painter"');
     expect(toolbarItems).not.toContain('icon: "clear-format"');
-    expect(blockToolbar).toContain('<Icon name="font-colors" />');
-    expect(blockToolbar).toContain('<Icon name="highlight" />');
+    expect(blockToolbar).toContain('shading: "bg-colors"');
+    expect(blockToolbar).toContain('color: "font-colors"');
+    expect(blockToolbar).toContain('highlight: "highlight"');
+    expect(blockToolbar).toContain('<Icon name={icon} />');
     expect(blockToolbar).not.toContain('primaryContent={<Icon name="bg-colors" />}');
     expect(blockToolbar).not.toContain('<Icon name="font-color" />');
     expect(blockToolbar).not.toContain('<Icon name="background-brush" />');
@@ -133,7 +140,9 @@ describe("editor UI contracts", () => {
     expect(toolbarCss).toContain(".oo-toolbar-select__value { min-width: 0;");
     expect(toolbarCss).toContain(".oo-toolbar-select__arrow");
     expect(blockToolbar).toContain('popupClassName="oo-toolbar-select__popover--line-height"');
-    expect(blockToolbar).toContain("1.3");
+    expect(LINE_HEIGHT_PRESETS).toEqual([1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3]);
+    expect(blockToolbar).toContain("LINE_HEIGHT_PRESETS.map(");
+    expect(readSource("../src/chrome/DocumentRibbon.tsx")).toContain("LINE_HEIGHT_PRESETS.map(");
     expect(editorShellCss).toContain(".oo-toolbar-select__popover--line-height");
   });
 
@@ -246,7 +255,10 @@ describe("editor UI contracts", () => {
     expect(renderers).toContain("onContextMenu");
     expect(tableContextMenu).toContain("插入行列");
     expect(tableContextMenu).toContain("<Portal>");
-    expect(tableContextMenu).toContain("getBoundingClientRect()");
+    expect(tableContextMenu).toContain("useContextMenuPosition(rootRef, target, submenu, anchor, submenuRef)");
+    expect(blockContextMenu).toContain("useContextMenuPosition(rootRef, target)");
+    expect(contextMenuPosition).toContain("getBoundingClientRect()");
+    expect(contextMenuPosition).toContain("observer.observe(document.documentElement)");
     // The shared top-left hit region belongs exclusively to the select-all
     // corner.  Boundary affordances start at the first internal edge so the
     // row/column +/- controls cannot cover the corner or its focus ring.

@@ -292,6 +292,26 @@ pub fn rewrite_formula_references(
     axis: RewriteAxis,
     op: RewriteOp,
 ) -> Option<String> {
+    rewrite_in_band(
+        formula,
+        current_sheet_id,
+        edited_sheet_id,
+        sheet_lookup,
+        axis,
+        op,
+        None,
+    )
+}
+
+pub(super) fn rewrite_in_band(
+    formula: &str,
+    current_sheet_id: &str,
+    edited_sheet_id: &str,
+    sheet_lookup: &HashMap<String, String>,
+    axis: RewriteAxis,
+    op: RewriteOp,
+    band: Option<(u32, u32)>,
+) -> Option<String> {
     let chars: Vec<char> = formula.chars().collect();
     let mut out = String::with_capacity(formula.len() + 8);
     let mut changed = false;
@@ -354,23 +374,41 @@ pub fn rewrite_formula_references(
 
         match resolved {
             Some(sheet_id) if sheet_id == edited_sheet_id => {
-                let prefix_end = if sheet_name.is_some() {
-                    cell_start
-                } else {
-                    index
+                let inside = |(row, col): (u32, u32)| {
+                    let cross = match axis {
+                        RewriteAxis::Row => col,
+                        RewriteAxis::Column => row,
+                    };
+                    band.is_none_or(|(lo, hi)| lo <= cross && cross <= hi)
                 };
-                out.extend(chars[start..prefix_end].iter());
-                match range_second {
-                    Some(second) => {
-                        out.push_str(&rewrite_range_token(
-                            first, second, axis, op, &chars, index, end,
-                        ));
-                    }
-                    None => match rewrite_coordinate(first, axis, op) {
-                        Some(rewritten) => out.push_str(&cell_token(rewritten, &chars, index, end)),
-                        None => out.push_str("#REF!"),
-                    },
+                // Multi-row/column references that only partially intersect
+                // a local edit keep their rectangular extent.
+                let last = range_second.unwrap_or(first);
+                let at = match op {
+                    RewriteOp::Insert { at, .. } | RewriteOp::Delete { at, .. } => at,
+                };
+                let before = match axis {
+                    RewriteAxis::Row => first.0.max(last.0) < at,
+                    RewriteAxis::Column => first.1.max(last.1) < at,
+                };
+                if before || !inside(first) || !inside(last) {
+                    out.extend(chars[start..end].iter());
+                    index = end;
+                    continue;
                 }
+                let token = match range_second {
+                    Some(second) => {
+                        rewrite_range_token(first, second, axis, op, &chars, index, end)
+                    }
+                    None => rewrite_coordinate(first, axis, op)
+                        .filter(|&(row, col)| valid_reference(row, col))
+                        .map(|point| cell_token(point, &chars, index, end))
+                        .unwrap_or_else(|| "#REF!".into()),
+                };
+                if token != "#REF!" {
+                    out.extend(chars[start..index].iter());
+                }
+                out.push_str(&token);
                 changed = true;
                 index = end;
             }
@@ -470,17 +508,39 @@ fn rewrite_range_token(
     let (Some(rows), Some(columns)) = (new_rows, new_columns) else {
         return "#REF!".into();
     };
-    let lo = (rows.0, columns.0);
-    let hi = (rows.1, columns.1);
-    if lo == hi {
-        cell_token(lo, original, token_start, token_end)
+    if !valid_reference(rows.1, columns.1) {
+        return "#REF!".into();
+    }
+    let (r1, r2) = if first.0 <= second.0 {
+        rows
+    } else {
+        (rows.1, rows.0)
+    };
+    let (c1, c2) = if first.1 <= second.1 {
+        columns
+    } else {
+        (columns.1, columns.0)
+    };
+    // Each endpoint has its own absolute row/column markers.
+    let colon = token_start
+        + original[token_start..token_end]
+            .iter()
+            .position(|c| *c == ':')
+            .expect("range separator");
+    let start = cell_token((r1, c1), original, token_start, colon);
+    if r1 == r2 && c1 == c2 {
+        start
     } else {
         format!(
             "{}:{}",
-            cell_token(lo, original, token_start, token_end),
-            cell_token(hi, original, token_start, token_end)
+            start,
+            cell_token((r2, c2), original, colon + 1, token_end)
         )
     }
+}
+
+fn valid_reference(row: u32, column: u32) -> bool {
+    i64::from(row) < MAX_FORMULA_ROWS && i64::from(column) < MAX_FORMULA_COLUMNS
 }
 
 /// Inclusive-axis interval shift for one range dimension; `None` when the
@@ -754,6 +814,70 @@ fn skip_string(chars: &[char], mut index: usize) -> usize {
     index
 }
 
+/// Rewrite only explicit local A1 references. A sheet name inside a string
+/// (including an IMPORTRANGE parameter) belongs to the formula author.
+pub(super) fn retarget_sheet(
+    text: &str,
+    lookup: &HashMap<String, String>,
+    target: &str,
+    replacement: Option<&str>,
+) -> Option<String> {
+    if !text.contains('!') {
+        return None;
+    }
+    let chars: Vec<_> = text.chars().collect();
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            i = skip_string(&chars, i);
+            continue;
+        }
+        let (name, start) = parse_sheet_prefix(&chars, i);
+        let Some(name) = name else {
+            // Consume a whole identifier, including one that resembles A1.
+            i += 1;
+            while i < chars.len() && is_sheet_char(chars[i - 1]) && is_sheet_char(chars[i]) {
+                i += 1;
+            }
+            continue;
+        };
+        let Some((_, mut end)) = parse_cell_ref(&chars, start) else {
+            i = start;
+            continue;
+        };
+        if chars.get(end) == Some(&':') {
+            if let Some((_, last)) = parse_cell_ref(&chars, end + 1) {
+                end = last;
+            }
+        }
+        let external_or_identifier = (i > 0 && chars[i - 1] == ']')
+            || has_identifier_after(&chars, end)
+            || starts_call(&chars, end);
+        if !external_or_identifier
+            && lookup
+                .get(&normalize_sheet_name(&name))
+                .is_some_and(|id| id == target)
+        {
+            out.extend(&chars[copied..i]);
+            if let Some(new) = replacement {
+                out.push_str(new);
+                out.extend(&chars[start..end]);
+            } else {
+                out.push_str("#REF!");
+            }
+            copied = end;
+        }
+        i = end;
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.extend(&chars[copied..]);
+    Some(out)
+}
+
 fn parse_sheet_prefix(chars: &[char], index: usize) -> (Option<String>, usize) {
     if chars.get(index) == Some(&'\'') {
         let mut cursor = index + 1;
@@ -789,6 +913,12 @@ fn parse_sheet_prefix(chars: &[char], index: usize) -> (Option<String>, usize) {
     (None, index)
 }
 
+// A function name such as LOG10 is also a valid A1 address. The lexer,
+// dependency index and reference rewrites must agree on which one it is.
+pub(crate) fn starts_call(chars: &[char], end: usize) -> bool {
+    chars[end..].iter().find(|ch| !ch.is_whitespace()) == Some(&'(')
+}
+
 fn parse_cell_ref(chars: &[char], index: usize) -> Option<((u32, u32), usize)> {
     let mut cursor = index;
     if chars.get(cursor) == Some(&'$') {
@@ -815,7 +945,7 @@ fn parse_cell_ref(chars: &[char], index: usize) -> Option<((u32, u32), usize)> {
     {
         cursor += 1;
     }
-    if row_start == cursor {
+    if row_start == cursor || starts_call(chars, cursor) {
         return None;
     }
     let row = chars[row_start..cursor]
@@ -834,18 +964,20 @@ fn parse_cell_ref(chars: &[char], index: usize) -> Option<((u32, u32), usize)> {
     Some(((row, column.checked_sub(1)?), cursor))
 }
 
-fn is_sheet_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-' | ' ')
+// Keep unquoted sheet prefixes in the calculator and rewrites identical.
+// Whitespace and minus separate tokens. Such sheet names require quotes.
+pub(crate) fn is_sheet_char(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '.')
 }
 
 fn has_identifier_before(chars: &[char], index: usize) -> bool {
-    index > 0 && (chars[index - 1].is_ascii_alphanumeric() || chars[index - 1] == '_')
+    index > 0 && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_')
 }
 
 fn has_identifier_after(chars: &[char], index: usize) -> bool {
     chars
         .get(index)
-        .is_some_and(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .is_some_and(|character| character.is_alphanumeric() || *character == '_')
 }
 
 fn topological_order(
@@ -976,6 +1108,64 @@ mod tests {
     }
 
     #[test]
+    fn unquoted_unicode_sheets_calculate_and_track_relative_and_absolute_references() {
+        let mut book = model();
+        book.sheets[0].name = "明细表".into();
+        book.sheets[0].cells = vec![CellModel {
+            row: 0,
+            column: 1,
+            value: Some(serde_json::json!(43)),
+            ..Default::default()
+        }];
+        book.sheets[1].name = "2026汇总".into();
+        book.sheets[1].cells = vec![
+            cell(0, 0, "=明细表!B1+1"),
+            cell(0, 1, "=2026汇总!A1-明细表!$B$1"),
+            cell(0, 2, "=SUM(明细表!$A$1:B2)"),
+            cell(0, 3, "=INDEX('明细表'!A1:B2,1,2)"),
+            cell(0, 4, "=ISERROR(SUM(明细表!A1:2026汇总!B2))"),
+        ];
+        let lookup = rewrite_sheet_lookup(&book);
+        let index = FormulaDependencyIndex::from_model(&book).unwrap();
+        let at = |column| CellAddress {
+            sheet_id: "sheet-2".into(),
+            row: 0,
+            column,
+        };
+        assert_eq!(
+            index.dependencies_of(&at(0)),
+            vec![CellAddress {
+                sheet_id: "sheet-1".into(),
+                row: 0,
+                column: 1
+            }]
+        );
+        assert_eq!(index.dependencies_of(&at(1)).len(), 2);
+        let values = crate::calculate(&book).unwrap().values;
+        assert_eq!(values[&at(0)], crate::CalculatedValue::Number(44.));
+        assert_eq!(values[&at(1)], crate::CalculatedValue::Number(1.));
+        assert_eq!(values[&at(2)], crate::CalculatedValue::Number(43.));
+        assert_eq!(values[&at(3)], crate::CalculatedValue::Number(43.));
+        assert_eq!(values[&at(4)], crate::CalculatedValue::Bool(true));
+        assert_eq!(
+            rewrite_formula_references(
+                "=A1-明细表!$B$1",
+                "sheet-2",
+                "sheet-1",
+                &lookup,
+                RewriteAxis::Row,
+                RewriteOp::Insert { at: 0, count: 1 }
+            )
+            .as_deref(),
+            Some("=A1-明细表!$B$2")
+        );
+        assert_eq!(
+            translate_formula_for_copy("=SUM(明细表!A1:B2)+明细表!$B$1", 1, 1),
+            "=SUM(明细表!B2:C3)+明细表!$B$1"
+        );
+    }
+
+    #[test]
     fn parses_absolute_sheet_and_range_references() {
         let index = FormulaDependencyIndex::from_model(&model()).unwrap();
         let formula = CellAddress {
@@ -1014,6 +1204,16 @@ mod tests {
         );
         assert_eq!(translate_formula_for_copy("=A1:B2", 1, 1), "=B2:C3");
         assert_eq!(translate_formula_for_copy("=A1+$B$2", -1, 0), "=#REF!+$B$2");
+    }
+
+    #[test]
+    fn numeric_function_names_are_not_references_when_followed_by_parentheses() {
+        let deps = parse_references("=LOG10(A1)+log10 (B1)", "sheet-1", &HashMap::new()).unwrap();
+        assert_eq!(deps.len(), 2);
+        assert_eq!(
+            translate_formula_for_copy("=LOG10(A1)+log10 (B$2)+LOG10", 1, 1),
+            "=LOG10(B2)+log10 (C$2)+LOH11"
+        );
     }
 
     #[test]

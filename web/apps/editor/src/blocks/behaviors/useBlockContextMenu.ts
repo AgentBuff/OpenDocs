@@ -1,3 +1,4 @@
+import { CLEAR_INLINE_FORMAT } from "../inlineFormat.js";
 import { readMixedTextRange } from "../../interaction/mixedDocumentSelection.js";
 import { useCallback, useContext, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type { RichText } from "@open-office/schema/artifact";
@@ -5,6 +6,7 @@ import type { RichText } from "@open-office/schema/artifact";
 import type { BlockSessionApi } from "../../hooks/useBlockSession.js";
 import { concatRichText, richTextEquals, sliceRichText } from "../richText.js";
 import { scalarOffsetWithin, restoreBlockTextSelection, readBlockTextRange, readBlockTextSelection } from "../../utils/blockSelection.js";
+import { containsRichObjects } from "../../interaction/richClipboard.js";
 import { readTextClipboard, writeTextClipboard } from "../clipboard.js";
 import type { BlockContextMenuTarget } from "../BlockContextMenu.js";
 import { DocumentClipboardContext } from "../../interaction/DocumentClipboardContext.js";
@@ -179,11 +181,17 @@ export function useBlockContextMenu({
       if (!range) return;
       const value = await readTextClipboard(plainOnly);
       if (JSON.stringify(session.readDocumentModel()) !== capturedModel.current) throw new Error("内容已变化，请重新选择后粘贴，原文已保留");
-      const paragraphs = clipboardTextParagraphs({ getData: (type) => type === "text/html" ? value.html : value.text });
-      if (!paragraphs) throw new Error("剪贴板中没有可粘贴的文字");
-      const target = session.replaceTextSelection(paragraphs, range);
-      if (!target) return;
+      const target = containsRichObjects(value.html) || value.images?.length
+        ? await session.pasteRichContent(value.html, range, value.images, value.rtf)
+        : (() => {
+            const paragraphs = clipboardTextParagraphs({ getData: type => type === "text/html" ? value.html : value.text });
+            if (!paragraphs) throw new Error("剪贴板中没有可粘贴的文字");
+            return session.replaceTextSelection(paragraphs, range);
+          })();
+      // Rich paste reports cancellation and validation errors through the
+      // session. Close the menu even when there is no new caret to restore.
       setContextMenu(null);
+      if (!target) return;
       requestAnimationFrame(() => {
         focusBlock(target.blockId);
         restoreBlockTextSelection([{ blockId: target.blockId, start: target.offset, end: target.offset }]);
@@ -195,7 +203,7 @@ export function useBlockContextMenu({
 
   const clearFormat = useCallback(() => {
     if (capturedDocument.current && documentClipboard) documentClipboard.clearFormat();
-    else if (capturedRanges.current.length) session.setInlineAttrs({ bold: null, italic: null, underline: null, strikethrough: null, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null }, capturedRanges.current);
+    else if (capturedRanges.current.length) session.setInlineAttrs(CLEAR_INLINE_FORMAT, capturedRanges.current);
     setContextMenu(null);
   }, [documentClipboard, session]);
 

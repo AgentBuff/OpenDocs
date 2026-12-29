@@ -37,12 +37,13 @@ describe("collapsed text caret formatting", () => {
     expect(readToolbarSelectionState()).toMatchObject({ hasTextSelection: true, hasTextCaret: false });
   });
 
-  it("enables inline actions for a caret while retaining a range requirement for the painter", () => {
+  it("enables inline actions and format painter on a caret but not outside text", () => {
     const context = { hasActiveBlock: true, hasTextSelection: false, hasTextCaret: true } as EditorActionContext;
     for (const id of ["bold", "italic", "underline", "strike", "superscript", "subscript", "clearFormat", "increaseFontSize", "decreaseFontSize"] as const) {
       expect(action(id).isEnabled(context)).toBe(true);
     }
-    expect(action("formatPainter").isEnabled(context)).toBe(false);
+    expect(action("formatPainter").isEnabled(context)).toBe(true);
+    expect(action("formatPainter").isEnabled({ ...context, hasTextCaret: false })).toBe(false);
     expect(action("bold").isEnabled({ ...context, hasTextCaret: false })).toBe(false);
   });
 });

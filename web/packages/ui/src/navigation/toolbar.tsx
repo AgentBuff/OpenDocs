@@ -162,7 +162,11 @@ export const ToolbarSelect = forwardRef<HTMLButtonElement, ToolbarSelectProps>(f
               onClick={() => selectValue(option.value, index)}
             >
               <span>{option.label}</span>
-              {option.value === selectedValue && <span className="oo-toolbar-select__check" aria-hidden="true">✓</span>}
+              {option.value === selectedValue && (
+                <svg className="oo-toolbar-select__check" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3.5 8.3 6.6 11.4 12.6 4.8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
             </button>
           ))}
         </div>

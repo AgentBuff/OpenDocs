@@ -64,15 +64,19 @@ export function createClipboardPayload(
   selectedIds: readonly string[],
   index = buildMindmapIndex(model),
 ): MindmapClipboardPayload | null {
-  const roots = selectionRoots(selectedIds, index);
+  // A reverse multi-selection must paste in document order so spans such
+  // as summaries still refer to the same range of siblings.
+  const selected = new Set(selectionRoots(selectedIds, index));
+  const roots = model.nodes.filter(node => selected.has(node.id)).map(node => node.id);
   if (roots.length === 0) return null;
   const included = new Set<string>();
-  const visit = (id: string) => {
-    if (included.has(id)) return;
+  const pending = [...roots];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (included.has(id)) continue;
     included.add(id);
-    for (const child of index.children.get(id) ?? []) visit(child.id);
-  };
-  roots.forEach(visit);
+    for (const child of index.children.get(id) ?? []) pending.push(child.id);
+  }
   return {
     type: "open-office/mindmap-fragment",
     version: 2,
@@ -91,7 +95,24 @@ export function parseClipboardPayload(text: string): MindmapClipboardPayload | n
     const value = JSON.parse(text) as Partial<Omit<MindmapClipboardPayload, "version">> & { version?: number };
     if (value.type !== "open-office/mindmap-fragment" || (value.version !== 1 && value.version !== 2)) return null;
     if (!Array.isArray(value.roots) || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) return null;
-    if (value.roots.some((id) => typeof id !== "string")) return null;
+    if (!value.roots.length || value.roots.some(id => typeof id !== "string" || !id)) return null;
+    const roots = new Set(value.roots);
+    if (roots.size !== value.roots.length) return null;
+    const seen = new Set<string>();
+    for (const node of value.nodes) {
+      if (!node || typeof node.id !== "string" || !node.id || seen.has(node.id)) return null;
+      if (!roots.has(node.id) && (!node.parentId || !seen.has(node.parentId))) return null;
+      if (!node.style || !node.supplement || !node.attrs) return null;
+      seen.add(node.id);
+    }
+    if (value.roots.some(id => !seen.has(id))) return null;
+    const has = (id: string) => seen.has(id);
+    if (!value.edges.every(edge => edge && has(edge.sourceId) && has(edge.targetId))) return null;
+    if (value.version === 2 && (
+      !value.summaries?.every(s => s && has(s.startNodeId) && has(s.endNodeId)) ||
+      !value.boundaries?.every(b => b && has(b.rootNodeId)) ||
+      !value.formulas?.every(f => f && has(f.nodeId))
+    )) return null;
     return {
       ...value,
       version: 2,

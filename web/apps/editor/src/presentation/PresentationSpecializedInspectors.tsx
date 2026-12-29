@@ -3,7 +3,6 @@ import { Button, Checkbox, Input, Select, Textarea } from "@open-office/ui";
 import type { BuiltinPresentationNodeAction } from "@open-office/presentation-ui";
 import type { ConnectorEndpoint, PresentationV5Node, PresentationV5NodeKind, PresentationV5Transform } from "@open-office/schema";
 
-import { api } from "../api.js";
 import { FontPicker } from "../typography/FontPicker.js";
 import { preservePresentationText, withPresentationFont } from "./PresentationRichText.js";
 import { ColorPickerField } from "./PresentationDeckInspectors.js";
@@ -19,7 +18,6 @@ import {
 } from "./presentationTableSelection.js";
 import { MIN_PRESENTATION_NODE_SIZE } from "./interactions.js";
 
-type PresentationImageNode = PresentationV5Node & { kind: Extract<PresentationV5NodeKind, { type: "image" }> };
 type PresentationConnectorNode = PresentationV5Node & { kind: Extract<PresentationV5NodeKind, { type: "connector" }> };
 
 export function ConnectorInspector({ node, nodes, disabled, canEdit, onAction }: {
@@ -139,54 +137,6 @@ export function TableInspector({ node, selection, disabled, availableCapabilitie
         {availableCapabilities.has("presentation.splitTableCell") && <Button type="button" size="sm" variant="secondary" disabled={disabled || !canSplit} onClick={() => onAction("table.splitCell", address)}>拆分单元格</Button>}
       </div>
     </section>}
-  </section>;
-}
-
-export function ImageInspector({ node, disabled, canEditImage, artifactId, onAction }: {
-  node: PresentationImageNode;
-  disabled: boolean;
-  canEditImage: boolean;
-  artifactId: string;
-  onAction: (action: BuiltinPresentationNodeAction, value?: unknown) => void;
-}) {
-  const [caption, setCaption] = useState(node.kind.data.caption ?? "");
-  const [flipH, setFlipH] = useState(node.kind.data.flipH);
-  const [flipV, setFlipV] = useState(node.kind.data.flipV);
-  const [crop, setCrop] = useState(node.kind.data.crop);
-  useEffect(() => {
-    setCaption(node.kind.data.caption ?? "");
-    setFlipH(node.kind.data.flipH);
-    setFlipV(node.kind.data.flipV);
-    setCrop(node.kind.data.crop);
-  }, [node.id, node.kind.data]);
-  const cropIsValid = crop.left >= 0 && crop.right >= 0 && crop.top >= 0 && crop.bottom >= 0
-    && crop.left + crop.right < 1 && crop.top + crop.bottom < 1;
-  const apply = () => onAction("image.config", { ...node.kind.data, caption: caption || null, crop, flipH, flipV });
-  const restoreOriginal = () => {
-    const originalAssetId = node.kind.data.originalAssetId;
-    if (!originalAssetId) return;
-    onAction("image.config", {
-      ...node.kind.data,
-      assetId: originalAssetId,
-      originalAssetId: null,
-      crop: { top: 0, right: 0, bottom: 0, left: 0 },
-      flipH: false,
-      flipV: false,
-    });
-  };
-  return <section className="presentation-studio__inspector-section">
-    <h3>图片</h3>
-    <a className="presentation-studio__inspector-link" href={api.assetUrl(artifactId, node.kind.data.assetId)} download>下载原始图片</a>
-    {canEditImage ? <label>题注<Input value={caption} disabled={disabled} onChange={(event) => setCaption(event.target.value)} /></label> : null}
-    {canEditImage ? <Checkbox checked={flipH} disabled={disabled} onChange={(event) => setFlipH(event.target.checked)}>水平翻转</Checkbox> : null}
-    {canEditImage ? <Checkbox checked={flipV} disabled={disabled} onChange={(event) => setFlipV(event.target.checked)}>垂直翻转</Checkbox> : null}
-    {canEditImage ? <fieldset className="presentation-studio__image-crop" disabled={disabled}>
-      <legend>裁剪（百分比）</legend>
-      {(["top", "right", "bottom", "left"] as const).map((edge) => <label key={edge}>{edge}<Input type="number" min="0" max="0.99" step="0.01" value={crop[edge]} onChange={(event) => setCrop((current) => ({ ...current, [edge]: Number(event.target.value) }))} /></label>)}
-    </fieldset> : null}
-    {canEditImage ? <Button type="button" size="sm" disabled={disabled || !cropIsValid} onClick={apply}>应用图片设置</Button> : null}
-    {canEditImage && node.kind.data.originalAssetId ? <Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={restoreOriginal}>恢复原图</Button> : null}
-    <p>图片压缩：当前服务未注册不可逆的图片转码命令，因此不会显示伪功能。</p>
   </section>;
 }
 

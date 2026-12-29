@@ -1,8 +1,28 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { presentationParagraphsForText, type PresentationV5RichText } from "@open-office/schema";
+import { SlideJump } from "./SlideNavigation.js";
+import { isSlideLink, webLink, presentationParagraphsForText, type PresentationV5RichText } from "@open-office/schema";
 import { preserveTextRuns } from "../typography/preserve-text-runs.js";
 
 type TextStyle = PresentationV5RichText["runs"][number]["style"];
+export type PresentationTextPatch = Partial<TextStyle> | ((style: TextStyle) => Partial<TextStyle>);
+
+export function stepPresentationSize(delta: number): PresentationTextPatch {
+  return style => ({ fontSize: Math.max(1, Math.min(512, (style.fontSize ?? 12) + delta)) });
+}
+
+export function commonStyle(styles: TextStyle[]): TextStyle {
+  return styles.reduce((shared, style) => ({
+    link: shared.link?.url === style.link?.url && shared.link?.tooltip === style.link?.tooltip ? shared.link : undefined,
+    fontSize: shared.fontSize === style.fontSize ? shared.fontSize : null,
+    fontFamily: shared.fontFamily === style.fontFamily ? shared.fontFamily : null,
+    color: JSON.stringify(shared.color) === JSON.stringify(style.color) ? shared.color : null,
+    bold: shared.bold && style.bold,
+    italic: shared.italic && style.italic,
+    underline: shared.underline && style.underline,
+    strikethrough: shared.strikethrough && style.strikethrough,
+  }), styles[0] ?? DEFAULT_TEXT_STYLE);
+}
+
 const DEFAULT_TEXT_STYLE: TextStyle = { fontFamily: null, fontSize: null, color: null, bold: false, italic: false, underline: false, strikethrough: false };
 
 export function withPresentationFont(body: PresentationV5RichText, fontFamily: string): PresentationV5RichText {
@@ -14,7 +34,15 @@ export function withPresentationFont(body: PresentationV5RichText, fontFamily: s
 }
 
 export function preservePresentationText(body: PresentationV5RichText, text: string): PresentationV5RichText {
-  const next = preserveTextRuns(body, text);
+  // Only carry a target into newly typed text when both sides are still
+  // inside that same link. A replacement or an adjacent word must not inherit it.
+  const next = preserveTextRuns<TextStyle, PresentationV5RichText>(body, text, (style, start, oldEnd) => {
+    if (!style.link) return style;
+    const right = body.runs.find(run => run.start <= oldEnd && oldEnd < run.end)?.style.link;
+    if (start > 0 && right?.url === style.link.url && right.tooltip === style.link.tooltip) return style;
+    const { link: _removed, ...rest } = style;
+    return rest;
+  });
   return { ...next, paragraphs: presentationParagraphsForText(text, body.paragraphs) };
 }
 
@@ -22,7 +50,7 @@ export function patchPresentationTextRange(
   body: PresentationV5RichText,
   start: number,
   end: number,
-  patch: Partial<TextStyle>,
+  patch: PresentationTextPatch,
 ): PresentationV5RichText {
   const length = [...body.text].length;
   const rangeStart = Math.max(0, Math.min(length, start));
@@ -40,7 +68,7 @@ export function patchPresentationTextRange(
     append({ ...run, end: Math.min(run.end, rangeStart) });
     const overlapStart = Math.max(run.start, rangeStart);
     const overlapEnd = Math.min(run.end, rangeEnd);
-    if (overlapStart < overlapEnd) append({ start: overlapStart, end: overlapEnd, style: { ...run.style, ...patch } });
+    if (overlapStart < overlapEnd) append({ start: overlapStart, end: overlapEnd, style: { ...run.style, ...(typeof patch === "function" ? patch(run.style) : patch) } });
     append({ ...run, start: Math.max(run.start, rangeEnd) });
   }
   return { ...body, runs };
@@ -52,11 +80,12 @@ export function patchPresentationParagraphRange(
   end: number,
   patch: Partial<Pick<PresentationV5RichText["paragraphs"][number], "alignment" | "list" | "indentLevel">>,
 ): PresentationV5RichText {
-  const rangeStart = Math.max(0, Math.min([...body.text].length, start));
-  const rangeEnd = Math.max(rangeStart, Math.min([...body.text].length, end));
+  const length = [...body.text].length;
+  const rangeStart = Math.max(0, Math.min(length, start));
+  const rangeEnd = Math.max(rangeStart, Math.min(length, end));
   const paragraphs = body.paragraphs.map((paragraph) => {
     const selected = rangeStart === rangeEnd
-      ? paragraph.start <= rangeStart && rangeStart <= paragraph.end
+      ? paragraph.start <= rangeStart && (rangeStart < paragraph.end || rangeStart === paragraph.end && rangeStart === length)
       : paragraph.start < rangeEnd && paragraph.end > rangeStart;
     return selected ? { ...paragraph, ...patch } : paragraph;
   });
@@ -73,16 +102,13 @@ export function presentationRangeStyle(
   const rangeEnd = Math.max(rangeStart, Math.min(length, end));
   const source = body.runs.length ? body.runs : length ? [{ start: 0, end: length, style: DEFAULT_TEXT_STYLE }] : [];
   const relevant = source.filter((run) => rangeStart === rangeEnd
-    ? run.start <= rangeStart && rangeStart < run.end
+    ? run.start <= rangeStart && (rangeStart < run.end || rangeStart === length && rangeStart === run.end)
     : run.start < rangeEnd && run.end > rangeStart);
-  if (!relevant.length) return DEFAULT_TEXT_STYLE;
-  return relevant.reduce((shared, run) => ({
-    ...shared,
-    bold: shared.bold && run.style.bold,
-    italic: shared.italic && run.style.italic,
-    underline: shared.underline && run.style.underline,
-    strikethrough: shared.strikethrough && run.style.strikethrough,
-  }), relevant[0]!.style);
+  return commonStyle(relevant.map(run => run.style));
+}
+
+export function cellVerticalAlignment(value: "top" | "middle" | "bottom") {
+  return value === "middle" ? "center" : value === "bottom" ? "end" : "start";
 }
 
 /** Presentation sizes are points; geometry is EMU (12,700 EMU per point). */
@@ -100,7 +126,7 @@ export function presentationTextStyle(style: TextStyle | undefined, pointScale: 
   };
 }
 
-export function PresentationRichText({ body, pointScale = 4 / 3 }: { body: PresentationV5RichText; pointScale?: number | string }) {
+export function PresentationRichText({ body, pointScale = 4 / 3, cellAlign, preview }: { preview?: boolean; cellAlign?: "left" | "center" | "right"; body: PresentationV5RichText; pointScale?: number | string }) {
   const characters = [...body.text];
   if (!body.paragraphs.length) return <>{body.text}</>;
   const orderedCounters = new Map<number, number>();
@@ -111,9 +137,33 @@ export function PresentationRichText({ body, pointScale = 4 / 3 }: { body: Prese
       const runEnd = Math.min(run.end, end);
       return start < runEnd ? [{ ...run, start, end: runEnd }] : [];
     });
-    const content = runs.length
-      ? runs.map((run) => <span key={run.start} style={presentationTextStyle(run.style, pointScale)}>{characters.slice(run.start, run.end).join("")}</span>)
-      : characters.slice(paragraph.start, end).join("");
+    // Visual style boundaries inside one link must not create extra tab stops.
+    const groups: (typeof runs)[] = [];
+    for (const run of runs) {
+      const previous = groups.at(-1);
+      const link = run.style.link;
+      const prior = previous?.[0]?.style.link;
+      if (previous && link && prior?.url === link.url && prior.tooltip === link.tooltip) previous.push(run);
+      else groups.push([run]);
+    }
+    const content = groups.length ? groups.map(group => {
+      const first = group[0]!;
+      const link = first.style.link;
+      const url = link && webLink(link.url);
+      const spans = group.map(run => <span key={run.start} style={presentationTextStyle(run.style, pointScale)}>
+        {characters.slice(run.start, run.end).join("")}
+      </span>);
+      if (link && isSlideLink(link.url) && !preview) {
+        return <SlideJump key={first.start} className="ppt-inline-link" target={link.url} tip={link.tooltip}>{spans}</SlideJump>;
+      }
+      if (!link || (!url && !isSlideLink(link.url))) return spans;
+      if (preview) return <span key={first.start} style={{color:"#1754ba", textDecoration:"underline"}}>{spans}</span>;
+      if (!url) return spans;
+      return <a key={first.start} href={url.href} target="_blank" rel="noopener noreferrer"
+        className="ppt-inline-link" draggable={false} title={link.tooltip || url.href}
+        onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}
+        onKeyDown={e => e.stopPropagation()}>{spans}</a>;
+    }) : characters.slice(paragraph.start, end).join("");
     let marker: string | null = null;
     if (paragraph.list?.type === "bullet") {
       marker = "•";
@@ -125,13 +175,14 @@ export function PresentationRichText({ body, pointScale = 4 / 3 }: { body: Prese
     } else {
       orderedCounters.clear();
     }
-    return <div key={paragraph.start} className="presentation-studio__paragraph" style={{ textAlign: paragraph.alignment, paddingLeft: `${paragraph.indentLevel * 1.5}em` }}>
+    return <div key={paragraph.start} className="presentation-studio__paragraph" style={{ textAlign: cellAlign ?? paragraph.alignment, paddingLeft: `${paragraph.indentLevel * 1.5}em` }}>
       {marker && <span className="presentation-studio__list-marker">{marker}</span>}{content || <br />}
     </div>;
   })}</>;
 }
 
-export function PresentationTextFrame({ body, pointScale, autoFit, verticalAlign, padding, className, style }: {
+export function PresentationTextFrame({ body, pointScale, autoFit, verticalAlign, padding, className, style, preview }: {
+  preview?: boolean;
   body: PresentationV5RichText;
   pointScale?: number | string;
   autoFit: "none" | "shrinkText" | "resizeShape";
@@ -165,6 +216,6 @@ export function PresentationTextFrame({ body, pointScale, autoFit, verticalAlign
   }, [autoFit, body, padding, pointScale]);
   const justifyContent = verticalAlign === "top" ? "flex-start" : verticalAlign === "bottom" ? "flex-end" : "center";
   return <div ref={frameRef} className={`${className ?? ""} presentation-studio__text-content presentation-studio__text-content--${autoFit}`} style={{ ...style, justifyContent, padding }}>
-    <div ref={contentRef} className="presentation-studio__text-fit-content" style={{ transform: `scale(${textScale})` }}><PresentationRichText body={body} pointScale={pointScale} /></div>
+    <div ref={contentRef} className="presentation-studio__text-fit-content" style={{ transform: `scale(${textScale})` }}><PresentationRichText preview={preview} body={body} pointScale={pointScale} /></div>
   </div>;
 }

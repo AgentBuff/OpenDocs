@@ -3,7 +3,7 @@
 `@open-office/ui` 是 Open Office 的无领域 UI 基础设施。它的唯一稳定入口是包根路径：
 
 ```tsx
-import { Button, ThemeProvider, ToolbarButton } from "@open-office/ui";
+import { Button, ThemeProvider, ThemeRuntime, ThemeSwitcher, ToolbarButton } from "@open-office/ui";
 ```
 
 不要从 `@open-office/ui/src/...` 或 CSS 子路径导入。内部目录会继续重组，根入口才是可维护的
@@ -13,9 +13,10 @@ import { Button, ThemeProvider, ToolbarButton } from "@open-office/ui";
 
 | 分层 | 公共内容 | 允许依赖 |
 | --- | --- | --- |
-| foundation | `ThemeProvider`、`ThemeRuntime`、`useTheme`、`useThemeRuntime` | React、Token |
+| foundation | `ThemeProvider`、`ThemeRuntime`、`useTheme`、`useThemeRuntime`、`THEME_OPTIONS`、`THEME_LABELS`、`normalizeThemeName`、`getNextTheme` | React、Token |
+| components | `ThemeSwitcher` | React、foundation、Overlay、Token |
 | primitives | `Button`、`IconButton`、`Surface` | React、Token |
-| controls | `Input`、`Textarea`、`Select`、`Checkbox`、`Switch` | React、Token |
+| controls | `Input`、`Textarea`、`Select`、`Checkbox`、`Switch`、`ColorPalette` | React、Overlay、Token |
 | navigation | `Toolbar*`、`Menu*` | React、Overlay、Token |
 | overlay | `Popover`、`Dropdown`、`Tooltip`、`FocusScope`、dismiss/position 原语 | React、DOM |
 | feedback | `Spinner`、`Badge`、`Empty`、`Divider` | React、Token |
@@ -24,6 +25,17 @@ import { Button, ThemeProvider, ToolbarButton } from "@open-office/ui";
 基础组件不能导入 Artifact、Document schema、Document engine、command、网络 API 或编辑器
 session。Document、Spreadsheet、Presentation、Mindmap、Whiteboard 只能在产品层组合这些
 API，并通过自己的 adapter 提供领域状态和 action。
+
+## 主题运行时与 `ThemeSwitcher`
+
+- `ThemeName`: `"office-light" | "office-dark" | "office-soft"`（纯净白 / 深邃黑 / 柔光暖）。
+- `ThemeShortKey`: `"light" | "dark" | "soft"`；`ThemeMode`: `"light" | "dark"`。
+- `THEME_OPTIONS`: 三套配色的只读元数据数组（`id`、`key`、`label`、`description`、`mode`、`swatch`、`swatchBorder`）。
+- `THEME_LABELS`: `Record<ThemeName, string>` 主题中文显示名映射。
+- `normalizeThemeName(value, fallback?)`: 归一化短键与历史值（`light`/`pearl`、`dark`/`bluebuff`、`soft`/`mint`）。
+- `getNextTheme(current)`: 按 `office-light -> office-dark -> office-soft -> office-light` 顺序循环。
+- `ThemeRuntime`: 持久化主题选择、暴露 `{ theme, mode, density, setTheme, toggleTheme, themes, themeLabel }`、同步 `document.documentElement`（`data-theme`、`data-oo-theme`、`.dark`、`colorScheme`）并监听跨标签页 `storage` 同步。
+- `ThemeSwitcher`: 基于 `useThemeRuntime()` 与 `Popover` 的三色主题切换器，支持 `className`、`align`（`"start" | "center" | "end"`，默认 `"end"`）、`placement`（`"top" | "bottom"`，默认 `"bottom"`）与 `compact`。
 
 ## 受控契约
 

@@ -73,6 +73,27 @@ export function reviewAnchorContext(model: DocumentModel, anchor: DocumentReview
   return contiguous || completeCells ? texts : null;
 }
 
+/** Offer a join only for adjacent body paragraphs with no dependent targets.
+ * The engine checks the full selection again at creation and acceptance. */
+export function canJoinParagraphs(model: DocumentModel | null, anchor: DocumentReviewAnchor): boolean {
+  if (!model || anchor.ranges.length < 2) return false;
+  const pos = model.root.indexOf(anchor.ranges[0].blockId);
+  if (pos < 0) return false;
+  const blocks = new Map(model.blocks.map(b => [b.id, b]));
+  if (!anchor.ranges.every((r, i) => {
+    const b = blocks.get(r.blockId);
+    return !r.cellId && !r.rowId && model.root[pos + i] === r.blockId && b?.kind.type === "paragraph"
+      && b.data.type === "none" && !!b.content && !b.children.length && !b.presentation.list
+      && !b.presentation.outlineLevel && (!i || !b.presentation.pageBreakBefore);
+  })) return false;
+  const removed = new Set(anchor.ranges.slice(1).map(r => r.blockId));
+  const refs = model.references;
+  return !model.pageSemantics.sections.some(s => removed.has(s.startBlockId))
+    && !refs.bookmarks.some(r => removed.has(r.blockId))
+    && !refs.captions.some(r => removed.has(r.blockId) || removed.has(r.targetBlockId))
+    && !refs.crossReferences.some(r => removed.has(r.blockId));
+}
+
 export function reviewQuotedText(anchor: DocumentReviewAnchor, context: readonly string[]): string {
   return anchor.ranges.map((range, index) => Array.from(context[index] ?? "").slice(range.start, range.end).join("")).join("\n");
 }

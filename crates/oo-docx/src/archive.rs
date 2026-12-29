@@ -56,11 +56,12 @@ impl<R: Read + Seek> ImportArchive<R> {
         let mut total_bytes = 0u64;
         for index in 0..archive.len() {
             let part = archive.by_index(index)?;
-            if part.size() > limits.part_bytes(part.name()) {
+            let name = part.name()?;
+            if part.size() > limits.part_bytes(&name) {
                 return Err(DocxError::ResourceLimit(format!(
                     "部件 {} 展开大小超过 {} 字节",
-                    part.name(),
-                    limits.part_bytes(part.name())
+                    name,
+                    limits.part_bytes(&name)
                 )));
             }
             total_bytes = total_bytes.saturating_add(part.size());
@@ -78,8 +79,11 @@ impl<R: Read + Seek> ImportArchive<R> {
         })
     }
 
-    pub(crate) fn file_names(&self) -> impl Iterator<Item = &str> {
-        self.archive.file_names()
+    pub(crate) fn file_names(&self) -> zip::result::ZipResult<Vec<String>> {
+        self.archive
+            .file_names()
+            .map(|name| name.map(|n| n.into_owned()))
+            .collect()
     }
 
     pub(crate) fn read_part(&mut self, name: &str) -> Result<Option<Vec<u8>>, DocxError> {

@@ -15,5 +15,6 @@ export const DocumentContextMenuContext = createContext<{
   font: (selection: DocumentMenuSelection) => void;
   review: (selection: DocumentMenuSelection) => void;
   link: (selection: DocumentMenuSelection) => void;
+  openLinkBlock?: (blockId: string) => void;
   references: (selection: DocumentMenuSelection, kind?: "bookmark" | "caption") => void;
 } | null>(null);

@@ -101,19 +101,26 @@ pub async fn stream(
     user: CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<EventStreamQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, AppError> {
     let (_, mut artifact) = load_artifact(&state, &user, &id).await?;
     let mut revision = query.since_revision.unwrap_or(artifact.revision);
+    let token = crate::auth::extract_bearer(&headers)
+        .ok_or(AppError::Unauthorized)?
+        .to_owned();
     let output = async_stream::stream! {
         let mut last_presence = String::new();
         loop {
+            if state.oidc.require_active(&token, &user.id, &user.tenant_id).await.is_err() {
+                break;
+            }
             let Ok(meta) = authorize(&state, &user, &id, Role::Viewer).await else { break; };
             if meta.version as u64 != artifact.revision {
                 let Ok((_, next)) = load_artifact(&state, &user, &id).await else { break; };
                 artifact = next;
             }
             let current_revision = artifact.revision;
-            let presence = crate::presence::current_page(&state, &id, &artifact).await;
+            let Ok(presence) = crate::presence::current_page(&state, &user, &meta, &artifact).await else { break; };
             if current_revision > revision {
                 let Ok(summary) = db::artifact_change_summary_since(&state.pool, &id, revision, current_revision).await else { break; };
                 revision = summary.revision;
@@ -146,6 +153,7 @@ pub async fn list(
     Query(query): Query<EventQuery>,
 ) -> Result<Json<ArtifactEventPage>, AppError> {
     let (_meta, artifact) = load_artifact(&state, &user, &id).await?;
+    crate::spreadsheet_protection::require_full_view(&state, &user, &_meta).await?;
     let revision = artifact.revision;
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit) {

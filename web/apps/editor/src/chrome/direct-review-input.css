@@ -1,0 +1,85 @@
+.direct-review {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  width: 2px;
+  height: 1.2em;
+  pointer-events: none;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--oo-color-text);
+}
+.direct-review textarea {
+  display: block;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: transparent;
+  color: var(--oo-color-success);
+  caret-color: var(--oo-color-success);
+  outline: none;
+  font: inherit;
+  resize: none;
+  overflow: hidden;
+}
+/* Give Chromium a real line box for the first IME commit. A zero-width
+   textarea can report the caret before newly inserted CJK text. */
+.direct-review[data-active="false"] { border-left: 2px solid var(--oo-color-success); overflow: hidden; }
+.direct-review[data-active="false"] textarea { width: 20em; height: 2em; white-space: pre; opacity: 0; }
+.direct-review[data-active="true"] {
+  padding: 10px 12px;
+  width: min(330px, calc(100vw - 16px));
+  height: auto;
+  pointer-events: auto;
+  background: var(--oo-color-surface-raised);
+  box-shadow: var(--oo-shadow-popover);
+  border: 1px solid var(--oo-color-border);
+  border-radius: 9px;
+}
+.direct-review[data-active="true"] textarea {
+  height: 3.6em;
+  overflow: auto;
+  background: var(--oo-color-success-soft);
+  border-radius: 4px;
+  padding: 5px 8px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.direct-review__summary {
+  font-size: 13px;
+  margin-bottom: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.direct-review__summary del { color: var(--oo-color-danger); }
+.direct-review__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.direct-review__actions button {
+  flex: none;
+  border: 1px solid var(--oo-color-border);
+  border-radius: 5px;
+  background: var(--oo-color-surface-soft);
+  color: var(--oo-color-text-secondary);
+  font-size: 13px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.direct-review__actions button:hover:not(:disabled) {
+  background: var(--oo-color-surface-hover);
+  color: var(--oo-color-text);
+}
+.direct-review__actions button:last-child {
+  border-color: var(--oo-color-accent-fill, var(--oo-color-accent));
+  background: var(--oo-color-accent-fill, var(--oo-color-accent));
+  color: var(--oo-color-text-inverse);
+}
+.direct-review__actions button:last-child:hover:not(:disabled) {
+  border-color: var(--oo-color-accent-hover);
+  background: var(--oo-color-accent-hover);
+  color: var(--oo-color-text-inverse);
+}
+.direct-review__actions button:disabled { opacity: .5; cursor: default; }
+.direct-review__hint { flex: 1 1 80px; color: var(--oo-color-text-muted); font-size: 12px; }
+@media print { .direct-review { display: none; } }

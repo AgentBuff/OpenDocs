@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { DocumentBlock, RichText } from "@open-office/schema/artifact";
 
-import { adjustRichTextFontSize, buildPastedImageInsertCommands, setRichTextAttrs, toggleRichTextMark } from "../src/hooks/useBlockSession.js";
+import { TypingStyle } from "../src/runtime/typingStyle.js";
+import { buildPastedImageInsertCommands, setRichTextAttrs, toggleRichTextMark } from "../src/hooks/useBlockSession.js";
 import { concatRichText, sliceRichText } from "../src/blocks/richText.js";
 import { AutosaveOutbox } from "../src/runtime/autosaveOutbox.js";
 import { autosaveDelayMs } from "../src/runtime/autosaveTiming.js";
@@ -66,13 +67,25 @@ describe("block text transforms", () => {
     });
   });
 
-  it("adjusts the selected font size through the rich-text transform", () => {
-    const content: RichText = { text: "hello", runs: [{ start: 0, end: 5, style: { ...plainStyle(), fontSize: 18 } }] };
-    expect(adjustRichTextFontSize(content, 1, 4, 1).runs).toEqual([
-      { start: 0, end: 1, style: { ...plainStyle(), fontSize: 18 } },
-      { start: 1, end: 4, style: { ...plainStyle(), fontSize: 19 } },
-      { start: 4, end: 5, style: { ...plainStyle(), fontSize: 18 } },
-    ]);
+  it("steps unformatted caret text from 11 pt and resets to the inherited size", () => {
+    const content: RichText = { text: "a", runs: [{ start: 0, end: 1, style: plainStyle() }] };
+    const preset = new TypingStyle();
+    const caret = { blockId: "p", offset: 1 };
+    expect(preset.patch(caret, content, { fontSizeStep: 1 }).fontSize).toBe(12);
+    expect(preset.patch(caret, content, { fontSize: null }).fontSize).toBeNull();
+    expect(preset.patch(caret, content, { fontSizeStep: -1 }).fontSize).toBe(10);
+    expect(content.runs[0].style.fontSize).toBeNull();
+  });
+
+  it("steps the typing preset from the caret without changing existing runs", () => {
+    const content: RichText = { text: "hello", runs: [{ start: 0, end: 5, style: { ...plainStyle(), fontSize: 120 } }] };
+    const preset = new TypingStyle();
+    const caret = { blockId: "p-1", offset: 1 };
+    expect(preset.patch(caret, content, { fontSizeStep: 1 }).fontSize).toBe(121);
+    expect(preset.patch(caret, content, { fontSizeStep: -1 }).fontSize).toBe(120);
+    preset.patch(caret, content, { fontSize: 512 });
+    expect(preset.patch(caret, content, { fontSizeStep: 1 }).fontSize).toBe(512);
+    expect(content.runs[0].style.fontSize).toBe(120);
   });
 
   it("keeps pending commands inside an idempotent transaction envelope", () => {

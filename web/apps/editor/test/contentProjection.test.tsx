@@ -40,7 +40,7 @@ describe("editable content projection", () => {
     } satisfies SnapshotEnvelope;
     const store = new BlockProjectionStore(snapshot);
     const session = { state: { editingLocked: false }, setActiveBlock: vi.fn() } as unknown as BlockSessionApi;
-    act(() => root.render(<BlockNode blockId={block.id} store={store} registry={createEditorBlockRegistry()} session={session} sessionKey="saved" interaction={new InteractionStore()} activeBlockId={null} depth={0} listOrdinal={0} />));
+    act(() => root.render(<BlockNode blockId={block.id} store={store} registry={createEditorBlockRegistry()} session={session} sessionKey="saved" interaction={new InteractionStore()} activeBlockId={null} depth={0} />));
     expect(container.querySelector('[role="textbox"]')?.textContent).toBe("测试内容");
     expect(container.querySelector('[role="textbox"] strong')?.textContent).toBe("测试内容");
   });

@@ -16,6 +16,7 @@ fn page_setup(width: f32) -> PageSetup {
         margin_top: 48.0,
         margin_right: 48.0,
         margin_bottom: 48.0,
+        grid: None,
         margin_left: 48.0,
     }
 }
@@ -42,6 +43,8 @@ fn model(blocks: usize, starts: &[usize]) -> DocumentModel {
         .iter()
         .enumerate()
         .map(|(index, start)| DocumentSection {
+            break_type: None,
+            columns: None,
             id: format!("section-{index}"),
             start_block_id: model.root[*start].clone(),
             page_setup: (index % 2 == 1).then(|| page_setup(595.0)),

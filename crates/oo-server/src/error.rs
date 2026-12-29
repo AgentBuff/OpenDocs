@@ -8,11 +8,23 @@ use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    #[error("文档已受保护，当前操作不可用")]
+    DocumentProtected,
+
+    #[error("该页正在由其他协作者编辑，请稍后重试")]
+    SlideLocked,
+
     #[error("未认证")]
     Unauthorized,
 
     #[error("没有权限访问该文档")]
     Forbidden,
+
+    #[error("当前账号或租户权限已变更，请重新登录")]
+    CoreAccessRevoked,
+
+    #[error("组织目录已过期，请联系管理员恢复同步后重试")]
+    DirectoryExpired,
 
     #[error("{0}")]
     NotFound(String),
@@ -53,7 +65,8 @@ impl From<sqlx::Error> for AppError {
     fn from(error: sqlx::Error) -> Self {
         match error {
             sqlx::Error::InvalidArgument(message)
-                if message == crate::db::INVALID_ATTACHMENT_REFERENCE =>
+                if message == crate::db::INVALID_ATTACHMENT_REFERENCE
+                    || message == crate::db::INVALID_ASSET_TYPE =>
             {
                 Self::BadRequest(message)
             }
@@ -86,10 +99,27 @@ struct ErrorBody {
     details: Option<ConflictDetails>,
 }
 
+// SQLite extended error codes retain their primary code in the low byte.
+// Only lock contention is a transient database error, never a revision conflict.
+fn database_busy(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(db) => db
+            .code()
+            .and_then(|code| code.parse::<i32>().ok())
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6)),
+        sqlx::Error::PoolTimedOut => true,
+        _ => false,
+    }
+}
+
 impl AppError {
     fn parts(&self) -> (StatusCode, &'static str) {
         match self {
+            AppError::SlideLocked => (StatusCode::LOCKED, "slide_locked"),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            AppError::DocumentProtected => (StatusCode::FORBIDDEN, "document_protected"),
+            AppError::DirectoryExpired => (StatusCode::SERVICE_UNAVAILABLE, "directory_expired"),
+            AppError::CoreAccessRevoked => (StatusCode::FORBIDDEN, "core_access_revoked"),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
@@ -102,10 +132,16 @@ impl AppError {
             AppError::UnsupportedCapability(_) => {
                 (StatusCode::NOT_IMPLEMENTED, "unsupported_capability")
             }
+            AppError::Docx(oo_docx::DocxError::EncryptedDocument) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "encrypted_document")
+            }
             // 上传了坏文件是客户端的问题，不是服务端故障。
             AppError::Docx(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_document"),
             AppError::Store(crate::store::StoreError::NotFound(_)) => {
                 (StatusCode::NOT_FOUND, "not_found")
+            }
+            AppError::Database(error) if database_busy(error) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "database_busy")
             }
             AppError::Store(_) | AppError::Database(_) | AppError::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal")
@@ -116,6 +152,10 @@ impl AppError {
     fn public_message(&self) -> String {
         match self {
             Self::Unauthorized => "未认证".into(),
+            Self::DocumentProtected
+            | Self::SlideLocked
+            | Self::CoreAccessRevoked
+            | Self::DirectoryExpired => self.to_string(),
             Self::Forbidden => "没有权限访问该文档".into(),
             Self::NotFound(message) | Self::BadRequest(message) => message.clone(),
             Self::VersionConflict | Self::VersionConflictDetails(_) => {
@@ -125,9 +165,16 @@ impl AppError {
                 format!("Artifact 类型 {kind:?} 尚未接入独立 engine")
             }
             Self::UnsupportedCapability(message) => message.clone(),
+            Self::Docx(oo_docx::DocxError::EncryptedDocument) => {
+                "该 .doc 文档已加密或设置了打开密码，请先解除密码后再导入".into()
+            }
+            Self::Docx(oo_docx::DocxError::InvalidDoc(reason)) => {
+                format!("无法解析 .doc 文件：{reason}")
+            }
             Self::Docx(_) => "文档解析失败，请检查文件内容后重试".into(),
             Self::Store(crate::store::StoreError::NotFound(_)) => "资源不存在".into(),
             Self::Store(_) => "存储服务暂不可用".into(),
+            Self::Database(error) if database_busy(error) => "文档服务繁忙，请稍后重试".into(),
             Self::Database(_) | Self::Internal(_) => "服务暂时不可用，请稍后重试".into(),
         }
     }
@@ -135,7 +182,9 @@ impl AppError {
     fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::VersionConflict
+            Self::SlideLocked
+                | Self::DirectoryExpired
+                | Self::VersionConflict
                 | Self::VersionConflictDetails(_)
                 | Self::Store(_)
                 | Self::Database(_)

@@ -1,5 +1,10 @@
+import { directoryExpired, isDirectoryExpiry } from "./runtime/directoryAccess.js";
+import { useDirectoryVerification, watchFileAccess } from "./runtime/fileAccessUpdates.js";
+import { SeparateWindowSecurity, WatermarkDownload, type FileAccess } from "./chrome/WatermarkDownload.js";
+import { ViewerSecurity } from "./chrome/ViewerSecurity.js";
+import { Respond } from "./collection/Respond.js";
 import { SharedDocument } from "./SharedDocument.js";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Editor } from "./Editor.js";
 import { Home } from "./Home.js";
@@ -29,11 +34,17 @@ function syncUrl(view: View) {
   } else {
     url.searchParams.delete("doc");
     url.searchParams.delete("shared");
+    url.searchParams.delete("reviewThread");
   }
   window.history.replaceState(null, "", url);
 }
 
 export function App() {
+  const formId = new URLSearchParams(window.location.search).get("fill");
+  return formId ? <Respond formId={formId} /> : <Workspace />;
+}
+
+function Workspace() {
   const [view, setView] = useState<View>(initialView);
   const audienceSession = new URLSearchParams(window.location.search).get("presentationMode") === "audience"
     ? new URLSearchParams(window.location.search).get("presentationSession")
@@ -49,14 +60,27 @@ export function App() {
 
   if (view.name === "viewer" && new URLSearchParams(window.location.search).get("shared") === "1")
     return <SharedDocument key={view.id} id={view.id} onBack={backToList} />;
-  if (audienceSession && view.name === "viewer") return <PresentationPlayback artifactId={view.id} title={view.title} launch={{ mode: "audience", sessionId: audienceSession }} onExit={() => window.close()} />;
-  return view.name === "list" ? <Home onOpen={openDocument} /> : <ArtifactViewer view={view} onBack={backToList} />;
+  if (audienceSession && view.name === "viewer") return <SeparateWindowSecurity key={view.id} id={view.id}><PresentationPlayback artifactId={view.id} title={view.title} launch={{ mode: "audience", sessionId: audienceSession }} onExit={() => window.close()} /></SeparateWindowSecurity>;
+  return view.name === "list" ? <Home onOpen={openDocument} /> : <ArtifactViewer key={view.id} view={view} onBack={backToList} onOpen={openDocument} />;
 }
 
-function ArtifactViewer({ view, onBack }: { view: Extract<View, { name: "viewer" }>; onBack: () => void }) {
+function ArtifactViewer({
+  view,
+  onBack,
+  onOpen,
+}: {
+  view: Extract<View, { name: "viewer" }>;
+  onBack: () => void;
+  onOpen: (id: string, title: string, kind: ArtifactKind, warnings?: string[]) => void;
+}) {
   const [kind, setKind] = useState<ArtifactKind | null>(view.kind);
   const [title, setTitle] = useState(view.title);
   const [error, setError] = useState<string | null>(null);
+  const verified = useDirectoryVerification();
+  const pendingDocument = useRef(false);
+  const [failedCheck, setFailedCheck] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [policy, setPolicy] = useState<FileAccess | null>();
   const [checkSharedAccess, setCheckSharedAccess] = useState(false);
 
   useEffect(() => {
@@ -70,18 +94,74 @@ function ArtifactViewer({ view, onBack }: { view: Extract<View, { name: "viewer"
     }).catch((reason: unknown) => {
       if (disposed) return;
       if (reason instanceof ApiRequestError && reason.status === 403) setCheckSharedAccess(true);
-      else setError(reason instanceof Error ? reason.message : String(reason));
+      else if (!isDirectoryExpiry(reason)) setError(reason instanceof Error ? reason.message : String(reason));
     });
     return () => { disposed = true; };
   }, [view.id, view.kind]);
 
+  // A transfer may have completed in another tab while this owner view was
+  // open. A disconnected editor keeps its draft until access can be verified.
+  useEffect(() => {
+    if (checkSharedAccess) return;
+    let active = true, sequence = 0;
+    const offlineKey = "oo.offlineOwner." + view.id;
+    const recheck = (generation: number) => {
+      const token = ++sequence;
+      return api.documentAccess(view.id).then(value => {
+        if (!active || sequence !== token) return;
+        if (value.role !== "owner") setCheckSharedAccess(true);
+        else {
+          if (directoryExpired() && !view.kind) {
+            setKind(value.kind);
+            setTitle(value.title);
+          }
+          verified(generation);
+        }
+        setPolicy(value.enforcedWatermark ? value : null);
+        try {
+          if (value.enforcedWatermark || value.role !== "owner") localStorage.removeItem(offlineKey);
+          else localStorage.setItem(offlineKey, "1");
+        } catch { /* Storage can be unavailable in private windows. */ }
+      }).catch(async reason => {
+        if (!active || sequence !== token) return;
+        // Only reopen a known ordinary owner draft on a network failure.
+        // Invalid responses and server errors must never disable watermarks.
+        let offline = false;
+        try {
+          if (reason instanceof ApiRequestError && ([401,403,404].includes(reason.status) || isDirectoryExpiry(reason))) localStorage.removeItem(offlineKey);
+          if (reason instanceof TypeError && localStorage.getItem(offlineKey) === "1") {
+            // Chromium can report navigator.onLine=true during an offline reload.
+            // A reachable server with a broken /access route must still deny entry.
+            offline = await fetch("/api/health", {cache:"no-store",signal:AbortSignal.timeout(3000)})
+              .then(() => false, error => error instanceof TypeError);
+          }
+        } catch { /* No storage. */ }
+        if (!active || sequence !== token) return;
+        if (offline) setPolicy(previous => previous ?? null);
+        else setFailedCheck(true);
+        if (!(reason instanceof ApiRequestError)) return;
+        if (reason.status === 401 && pendingDocument.current) return;
+        if ([401, 403, 404].includes(reason.status)) setCheckSharedAccess(true);
+      });
+    };
+    const stop = watchFileAccess(view.id, recheck);
+    return () => { active = false; stop(); };
+  }, [checkSharedAccess, view.id, retry]);
+
   if (checkSharedAccess) return <SharedDocument key={view.id} id={view.id} onBack={onBack} />;
   if (error) return <main className="viewer-error"><p>{error}</p><button type="button" onClick={onBack}>返回文件列表</button></main>;
   if (!kind) return <main className="viewer-error">正在识别文件类型…</main>;
-  if (kind === "presentation") return <PresentationStudio id={view.id} title={title} onBack={onBack} />;
-  if (kind === "spreadsheet") return <SpreadsheetStudio id={view.id} title={title} onBack={onBack} />;
-  if (kind === "mindmap") return <MindmapStudio id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} />;
-  if (kind === "whiteboard") return <WhiteboardStudio id={view.id} title={title} onBack={onBack} />;
-  if (kind === "document") return <Editor id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} />;
-  return <main className="viewer-error"><p>“{title || "此文件"}”的专用编辑器尚未接入。</p><button type="button" onClick={onBack}>返回文件列表</button></main>;
+  if (policy === undefined) return <main className="viewer-error" role="status">{failedCheck ? <>无法核对文件安全设置，请联网后重试。<button type="button" onClick={() => { setFailedCheck(false); setRetry(n => n + 1); }}>重新核对</button></> : "正在核对文件安全设置…"}<button type="button" onClick={onBack}>返回文件列表</button></main>;
+  const editor = () => {
+    if (kind === "presentation") return <PresentationStudio key={view.id} id={view.id} title={title} onBack={onBack} onOpenArtifact={onOpen} />;
+    if (kind === "spreadsheet") return <SpreadsheetStudio key={view.id} id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} onOpenArtifact={onOpen} />;
+    if (kind === "mindmap") return <MindmapStudio key={view.id} id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} onOpenArtifact={onOpen} />;
+    if (kind === "whiteboard") return <WhiteboardStudio previewKey={policy?.watermark} key={view.id} id={view.id} title={title} onBack={onBack} onOpenArtifact={onOpen} />;
+    if (kind === "document") return <Editor pendingDocument={pendingDocument} key={view.id} id={view.id} title={title} importWarnings={view.warnings} onBack={onBack} onOpenArtifact={onOpen} />;
+    return <main className="viewer-error"><p>“{title || "此文件"}”的专用编辑器尚未接入。</p><button type="button" onClick={onBack}>返回文件列表</button></main>;
+  };
+  return <>{editor()}{policy && <>
+    <ViewerSecurity account={policy.watermark} policy={policy.security} notice={false} />
+    <WatermarkDownload access={policy} />
+  </>}</>;
 }

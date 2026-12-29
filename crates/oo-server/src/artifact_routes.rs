@@ -6,6 +6,10 @@
 //! the persisted `ArtifactKind`; it never infers a kind from a legacy path or
 //! silently downgrades a spreadsheet/presentation to a document.
 
+pub(crate) mod cloud_files;
+mod media;
+mod whiteboard_exchange;
+
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -21,9 +25,9 @@ use crate::error::AppError;
 use crate::AppState;
 use oo_document::document_command_registry;
 use oo_mindmap::{
-    export_pdf, export_svg, mindmap_command_registry, parse_mindmap_exchange,
-    write_mindmap_exchange, MindmapExchangeAsset, MindmapExchangeEnvelope, MindmapPdfMode,
-    MindmapPdfOptions, MindmapPdfOrientation, MindmapPdfPaper,
+    export_html as export_mindmap_html, export_pdf, export_svg, mindmap_command_registry,
+    parse_mindmap_exchange, write_mindmap_exchange, MindmapExchangeAsset, MindmapExchangeEnvelope,
+    MindmapPdfMode, MindmapPdfOptions, MindmapPdfOrientation, MindmapPdfPaper,
 };
 use oo_presentation::presentation_command_registry;
 use oo_protocol::{
@@ -32,8 +36,8 @@ use oo_protocol::{
     SnapshotEnvelope, CAPABILITY_CONTRACT_VERSION, CURRENT_PROTOCOL_VERSION,
 };
 use oo_schema::{
-    ArtifactEnvelope, ArtifactPayload, AssetReference, AssetReferenceSource, BlockData,
-    DocumentModel, SheetMetadata, SheetModel, SpreadsheetMetadata, SpreadsheetModel,
+    ArtifactEnvelope, ArtifactPayload, AssetReferenceSource, BlockData, DocumentModel,
+    SheetMetadata, SheetModel, SpreadsheetMetadata, SpreadsheetModel,
 };
 use oo_spreadsheet::spreadsheet_command_registry;
 use oo_whiteboard::whiteboard_command_registry;
@@ -59,6 +63,8 @@ pub const ARTIFACT_META_PATH: &str = "/api/artifacts/{id}";
 pub const ARTIFACT_SNAPSHOT_PATH: &str = "/api/artifacts/{id}/snapshot";
 pub const ARTIFACT_REVISIONS_PATH: &str = "/api/artifacts/{id}/revisions";
 pub const ARTIFACT_REVISION_PATH: &str = "/api/artifacts/{id}/revisions/{version}";
+pub const ARTIFACT_REVISION_LABEL_PATH: &str = "/api/artifacts/{id}/revisions/{version}/label";
+pub const ARTIFACT_REVISION_COPY_PATH: &str = "/api/artifacts/{id}/revisions/{version}/copy";
 pub const ARTIFACT_REVISION_RESTORE_PATH: &str = "/api/artifacts/{id}/revisions/{version}/restore";
 pub const ARTIFACT_HISTORY_PATH: &str = "/api/artifacts/{id}/history";
 pub const ARTIFACT_TRANSACTIONS_PATH: &str = "/api/artifacts/{id}/transactions";
@@ -108,7 +114,7 @@ pub async fn capabilities() -> Json<CapabilityCatalog> {
                     projection: ArtifactCapabilityStatus::Stable,
                     import: ArtifactCapabilityStatus::Preview,
                     export: ArtifactCapabilityStatus::Preview,
-                    assets: ArtifactCapabilityStatus::Planned,
+                    assets: ArtifactCapabilityStatus::Preview,
                     presence: ArtifactCapabilityStatus::Planned,
                 },
                 commands: spreadsheet_command_capabilities(),
@@ -134,8 +140,8 @@ pub async fn capabilities() -> Json<CapabilityCatalog> {
                     edit: ArtifactCapabilityStatus::Stable,
                     history: ArtifactCapabilityStatus::Stable,
                     projection: ArtifactCapabilityStatus::Stable,
-                    import: ArtifactCapabilityStatus::Preview,
-                    export: ArtifactCapabilityStatus::Preview,
+                    import: ArtifactCapabilityStatus::Stable,
+                    export: ArtifactCapabilityStatus::Stable,
                     assets: ArtifactCapabilityStatus::Stable,
                     presence: ArtifactCapabilityStatus::Preview,
                 },
@@ -145,12 +151,12 @@ pub async fn capabilities() -> Json<CapabilityCatalog> {
                 kind: ArtifactKind::Whiteboard,
                 namespace: "whiteboard".into(),
                 features: ArtifactFeatureCapabilities {
-                    edit: ArtifactCapabilityStatus::Preview,
+                    edit: ArtifactCapabilityStatus::Stable,
                     history: ArtifactCapabilityStatus::Stable,
                     projection: ArtifactCapabilityStatus::Stable,
                     import: ArtifactCapabilityStatus::Unsupported,
-                    export: ArtifactCapabilityStatus::Unsupported,
-                    assets: ArtifactCapabilityStatus::Planned,
+                    export: ArtifactCapabilityStatus::Stable,
+                    assets: ArtifactCapabilityStatus::Stable,
                     presence: ArtifactCapabilityStatus::Planned,
                 },
                 commands: whiteboard_command_capabilities(),
@@ -281,15 +287,90 @@ pub struct UpsertCollaboratorRequest {
 pub struct CreateArtifactRequest {
     pub kind: ArtifactKind,
     pub title: Option<String>,
+    template: Option<TemplateSource>,
+    folder_id: Option<String>,
+    space_id: Option<String>,
+    space_folder_id: Option<String>,
 }
 
-/// `GET /api/artifacts`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TemplateSource {
+    template_id: String,
+    transaction_id: String,
+}
+
+pub use crate::artifact_search::{ArtifactListQuery, SearchIndex};
+
+#[derive(Serialize)]
+struct LinkTargets {
+    targets: Vec<LinkTarget>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkTarget {
+    #[serde(flatten)]
+    access: ArtifactAccess,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    starred: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_viewed_at: Option<String>,
+}
+
+/// The default owner list and its offline cache must not include collaborators' files.
 pub async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
-) -> Result<Json<ArtifactList>, AppError> {
-    let artifacts = db::list_artifacts(&state.pool, &user.id).await?;
-    Ok(Json(ArtifactList { artifacts }))
+    Query(query): Query<ArtifactListQuery>,
+    axum::Extension(index): axum::Extension<SearchIndex>,
+) -> Result<Response, AppError> {
+    if query.scope.as_deref() == Some("search") {
+        return crate::artifact_search::search(&state, &user, query, &index).await;
+    }
+    if query.scope.as_deref() == Some("linkable") {
+        // Only the requesting user's opt-in visits may be surfaced, and only
+        // for targets still present in their authorized file list.
+        let mut visits: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+            "SELECT v.artifact_id, MAX(v.viewed_at) FROM artifact_views v
+             JOIN artifact_view_settings s ON s.artifact_id=v.artifact_id
+             WHERE v.viewer_id=? AND s.enabled=1 GROUP BY v.artifact_id",
+        )
+        .bind(&user.id)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect();
+        let targets = db::linkable_artifacts(&state.pool, &user.tenant_id, &user.id)
+            .await?
+            .into_iter()
+            .map(|(meta, role)| {
+                Ok(LinkTarget {
+                    starred: (role == "owner" && meta.starred).then_some(true),
+                    last_viewed_at: visits.remove(&meta.id),
+                    access: ArtifactAccess {
+                        security: None,
+                        watermark: None,
+                        enforced_watermark: None,
+                        artifact_id: meta.id,
+                        title: meta.title,
+                        kind: meta.kind,
+                        role: if role == "owner" {
+                            Role::Owner
+                        } else {
+                            Role::from_str(&role).ok_or(AppError::Forbidden)?
+                        },
+                    },
+                })
+            })
+            .collect::<Result<_, AppError>>()?;
+        return Ok((
+            [(header::CACHE_CONTROL, "private, no-store")],
+            Json(LinkTargets { targets }),
+        )
+            .into_response());
+    }
+    let artifacts = db::list_artifacts(&state.pool, &user.tenant_id, &user.id).await?;
+    Ok(Json(ArtifactList { artifacts }).into_response())
 }
 
 /// `POST /api/artifacts` creates an empty model for the requested kind.
@@ -298,6 +379,14 @@ pub async fn create(
     user: CurrentUser,
     Json(request): Json<CreateArtifactRequest>,
 ) -> Result<Response, AppError> {
+    if let Some(source) = &request.template {
+        if !crate::artifact_search::valid_template_id(&source.template_id)
+            || source.transaction_id.trim().is_empty()
+            || source.transaction_id.len() > 128
+        {
+            return Err(AppError::BadRequest("创建模板或事务标识无效".into()));
+        }
+    }
     let id = uuid::Uuid::new_v4().to_string();
     let payload = empty_payload(request.kind);
     let artifact = artifact_for(&id, 1, payload)?;
@@ -312,27 +401,67 @@ pub async fn create(
         .unwrap_or_else(|| default_title(request.kind).to_string());
     let source_key = format!("{id}/source.{}", source_extension(request.kind));
     let snapshot_key = document_support::artifact_snapshot_key(&id, 1);
-    state.store.put(&source_key, &[]).await?;
-    state.store.put(&snapshot_key, &snapshot).await?;
-    let events = [created_event(&id, request.kind, &user.id)];
-    let meta = db::insert_artifact(
-        &state.pool,
-        NewArtifact {
-            id: &id,
-            kind: request.kind,
-            title: &title,
-            owner_id: &user.id,
-            size: snapshot.len() as i64,
-            source_key: &source_key,
-            snapshot_key: &snapshot_key,
-            events: &events,
-        },
-    )
-    .await?;
-    register_blob_integrity(&state, &id, &source_key, "source", &[]).await?;
-    register_blob_integrity(&state, &id, &snapshot_key, "snapshot", &snapshot).await?;
-    db::set_artifact_asset_references(&state.pool, &id, &artifact.payload.asset_references())
+    let result = async {
+        state.store.put(&source_key, &[]).await?;
+        state.store.put(&snapshot_key, &snapshot).await?;
+        let events = [created_event(&id, request.kind, &user.id)];
+        // Insert first, then index the exact snapshot in this write transaction.
+        // A separate read-then-write transaction can race other SQLite writers.
+        let mut tx = state.pool.begin().await?;
+        let meta = db::insert_native_artifact(
+            &mut tx,
+            NewArtifact {
+                id: &id,
+                kind: request.kind,
+                title: &title,
+                owner_id: &user.id,
+                tenant_id: &user.tenant_id,
+                size: snapshot.len() as i64,
+                source_key: &source_key,
+                snapshot_key: &snapshot_key,
+                events: &events,
+            },
+            &snapshot,
+        )
         .await?;
+        if let Some(folder) = &request.folder_id {
+            crate::artifact_folders::place(&mut tx, &user, &id, folder).await?;
+        }
+        if let Some(space) = &request.space_id {
+            crate::artifact_spaces::place(
+                &mut tx,
+                &user,
+                &id,
+                space,
+                request.space_folder_id.as_deref(),
+            )
+            .await?;
+        } else if request.space_folder_id.is_some() {
+            return Err(AppError::BadRequest("缺少共享空间 ID".into()));
+        }
+        if let Some(source) = request.template {
+            db::record_template_source(&mut tx, &id, &source.template_id, &source.transaction_id)
+                .await?;
+        }
+        db::set_asset_references_in_transaction(
+            &mut tx,
+            &id,
+            &snapshot_key,
+            &artifact.payload.asset_references(),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, AppError>(meta)
+    }
+    .await;
+    if result.is_err() && matches!(db::get_artifact(&state.pool, &id).await, Ok(None)) {
+        for key in [&source_key, &snapshot_key] {
+            if let Err(error) = state.store.delete(key).await {
+                tracing::warn!(%error, "无法清理未创建文件的存储对象");
+            }
+        }
+    }
+    let meta = result?;
     Ok((StatusCode::CREATED, Json(meta)).into_response())
 }
 
@@ -344,6 +473,9 @@ pub async fn import(
 ) -> Result<Response, AppError> {
     let mut file_name = None;
     let mut bytes = None;
+    let mut folder_id = None;
+    let mut space_id = None;
+    let mut space_folder_id = None;
     let mut import_mode = ImportMode::Audit;
     while let Some(field) = multipart
         .next_field()
@@ -363,6 +495,27 @@ pub async fn import(
                 )));
             }
             bytes = Some(data);
+        } else if field.name() == Some("spaceId") {
+            space_id = Some(
+                field
+                    .text()
+                    .await
+                    .map_err(|_| AppError::BadRequest("无效的共享空间".into()))?,
+            );
+        } else if field.name() == Some("spaceFolderId") {
+            space_folder_id = Some(
+                field
+                    .text()
+                    .await
+                    .map_err(|_| AppError::BadRequest("无效的空间目录".into()))?,
+            );
+        } else if field.name() == Some("folderId") {
+            folder_id = Some(
+                field
+                    .text()
+                    .await
+                    .map_err(|_| AppError::BadRequest("无效的目标文件夹".into()))?,
+            );
         } else if field.name() == Some("mode") {
             let value = field
                 .text()
@@ -386,10 +539,15 @@ pub async fn import(
     let file_name = file_name.ok_or_else(|| AppError::BadRequest("缺少文件名扩展名".into()))?;
     let kind = import_kind(&file_name)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let mut imported_assets: Vec<ImportedBinaryAsset> = Vec::new();
+    let imported_assets: Vec<ImportedBinaryAsset>;
+    let mut notes = Vec::new();
     let (payload, warnings) = match kind {
         ArtifactKind::Document => {
-            let imported = oo_docx::parse_docx_with_assets(&bytes, &id)?;
+            let imported = if file_name.to_ascii_lowercase().ends_with(".doc") {
+                crate::doc_import::import_doc_with_assets(&bytes, &id).await?
+            } else {
+                oo_docx::parse_docx_with_assets(&bytes, &id)?
+            };
             let warnings = imported
                 .loss_report
                 .unsupported
@@ -411,10 +569,24 @@ pub async fn import(
         ArtifactKind::Spreadsheet => {
             let result = oo_xlsx::read_xlsx_with_report(&bytes)
                 .map_err(|error| AppError::BadRequest(format!("XLSX 解析失败：{error}")))?;
-            let warnings = result
+            notes = result.notes;
+            let mut warnings: Vec<String> = result
                 .unsupported_parts
                 .iter()
                 .map(|loss| format!("{} — {}", loss.part, loss.reason))
+                .collect();
+            if !notes.is_empty() {
+                warnings.push(format!("已导入 {} 条单元格批注，按纯文本归入导入者账号，不保留原作者、解决状态或提及通知。",notes.len()));
+            }
+            imported_assets = result
+                .assets
+                .into_iter()
+                .map(|(asset_id, asset)| ImportedBinaryAsset {
+                    asset_id,
+                    content_type: asset.content_type,
+                    file_name: asset.file_name,
+                    bytes: asset.bytes,
+                })
                 .collect();
             (ArtifactPayload::Spreadsheet(result.model), warnings)
         }
@@ -442,10 +614,46 @@ pub async fn import(
             imported_assets = imported.assets;
             (ArtifactPayload::Mindmap(imported.model), imported.warnings)
         }
+        ArtifactKind::Whiteboard
+            if file_name.to_ascii_lowercase().ends_with(".whiteboard.json") =>
+        {
+            let (model, assets) = whiteboard_exchange::decode(&bytes)?;
+            imported_assets = assets;
+            (ArtifactPayload::Whiteboard(model), Vec::new())
+        }
         ArtifactKind::Whiteboard => {
-            return Err(AppError::UnsupportedCapability(format!(
-                "暂不支持导入 {kind:?} 文件"
-            )))
+            imported_assets = Vec::new();
+            let source = bytes.clone();
+            let pages = tokio::task::spawn_blocking(move || -> Result<usize, AppError> {
+                if !source.starts_with(b"%PDF-") {
+                    return Err(AppError::BadRequest("PDF 文件头无效".into()));
+                }
+                let pdf = lopdf::Document::load_mem(&source)
+                    .map_err(|_| AppError::BadRequest("无法解析 PDF，请检查原件".into()))?;
+                if pdf.is_encrypted() {
+                    return Err(AppError::BadRequest("请先解除 PDF 密码保护".into()));
+                }
+                let pages = pdf.page_iter().take(2001).count();
+                if !(1..=2000).contains(&pages) {
+                    return Err(AppError::BadRequest("PDF 页数应为 1 至 2000".into()));
+                }
+                Ok(pages)
+            })
+            .await
+            .map_err(|_| AppError::BadRequest("PDF 页面无效".into()))??;
+            let mut el = oo_schema::SceneElement {
+                id: "pdf-source".into(),
+                type_id: "whiteboard.pdf".into(),
+                ..Default::default()
+            };
+            el.attrs.insert("pages".into(), serde_json::json!(pages));
+            (
+                ArtifactPayload::Whiteboard(oo_schema::WhiteboardModel {
+                    elements: vec![el],
+                    ..Default::default()
+                }),
+                Vec::new(),
+            )
         }
     };
     let artifact = artifact_for(&id, 1, payload)?;
@@ -459,49 +667,62 @@ pub async fn import(
         .map_err(|error| AppError::Internal(format!("序列化 Artifact 失败：{error}")))?;
     let source_key = format!("{id}/source.{}", import_source_extension(&file_name, kind));
     let snapshot_key = document_support::artifact_snapshot_key(&id, 1);
-    state.store.put(&source_key, &bytes).await?;
-    state.store.put(&snapshot_key, &snapshot).await?;
-    let title = title_from_file_name(&file_name, kind);
-    let events = [created_event(&id, kind, &user.id)];
-    let meta = db::insert_artifact(
-        &state.pool,
-        NewArtifact {
-            id: &id,
-            kind,
-            title: &title,
-            owner_id: &user.id,
-            size: bytes.len() as i64,
-            source_key: &source_key,
-            snapshot_key: &snapshot_key,
-            events: &events,
-        },
-    )
-    .await?;
-    register_blob_integrity(&state, &id, &source_key, "source", &bytes).await?;
-    register_blob_integrity(&state, &id, &snapshot_key, "snapshot", &snapshot).await?;
-    {
-        if let Err(error) = register_imported_assets(
-            &state,
-            &id,
-            &imported_assets,
-            &artifact.payload.asset_references(),
+    let mut staged_keys = vec![source_key.clone(), snapshot_key.clone()];
+    let result = async {
+        state.store.put(&source_key, &bytes).await?;
+        state.store.put(&snapshot_key, &snapshot).await?;
+        let assets = stage_imported_assets(&state, &id, &imported_assets, &mut staged_keys).await?;
+        let references = artifact.payload.asset_references();
+        let title = title_from_file_name(&file_name, kind);
+        let events = [created_event(&id, kind, &user.id)];
+        let mut tx = state.pool.begin().await?;
+        let meta = db::insert_artifact_in_transaction(
+            &mut tx,
+            NewArtifact {
+                id: &id,
+                kind,
+                title: &title,
+                owner_id: &user.id,
+                tenant_id: &user.tenant_id,
+                size: bytes.len() as i64,
+                source_key: &source_key,
+                snapshot_key: &snapshot_key,
+                events: &events,
+            },
         )
-        .await
-        {
-            // The artifact row is not useful without its media objects. Best-effort cleanup
-            // keeps a failed import from leaving an unreachable snapshot and orphan blobs.
-            for asset in &imported_assets {
-                let _ = state
-                    .store
-                    .delete(&format!("{id}/assets/{}", asset.asset_id))
-                    .await;
+        .await?;
+        if let Some(folder) = &folder_id {
+            crate::artifact_folders::place(&mut tx, &user, &id, folder).await?;
+        }
+        if let Some(space) = &space_id {
+            crate::artifact_spaces::place(&mut tx, &user, &id, space, space_folder_id.as_deref())
+                .await?;
+        } else if space_folder_id.is_some() {
+            return Err(AppError::BadRequest("缺少共享空间 ID".into()));
+        }
+        register_blob_integrity(&mut tx, &id, &source_key, "source", &bytes).await?;
+        register_blob_integrity(&mut tx, &id, &snapshot_key, "snapshot", &snapshot).await?;
+        if let ArtifactPayload::Spreadsheet(model) = &artifact.payload {
+            crate::review::xlsx::import(&mut tx, &id, &user, model, &notes).await?;
+        }
+        for asset in &assets {
+            db::register_asset(&mut tx, asset).await?;
+        }
+        db::set_asset_references_in_transaction(&mut tx, &id, &snapshot_key, &references).await?;
+        tx.commit().await?;
+        Ok::<_, AppError>(meta)
+    }
+    .await;
+    if result.is_err() && matches!(db::get_artifact(&state.pool, &id).await, Ok(None)) {
+        // A failed COMMIT can leave its outcome uncertain. Clean up only
+        // after a separate read confirms this import was never published.
+        for key in staged_keys {
+            if let Err(error) = state.store.delete(&key).await {
+                tracing::warn!(%error, "无法清理导入失败的对象");
             }
-            let _ = state.store.delete(&source_key).await;
-            let _ = state.store.delete(&snapshot_key).await;
-            let _ = db::delete_artifact(&state.pool, &id).await;
-            return Err(error);
         }
     }
+    let meta = result?;
     Ok((
         StatusCode::CREATED,
         Json(ImportResponse {
@@ -558,6 +779,15 @@ fn document_image_render_asset_ids(document: &DocumentModel) -> Vec<String> {
         };
         if let BlockData::Image(image) = &block.data {
             references.push(image.asset_id.clone());
+        } else if let BlockData::Table(table) = &block.data {
+            references.extend(
+                table
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.cells)
+                    .flat_map(|cell| &cell.images)
+                    .map(|image| image.asset_id.clone()),
+            );
         }
         for child in &block.children {
             visit(child, blocks, references);
@@ -617,6 +847,77 @@ async fn mindmap_exchange_for_export(
     })
 }
 
+/// Resolve only image objects in the requested immutable version. Bound the
+/// encoded output by accounting for each placement, even if it reuses a blob.
+async fn whiteboard_images_for_export(
+    state: &AppState,
+    artifact_id: &str,
+    model: &oo_schema::WhiteboardModel,
+) -> Result<HashMap<String, String>, AppError> {
+    let mut images = HashMap::new();
+    let mut remaining = 64 * 1024 * 1024usize;
+    for el in model
+        .elements
+        .iter()
+        .filter(|el| el.type_id == "whiteboard.image")
+    {
+        let Some(id) = el
+            .attrs
+            .get("assetId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let uri = match images.entry(id.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let asset = db::get_artifact_asset(&state.pool, artifact_id, id)
+                    .await?
+                    .ok_or_else(|| AppError::Internal("白板图片资源缺失".into()))?;
+                let mime = asset
+                    .content_type
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                if !matches!(
+                    mime.as_str(),
+                    "image/png"
+                        | "image/jpeg"
+                        | "image/gif"
+                        | "image/webp"
+                        | "image/svg+xml"
+                        | "image/avif"
+                        | "image/bmp"
+                ) {
+                    return Err(AppError::UnsupportedCapability(
+                        "白板图片格式不支持嵌入导出".into(),
+                    ));
+                }
+                let bytes = crate::store::get_verified(
+                    state.store.as_ref(),
+                    &asset.object_key,
+                    &asset.checksum,
+                )
+                .await?;
+                if bytes.len() as i64 != asset.size {
+                    return Err(AppError::Internal("白板图片资源大小不一致".into()));
+                }
+                let mut uri = format!("data:{mime};base64,");
+                base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut uri);
+                entry.insert(uri)
+            }
+        };
+        remaining = remaining
+            .checked_sub(uri.len())
+            .ok_or_else(|| AppError::UnsupportedCapability("白板导出内嵌图片超过 64 MiB".into()))?;
+    }
+    Ok(images)
+}
+
 async fn mindmap_assets_for_export(
     state: &AppState,
     artifact_id: &str,
@@ -669,6 +970,90 @@ fn safe_mindmap_asset_file_name(file_name: &str, asset_id: &str) -> String {
 /// Deck only contains immutable asset metadata, never a data URI or renderer
 /// cache, so missing bytes are a server integrity error rather than a lossy
 /// PPTX export.
+async fn presentation_asset_bytes(
+    state: &AppState,
+    artifact_id: &str,
+    asset_ref: &oo_schema::presentation_v5::AssetRef,
+) -> Result<Vec<u8>, AppError> {
+    let asset = db::get_artifact_asset(&state.pool, artifact_id, &asset_ref.asset_id)
+        .await?
+        .ok_or_else(|| {
+            AppError::Internal(format!(
+                "Presentation 引用了不存在的图片资产 {artifact_id}/{}",
+                asset_ref.asset_id
+            ))
+        })?;
+    require_presentation_asset_matches_store(asset_ref, &asset)?;
+    let bytes =
+        crate::store::get_verified(state.store.as_ref(), &asset.object_key, &asset.checksum)
+            .await
+            .map_err(|error| {
+                AppError::Internal(format!(
+                    "读取 Presentation 图片资产 {} 失败：{error}",
+                    asset_ref.asset_id
+                ))
+            })?;
+
+    Ok(bytes)
+}
+
+// Handouts are standalone. Count each image placement against the encoded
+// budget, but read only the referenced assets, once each, from this revision.
+async fn presentation_html_images(
+    state: &AppState,
+    artifact_id: &str,
+    deck: &oo_schema::presentation_v5::Deck,
+) -> Result<HashMap<String, String>, AppError> {
+    use oo_schema::presentation_v5::SceneNodeKind;
+    let mut images = HashMap::new();
+    let refs = deck
+        .assets
+        .iter()
+        .map(|a| (a.asset_id.as_str(), a))
+        .collect::<HashMap<_, _>>();
+    let mut remaining = 64 * 1024 * 1024usize;
+    for node in deck
+        .slides
+        .iter()
+        .flat_map(|s| &s.nodes)
+        .filter(|n| n.visible)
+    {
+        let SceneNodeKind::Image(image) = &node.kind else {
+            continue;
+        };
+        let uri = match images.entry(image.asset_id.clone()) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let asset_ref = refs
+                    .get(image.asset_id.as_str())
+                    .ok_or_else(|| AppError::Internal("幻灯片图片缺少资源记录".into()))?;
+                let mime = asset_ref.mime_type.as_str();
+                if !matches!(
+                    mime,
+                    "image/png"
+                        | "image/jpeg"
+                        | "image/gif"
+                        | "image/webp"
+                        | "image/avif"
+                        | "image/svg+xml"
+                ) {
+                    return Err(AppError::UnsupportedCapability(
+                        "幻灯片 HTML 暂不支持此图片格式".into(),
+                    ));
+                }
+                let bytes = presentation_asset_bytes(state, artifact_id, asset_ref).await?;
+                let mut uri = format!("data:{mime};base64,");
+                base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut uri);
+                e.insert(uri)
+            }
+        };
+        remaining = remaining.checked_sub(uri.len()).ok_or_else(|| {
+            AppError::UnsupportedCapability("幻灯片导出内嵌图片超过 64 MiB".into())
+        })?;
+    }
+    Ok(images)
+}
+
 async fn pptx_assets_for_export(
     state: &AppState,
     artifact_id: &str,
@@ -676,24 +1061,7 @@ async fn pptx_assets_for_export(
 ) -> Result<oo_pptx::PptxAssetSource, AppError> {
     let mut assets = oo_pptx::PptxAssetSource::new();
     for asset_ref in &deck.assets {
-        let asset = db::get_artifact_asset(&state.pool, artifact_id, &asset_ref.asset_id)
-            .await?
-            .ok_or_else(|| {
-                AppError::Internal(format!(
-                    "Presentation 引用了不存在的图片资产 {artifact_id}/{}",
-                    asset_ref.asset_id
-                ))
-            })?;
-        require_presentation_asset_matches_store(asset_ref, &asset)?;
-        let bytes =
-            crate::store::get_verified(state.store.as_ref(), &asset.object_key, &asset.checksum)
-                .await
-                .map_err(|error| {
-                    AppError::Internal(format!(
-                        "读取 Presentation 图片资产 {} 失败：{error}",
-                        asset_ref.asset_id
-                    ))
-                })?;
+        let bytes = presentation_asset_bytes(state, artifact_id, asset_ref).await?;
         assets.insert(asset_ref.asset_id.clone(), bytes);
     }
     Ok(assets)
@@ -722,43 +1090,35 @@ fn require_presentation_asset_matches_store(
     Ok(())
 }
 
-async fn register_imported_assets(
+async fn stage_imported_assets(
     state: &AppState,
     artifact_id: &str,
     assets: &[ImportedBinaryAsset],
-    references: &[AssetReference],
-) -> Result<(), AppError> {
+    staged_keys: &mut Vec<String>,
+) -> Result<Vec<db::ArtifactAsset>, AppError> {
+    let mut rows = Vec::with_capacity(assets.len());
     for asset in assets {
         let object_key = format!("{artifact_id}/assets/{}", asset.asset_id);
+        staged_keys.push(object_key.clone());
         let digest =
             crate::store::put_verified(state.store.as_ref(), &object_key, &asset.bytes).await?;
         let now = chrono::Utc::now();
         let row = db::ArtifactAsset {
             artifact_id: artifact_id.into(),
             asset_id: asset.asset_id.clone(),
-            object_key: object_key.clone(),
+            object_key,
             content_type: asset.content_type.clone(),
             file_name: asset.file_name.clone(),
-            checksum: digest.checksum.clone(),
+            checksum: digest.checksum,
             size: i64::try_from(digest.size)
                 .map_err(|_| AppError::BadRequest("导入资产过大".into()))?,
             ref_count: 0,
             created_at: now,
             updated_at: now,
         };
-        db::insert_artifact_asset(&state.pool, &row).await?;
-        db::register_blob_integrity(
-            &state.pool,
-            artifact_id,
-            &object_key,
-            "asset",
-            &digest.checksum,
-            row.size,
-        )
-        .await?;
+        rows.push(row);
     }
-    db::set_artifact_asset_references(&state.pool, artifact_id, references).await?;
-    Ok(())
+    Ok(rows)
 }
 
 fn presentation_asset_file_name(asset_id: &str, mime_type: &str) -> String {
@@ -818,11 +1178,26 @@ pub async fn upload_asset(
     if bytes.is_empty() {
         return Err(AppError::BadRequest("资产内容为空".into()));
     }
+    store_asset(
+        &state,
+        id,
+        file_name.unwrap_or_else(|| "asset.bin".into()),
+        content_type.unwrap_or_else(|| "application/octet-stream".into()),
+        &bytes,
+    )
+    .await
+}
+
+async fn store_asset(
+    state: &AppState,
+    id: String,
+    file_name: String,
+    content_type: String,
+    bytes: &[u8],
+) -> Result<Response, AppError> {
     let asset_id = uuid::Uuid::new_v4().to_string();
-    let file_name = file_name.unwrap_or_else(|| "asset.bin".into());
-    let content_type = content_type.unwrap_or_else(|| "application/octet-stream".into());
     let object_key = format!("{id}/assets/{asset_id}");
-    let digest = crate::store::put_verified(state.store.as_ref(), &object_key, &bytes).await?;
+    let digest = crate::store::put_verified(state.store.as_ref(), &object_key, bytes).await?;
     let now = chrono::Utc::now();
     let asset = db::ArtifactAsset {
         artifact_id: id.clone(),
@@ -836,21 +1211,21 @@ pub async fn upload_asset(
         created_at: now,
         updated_at: now,
     };
-    if let Err(error) = db::insert_artifact_asset(&state.pool, &asset).await {
-        let _ = state.store.delete(&object_key).await;
-        return Err(error.into());
+    let result = async {
+        let mut tx = state.pool.begin().await?;
+        db::register_asset(&mut tx, &asset).await?;
+        tx.commit().await
     }
-    if let Err(error) = db::register_blob_integrity(
-        &state.pool,
-        &id,
-        &object_key,
-        "asset",
-        &digest.checksum,
-        asset.size,
-    )
-    .await
-    {
-        let _ = state.store.delete(&object_key).await;
+    .await;
+    if let Err(error) = result {
+        if matches!(
+            db::get_artifact_asset(&state.pool, &id, &asset_id).await,
+            Ok(None)
+        ) {
+            if let Err(cleanup) = state.store.delete(&object_key).await {
+                tracing::warn!(%cleanup, "无法清理上传失败的对象");
+            }
+        }
         return Err(error.into());
     }
     Ok((StatusCode::CREATED, Json(asset)).into_response())
@@ -861,7 +1236,8 @@ pub async fn list_assets(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<AssetList>, AppError> {
-    authorize(&state, &user, &id, Role::Viewer).await?;
+    let meta = authorize(&state, &user, &id, Role::Viewer).await?;
+    crate::spreadsheet_protection::require_full_view(&state, &user, &meta).await?;
     Ok(Json(AssetList {
         assets: db::list_artifact_assets(&state.pool, &id).await?,
     }))
@@ -869,26 +1245,45 @@ pub async fn list_assets(
 
 pub async fn get_asset(
     State(state): State<AppState>,
+    method: axum::http::Method,
+    headers: HeaderMap,
     user: CurrentUser,
     Path((id, asset_id)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
-    authorize(&state, &user, &id, Role::Viewer).await?;
+    let meta = authorize(&state, &user, &id, Role::Viewer).await?;
+    crate::spreadsheet_protection::require_full_view(&state, &user, &meta).await?;
     let asset = db::get_artifact_asset(&state.pool, &id, &asset_id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("资产 {asset_id} 不存在")))?;
+    // Inline media must still render. Other attachments are downloads only.
+    if !["image/", "video/", "audio/"]
+        .iter()
+        .any(|prefix| asset.content_type.starts_with(prefix))
+    {
+        if state.enforce_watermark {
+            return Err(AppError::Forbidden);
+        }
+        crate::artifact_security::require_copy(&state, &user, &meta).await?;
+    }
     let bytes =
         crate::store::get_verified(state.store.as_ref(), &asset.object_key, &asset.checksum)
             .await?;
+    let body =
+        if asset.content_type.starts_with("video/") || asset.content_type.starts_with("audio/") {
+            media::response(&method, &headers, bytes)
+        } else {
+            bytes.into_response()
+        };
     Ok((
         [
+            (header::CACHE_CONTROL, "private, no-store".to_string()),
             (header::CONTENT_TYPE, asset.content_type),
-            (header::CONTENT_LENGTH, bytes.len().to_string()),
             (
                 header::CONTENT_DISPOSITION,
                 document_support::uploaded_file_content_disposition(&asset.file_name),
             ),
         ],
-        bytes,
+        body,
     )
         .into_response())
 }
@@ -940,6 +1335,7 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(request): Json<document_support::PatchRequest>,
 ) -> Result<Json<ArtifactMeta>, AppError> {
+    let _guard = state.write_lock.lock().await;
     let mut meta = owned_meta(&state, &user, &id).await?;
     if let Some(title) = request.title {
         let title = title.trim();
@@ -962,18 +1358,19 @@ pub async fn delete(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    owned_meta(&state, &user, &id).await?;
-    if let Some(blobs) = db::get_artifact_blob_keys(&state.pool, &id).await? {
-        state.store.delete(&blobs.source_key).await?;
-        let mut snapshot_keys = db::list_artifact_snapshot_keys(&state.pool, &id).await?;
-        if !snapshot_keys.iter().any(|key| key == &blobs.snapshot_key) {
-            snapshot_keys.push(blobs.snapshot_key);
-        }
-        for key in snapshot_keys {
-            state.store.delete(&key).await?;
+    let _guard = state.write_lock.lock().await;
+    let meta = owned_meta(&state, &user, &id).await?;
+    let keys = db::remove_owned_artifact(&state.pool, &meta)
+        .await?
+        .ok_or(AppError::VersionConflict)?;
+    // IDs and object keys are never reused. A failed cleanup can be retried
+    // by the existing orphan collector, but the deletion already committed.
+    drop(_guard);
+    for key in keys {
+        if let Err(error) = state.store.delete(&key).await {
+            tracing::warn!(%id, %key, %error, "文档已删除，遗留对象待回收");
         }
     }
-    db::delete_artifact(&state.pool, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1008,6 +1405,70 @@ pub async fn revision(
     document_support::get_snapshot(State(state), user, Path((id, version))).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevisionLabelRequest {
+    // Require an explicit null to remove a name.
+    #[serde(deserialize_with = "Option::deserialize")]
+    name: Option<String>,
+    expected_label_version: i64,
+}
+
+pub async fn set_revision_label(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((id, version)): Path<(String, i64)>,
+    Json(request): Json<RevisionLabelRequest>,
+) -> Result<StatusCode, AppError> {
+    let _guard = state.write_lock.lock().await;
+    authorize(&state, &user, &id, Role::Editor).await?;
+    let name = request.name.as_deref().map(str::trim);
+    if request.expected_label_version < 0
+        || name.is_some_and(|s| {
+            s.is_empty() || s.chars().count() > 80 || s.chars().any(char::is_control)
+        })
+    {
+        return Err(AppError::BadRequest(
+            "版本名称应为 1 至 80 个字符，不能包含控制字符".into(),
+        ));
+    }
+    if !db::set_revision_label(
+        &state.pool,
+        &id,
+        version,
+        request.expected_label_version,
+        name,
+        &user.id,
+    )
+    .await?
+    {
+        if db::get_artifact_snapshot(&state.pool, &id, version)
+            .await?
+            .is_none()
+        {
+            return Err(AppError::NotFound("指定的历史版本不存在".into()));
+        }
+        return Err(AppError::VersionConflict);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Create an independent Artifact from one retained immutable revision.
+pub async fn copy_revision(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((id, version)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<ArtifactMeta>), AppError> {
+    let tx_id = crate::request_context::transaction_id(&headers)?;
+    let _guard = state.write_lock.lock().await;
+    if state.enforce_watermark {
+        return Err(AppError::Forbidden);
+    }
+    let copy = crate::revision_copy::copy(&state, &user, &id, version, &tx_id).await?;
+    Ok((StatusCode::CREATED, Json(copy)))
+}
+
 /// `POST /api/artifacts/{id}/revisions/{version}/restore`.
 pub async fn restore_revision(
     State(state): State<AppState>,
@@ -1015,8 +1476,9 @@ pub async fn restore_revision(
     Path((id, version)): Path<(String, i64)>,
     headers: HeaderMap,
 ) -> Result<Json<document_support::TransactionCommit>, AppError> {
-    ensure_document(&state, &user, &id).await?;
-    document_support::restore_snapshot(State(state), user, Path((id, version)), headers).await
+    crate::revision_restore::restore(&state, &user, &id, version, &headers)
+        .await
+        .map(Json)
 }
 
 /// `GET /api/artifacts/{id}/history`.
@@ -1079,6 +1541,37 @@ pub async fn transactions(
     }
 }
 
+/// Check the registry binding even for identical bytes belonging to different artifacts.
+pub(crate) async fn registered_bytes(
+    state: &AppState,
+    id: &str,
+    key: &str,
+    kind: &str,
+) -> Result<Vec<u8>, AppError> {
+    let integrity = db::get_blob_integrity(&state.pool, key)
+        .await?
+        .filter(|v| {
+            v.artifact_id == id
+                && v.object_kind == kind
+                && !v.checksum.is_empty()
+                && key.split('/').next() == Some(id)
+        })
+        .ok_or_else(|| AppError::Internal("文件归属或完整性记录无效".into()))?;
+    let bytes = crate::store::get_verified(state.store.as_ref(), key, &integrity.checksum).await?;
+    if bytes.len() as i64 != integrity.size {
+        return Err(AppError::Internal("文件大小不一致".into()));
+    }
+    Ok(bytes)
+}
+
+pub(crate) async fn pdf_bytes(state: &AppState, id: &str, key: &str) -> Result<Vec<u8>, AppError> {
+    let bytes = registered_bytes(state, id, key, "source").await?;
+    if bytes.is_empty() {
+        return Err(AppError::Internal("缺少 PDF 原件校验信息".into()));
+    }
+    Ok(bytes)
+}
+
 /// `GET /api/artifacts/{id}/source` returns the immutable uploaded source.
 pub async fn source(
     State(state): State<AppState>,
@@ -1086,17 +1579,36 @@ pub async fn source(
     Path(id): Path<String>,
 ) -> Result<Response, AppError> {
     let meta = authorize(&state, &user, &id, Role::Viewer).await?;
+    if state.enforce_watermark {
+        return Err(AppError::Forbidden);
+    }
+    crate::artifact_security::require_copy(&state, &user, &meta).await?;
+    crate::spreadsheet_protection::require_full_view(&state, &user, &meta).await?;
     let blobs = db::get_artifact_blob_keys(&state.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Artifact {id} 不存在")))?;
-    let bytes = state.store.get(&blobs.source_key).await?;
     let source_extension = source_extension_from_key(&blobs.source_key, meta.kind);
+    let bytes = if source_extension == "pdf" {
+        crate::pdf_preview::require_original(&state, &user, &meta).await?;
+        pdf_bytes(&state, &id, &blobs.source_key).await?
+    } else {
+        registered_bytes(&state, &id, &blobs.source_key, "source").await?
+    };
+    // Reading and hashing the upload can overlap a permission change.
+    let _guard = state.write_lock.lock().await;
+    let current = authorize(&state, &user, &id, Role::Viewer).await?;
+    crate::artifact_security::require_copy(&state, &user, &current).await?;
+    crate::spreadsheet_protection::require_full_view(&state, &user, &current).await?;
+    if source_extension == "pdf" {
+        crate::pdf_preview::require_original(&state, &user, &current).await?;
+    }
     Ok((
         [
             (
                 header::CONTENT_TYPE,
                 source_content_type_for_extension(source_extension, meta.kind).to_string(),
             ),
+            (header::CACHE_CONTROL, "private, no-store".to_string()),
             (
                 header::CONTENT_DISPOSITION,
                 document_support::download_content_disposition(&meta.title, source_extension),
@@ -1111,10 +1623,15 @@ pub async fn source(
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArtifactExportQuery {
+    page_id: Option<String>,
+    version: Option<i64>,
     paper: Option<String>,
     orientation: Option<String>,
     mode: Option<String>,
     margin: Option<f32>,
+    sheet_id: Option<String>,
+    values_only: Option<bool>,
+    include_comments: Option<bool>,
 }
 
 pub async fn export(
@@ -1123,10 +1640,103 @@ pub async fn export(
     Path((id, format)): Path<(String, String)>,
     Query(query): Query<ArtifactExportQuery>,
 ) -> Result<Response, AppError> {
-    let (meta, artifact) = load_artifact(&state, &user, &id).await?;
+    let (meta, artifact) = if let Some(version) = query.version {
+        let meta = authorize(&state, &user, &id, Role::Editor).await?;
+        let snapshot = document_support::load_snapshot(&state, &user, &id, version).await?;
+        if snapshot.artifact.payload.kind() != meta.kind {
+            return Err(AppError::Internal("历史版本类型与当前文件不一致".into()));
+        }
+        (meta, snapshot.artifact)
+    } else {
+        load_artifact(&state, &user, &id).await?
+    };
+    crate::artifact_security::require_copy(&state, &user, &meta).await?;
+    let include_comments = query.include_comments.unwrap_or(false);
+    if include_comments {
+        if meta.kind != ArtifactKind::Spreadsheet
+            || format != "xlsx"
+            || query.values_only.is_some()
+            || query.version.is_some()
+            || query.sheet_id.is_some()
+        {
+            return Err(AppError::BadRequest(
+                "仅当前整份 XLSX 工作簿支持包含批注".into(),
+            ));
+        }
+        authorize(&state, &user, &id, Role::Owner).await?;
+    }
+    let stamped = format == "watermarkedPdf";
+    if state.enforce_watermark && !stamped {
+        return Err(AppError::Forbidden);
+    }
+    if stamped
+        && (query.values_only.is_some() || query.sheet_id.is_some() || query.page_id.is_some())
+    {
+        return Err(AppError::BadRequest("水印 PDF 仅支持整份文件".into()));
+    }
+    let stamp = if stamped {
+        crate::spreadsheet_protection::require_full_view(&state, &user, &meta).await?;
+        Some(crate::watermarked_export::label(&state, &user, &meta).await?)
+    } else {
+        None
+    };
+    let format = if stamped {
+        match meta.kind {
+            ArtifactKind::Mindmap | ArtifactKind::Whiteboard => "pdf".to_owned(),
+            _ => export_format(meta.kind).to_owned(),
+        }
+    } else {
+        format
+    };
+    let values_only =
+        (stamped && meta.kind == ArtifactKind::Spreadsheet) || query.values_only.unwrap_or(false);
+    if query.values_only.is_some()
+        && (meta.kind != ArtifactKind::Spreadsheet
+            || format != "xlsx"
+            || query.sheet_id.is_some()
+            || query.version.is_some())
+    {
+        return Err(AppError::BadRequest(
+            "valuesOnly 仅适用于当前整份工作簿的 XLSX 导出".into(),
+        ));
+    }
+    let filename = if values_only {
+        Some(format!("{}-仅值", meta.title))
+    } else {
+        query
+            .version
+            .map(|version| format!("{}-版本{version}", meta.title))
+    };
+    let original = matches!(&artifact.payload,ArtifactPayload::Whiteboard(board) if board.pdf_pages().is_some());
+    if original && !stamped {
+        if query.page_id.is_some() || !matches!(format.as_str(), "pdf" | "originalOrSvg") {
+            return Err(AppError::BadRequest("请在在线 PDF 中按页导出图片".into()));
+        }
+        return source(State(state), user, Path(id)).await;
+    }
+    let format = if meta.kind == ArtifactKind::Whiteboard && format == "originalOrSvg" {
+        "svg".to_string()
+    } else {
+        format
+    };
     let expected = export_format(meta.kind);
     let allowed = format == expected
-        || (meta.kind == ArtifactKind::Mindmap && matches!(format.as_str(), "md" | "svg" | "pdf"));
+        || (meta.kind == ArtifactKind::Document
+            && matches!(format.as_str(), "md" | "html" | "txt"))
+        || (meta.kind == ArtifactKind::Spreadsheet
+            && matches!(format.as_str(), "csv" | "tsv" | "html"))
+        || (meta.kind == ArtifactKind::Presentation && matches!(format.as_str(), "html" | "md"))
+        || (meta.kind == ArtifactKind::Mindmap
+            && matches!(format.as_str(), "md" | "svg" | "pdf" | "html"))
+        || (meta.kind == ArtifactKind::Whiteboard
+            && matches!(format.as_str(), "svg" | "html" | "pdf"));
+    if query.page_id.is_some()
+        && (meta.kind != ArtifactKind::Whiteboard || !matches!(format.as_str(), "pdf" | "svg"))
+    {
+        return Err(AppError::BadRequest(
+            "pageId 只适用于白板 SVG 或 PDF".into(),
+        ));
+    }
     if !allowed {
         return Err(AppError::BadRequest(format!(
             "Artifact 类型 {:?} 不支持导出为 .{}",
@@ -1134,97 +1744,279 @@ pub async fn export(
         )));
     }
     let mut loss_header: Option<(&'static str, String)> = None;
-    let bytes = match &artifact.payload {
-        ArtifactPayload::Document(model) => {
-            let assets = docx_assets_for_export(&state, &id, model).await?;
-            // DOCX keeps all text content; the report enumerates semantic
-            // approximations (todo state, link targets, containers) so clients
-            // can surface them instead of discovering silent data loss.
-            let exported = oo_docx::write_docx_with_report(model, &assets)
-                .map_err(|error| AppError::Internal(format!("生成 DOCX 失败：{error}")))?;
-            if let Some(summary) = exported.loss_report.header_summary() {
-                loss_header = Some(("x-docx-losses", summary));
-            }
-            exported.bytes
-        }
-        ArtifactPayload::Spreadsheet(model) => oo_xlsx::write_xlsx(model)
-            .map_err(|error| AppError::UnsupportedCapability(format!("XLSX 导出失败：{error}")))?,
-        ArtifactPayload::Presentation(model) => {
-            let assets = pptx_assets_for_export(&state, &id, model).await?;
-            let exported = oo_pptx::write_pptx_with_assets(model, &assets).map_err(|error| {
-                AppError::UnsupportedCapability(format!("PPTX 导出失败：{error}"))
-            })?;
-            if !exported.loss_report.unsupported.is_empty() {
-                let details = exported
-                    .loss_report
-                    .unsupported
-                    .iter()
-                    .take(4)
-                    .map(|item| format!("{}（{}）：{}", item.capability, item.part, item.detail))
-                    .collect::<Vec<_>>()
-                    .join("；");
-                return Err(AppError::UnsupportedCapability(format!(
-                    "PPTX 导出包含尚不支持的内容，拒绝静默丢失数据：{details}"
-                )));
-            }
-            exported.bytes
-        }
-        ArtifactPayload::Mindmap(model) => match format.as_str() {
-            "json" => mindmap_exchange_for_export(&state, &id, model).await?,
-            "md" => {
-                let exported = oo_mindmap::export_markdown_with_report(model).map_err(|error| {
-                    AppError::Internal(format!("生成 Mindmap Markdown 失败：{error}"))
-                })?;
-                if let Some(summary) = exported.loss_report.header_summary() {
-                    loss_header = Some(("x-mindmap-losses", summary));
+    let bytes = if original {
+        let keys = db::get_artifact_blob_keys(&state.pool, &id)
+            .await?
+            .ok_or(AppError::Forbidden)?;
+        pdf_bytes(&state, &id, &keys.source_key).await?
+    } else {
+        match &artifact.payload {
+            ArtifactPayload::Document(model) => match format.as_str() {
+                "docx" => {
+                    let assets = docx_assets_for_export(&state, &id, model).await?;
+                    // DOCX keeps all text content; the report enumerates semantic
+                    // approximations (todo state, link targets, containers) so clients
+                    // can surface them instead of discovering silent data loss.
+                    let exported = oo_docx::write_docx_with_report(model, &assets)
+                        .map_err(|error| AppError::Internal(format!("生成 DOCX 失败：{error}")))?;
+                    if let Some(summary) = exported.loss_report.header_summary() {
+                        loss_header = Some(("x-docx-losses", summary));
+                    }
+                    exported.bytes
                 }
-                exported.text.into_bytes()
-            }
-            "svg" => {
-                let assets = mindmap_assets_for_export(&state, &id, model).await?;
-                let exported = export_svg(model, &assets).map_err(|error| {
-                    AppError::Internal(format!("生成 Mindmap SVG 失败：{error}"))
-                })?;
-                if let Some(summary) = exported.loss_report.header_summary() {
-                    loss_header = Some(("x-mindmap-losses", summary));
-                }
-                exported.text.into_bytes()
-            }
-            "pdf" => {
-                let assets = mindmap_assets_for_export(&state, &id, model).await?;
-                let svg = export_svg(model, &assets).map_err(|error| {
-                    AppError::Internal(format!("生成 Mindmap PDF 投影失败：{error}"))
-                })?;
-                let exported =
-                    export_pdf(&svg.text, mindmap_pdf_options(&query)?).map_err(|error| {
-                        AppError::UnsupportedCapability(format!("生成 Mindmap PDF 失败：{error}"))
-                    })?;
-                let mut losses = svg.loss_report.unsupported;
-                losses.extend(exported.loss_report.unsupported);
-                let report = oo_mindmap::MindmapExchangeLossReport {
-                    unsupported: losses,
+                "md" => oo_document::export::export_markdown(model).into_bytes(),
+                "html" => oo_document::export::export_html(model, &meta.title).into_bytes(),
+                "txt" => oo_document::export::export_plain_text(model).into_bytes(),
+                _ => unreachable!("format was validated above"),
+            },
+            ArtifactPayload::Spreadsheet(model) => {
+                let linked = if values_only || matches!(format.as_str(), "tsv" | "csv" | "html") {
+                    crate::spreadsheet_imports::linked_grid(&state, &user, &meta, model).await?
+                } else {
+                    None
                 };
-                if let Some(summary) = report.header_summary() {
-                    loss_header = Some(("x-mindmap-losses", summary));
+                match format.as_str() {
+                    "xlsx" => {
+                        let mut assets = std::collections::BTreeMap::new();
+                        let mut total = 0i64;
+                        for reference in model.asset_references() {
+                            if assets.contains_key(&reference.asset_id) {
+                                continue;
+                            }
+                            let row = db::get_artifact_asset(&state.pool, &id, &reference.asset_id)
+                                .await?
+                                .ok_or_else(|| AppError::BadRequest("工作表资源不存在".into()))?;
+                            total = total.saturating_add(row.size);
+                            if total > 192 * 1024 * 1024 {
+                                return Err(AppError::BadRequest(
+                                    "工作簿中的媒体超过 192 MB".into(),
+                                ));
+                            }
+                            let bytes = crate::store::get_verified(
+                                state.store.as_ref(),
+                                &row.object_key,
+                                &row.checksum,
+                            )
+                            .await?;
+                            assets.insert(
+                                reference.asset_id,
+                                oo_xlsx::XlsxAsset {
+                                    file_name: row.file_name,
+                                    content_type: row.content_type,
+                                    bytes: bytes.to_vec(),
+                                },
+                            );
+                        }
+                        let workbook = if values_only {
+                            let grid = linked.unwrap_or_else(|| {
+                                oo_spreadsheet::imports::ImportPlan::default()
+                                    .finish(model.clone(), |_, _| true)
+                            });
+                            std::borrow::Cow::Owned(
+                                grid.export_values().map_err(AppError::BadRequest)?,
+                            )
+                        } else {
+                            oo_spreadsheet::export::with_formula_caches(model)
+                                .map_err(AppError::BadRequest)?
+                        };
+                        let notes = if include_comments {
+                            crate::review::xlsx::export(&state, &user, &id, artifact.revision)
+                                .await?
+                        } else {
+                            Vec::new()
+                        };
+                        oo_xlsx::write_xlsx_with_notes(&workbook, &assets, &notes).map_err(
+                            |error| {
+                                AppError::UnsupportedCapability(format!("XLSX 导出失败：{error}"))
+                            },
+                        )?
+                    }
+                    "csv" | "tsv" | "html" if linked.is_some() => linked
+                        .unwrap()
+                        .export_text(&format, query.sheet_id.as_deref(), &meta.title)
+                        .map_err(AppError::BadRequest)?
+                        .into_bytes(),
+                    "csv" => oo_spreadsheet::export::export_csv(model, query.sheet_id.as_deref())
+                        .into_bytes(),
+                    "tsv" => oo_spreadsheet::export::export_tsv(model, query.sheet_id.as_deref())
+                        .into_bytes(),
+                    "html" => oo_spreadsheet::export::export_html(model, &meta.title).into_bytes(),
+                    _ => unreachable!("format was validated above"),
                 }
-                exported.bytes
             }
-            _ => unreachable!("format was validated above"),
-        },
-        ArtifactPayload::Whiteboard(_) => {
-            return Err(AppError::UnsupportedCapability(
-                "该 Artifact 尚未定义可交换文件格式".into(),
-            ))
+            ArtifactPayload::Presentation(model) => match format.as_str() {
+                "pptx" => {
+                    if model.slides.is_empty() {
+                        return Err(AppError::BadRequest(
+                            "请至少添加一张幻灯片后再导出 PPTX".into(),
+                        ));
+                    }
+                    let assets = pptx_assets_for_export(&state, &id, model).await?;
+                    let exported =
+                        oo_pptx::write_pptx_with_assets(model, &assets).map_err(|error| {
+                            AppError::UnsupportedCapability(format!("PPTX 导出失败：{error}"))
+                        })?;
+                    if let Some(summary) = exported.loss_report.header_summary() {
+                        loss_header = Some(("x-pptx-losses", summary));
+                    }
+                    exported.bytes
+                }
+                "html" => {
+                    let images = presentation_html_images(&state, &id, model).await?;
+                    oo_presentation::export::export_html_with_images(model, &meta.title, &images)
+                        .into_bytes()
+                }
+                "md" => oo_presentation::export::export_markdown(model, &meta.title).into_bytes(),
+                _ => unreachable!("format was validated above"),
+            },
+            ArtifactPayload::Mindmap(model) => match format.as_str() {
+                "json" => mindmap_exchange_for_export(&state, &id, model).await?,
+                "md" => {
+                    let exported =
+                        oo_mindmap::export_markdown_with_report(model).map_err(|error| {
+                            AppError::Internal(format!("生成 Mindmap Markdown 失败：{error}"))
+                        })?;
+                    if let Some(summary) = exported.loss_report.header_summary() {
+                        loss_header = Some(("x-mindmap-losses", summary));
+                    }
+                    exported.text.into_bytes()
+                }
+                "svg" => {
+                    let assets = mindmap_assets_for_export(&state, &id, model).await?;
+                    let exported = export_svg(model, &assets).map_err(|error| {
+                        AppError::Internal(format!("生成 Mindmap SVG 失败：{error}"))
+                    })?;
+                    if let Some(summary) = exported.loss_report.header_summary() {
+                        loss_header = Some(("x-mindmap-losses", summary));
+                    }
+                    exported.text.into_bytes()
+                }
+                "html" => {
+                    let assets = mindmap_assets_for_export(&state, &id, model).await?;
+                    let exported =
+                        export_mindmap_html(model, &meta.title, &assets).map_err(|error| {
+                            AppError::Internal(format!("生成 Mindmap HTML 失败：{error}"))
+                        })?;
+                    if let Some(summary) = exported.loss_report.header_summary() {
+                        loss_header = Some(("x-mindmap-losses", summary));
+                    }
+                    exported.text.into_bytes()
+                }
+                "pdf" => {
+                    let assets = mindmap_assets_for_export(&state, &id, model).await?;
+                    let svg = export_svg(model, &assets).map_err(|error| {
+                        AppError::Internal(format!("生成 Mindmap PDF 投影失败：{error}"))
+                    })?;
+                    let exported =
+                        export_pdf(&svg.text, mindmap_pdf_options(&query)?).map_err(|error| {
+                            AppError::UnsupportedCapability(format!(
+                                "生成 Mindmap PDF 失败：{error}"
+                            ))
+                        })?;
+                    let mut losses = svg.loss_report.unsupported;
+                    losses.extend(exported.loss_report.unsupported);
+                    let report = oo_mindmap::MindmapExchangeLossReport {
+                        unsupported: losses,
+                    };
+                    if let Some(summary) = report.header_summary() {
+                        loss_header = Some(("x-mindmap-losses", summary));
+                    }
+                    exported.bytes
+                }
+                _ => unreachable!("format was validated above"),
+            },
+            ArtifactPayload::Whiteboard(model) => match format.as_str() {
+                "json" => whiteboard_exchange::encode(&state, &id, model).await?,
+                "pdf" => {
+                    let images = whiteboard_images_for_export(&state, &id, model).await?;
+                    let title = meta.title.clone();
+                    let page_id = query.page_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let ArtifactPayload::Whiteboard(board) = artifact.payload else {
+                            unreachable!()
+                        };
+                        oo_whiteboard::export::export_pdf(
+                            &board,
+                            &title,
+                            &images,
+                            page_id.as_deref(),
+                        )
+                    })
+                    .await
+                    .map_err(|_| AppError::Internal("流程图 PDF 导出失败".into()))?
+                    .map_err(AppError::BadRequest)?
+                }
+                "svg" | "html" => {
+                    let images = whiteboard_images_for_export(&state, &id, model).await?;
+                    if let Some(page_id) = &query.page_id {
+                        oo_whiteboard::export::export_page_svg(model, &meta.title, &images, page_id)
+                            .ok_or_else(|| AppError::BadRequest("找不到流程图页面".into()))?
+                    } else if format == "svg" {
+                        oo_whiteboard::export::export_svg_with_images(model, &meta.title, &images)
+                    } else {
+                        oo_whiteboard::export::export_html_with_images(model, &meta.title, &images)
+                    }
+                    .into_bytes()
+                }
+                _ => unreachable!("format was validated above"),
+            },
         }
     };
+    if let Some(stamp) = stamp {
+        let pdf = crate::watermarked_export::generate(bytes, &format, &stamp).await?;
+        // The source revision, export policy and actor may change while rendering.
+        let _guard = state.write_lock.lock().await;
+        let min = if query.version.is_some() {
+            Role::Editor
+        } else {
+            Role::Viewer
+        };
+        let current = authorize(&state, &user, &id, min).await?;
+        crate::artifact_security::require_copy(&state, &user, &current).await?;
+        crate::spreadsheet_protection::require_full_view(&state, &user, &current).await?;
+        if current.version != meta.version
+            || crate::watermarked_export::label(&state, &user, &current).await? != stamp
+        {
+            return Err(AppError::VersionConflict);
+        }
+        let name = format!("{}-水印", filename.as_deref().unwrap_or(&meta.title));
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "application/pdf".to_string()),
+                (header::CACHE_CONTROL, "private, no-store".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    document_support::download_content_disposition(&name, "pdf"),
+                ),
+            ],
+            pdf,
+        )
+            .into_response());
+    }
     let mut headers = vec![
+        (
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ),
         (
             header::CONTENT_TYPE,
             HeaderValue::from_str(match (meta.kind, format.as_str()) {
+                (ArtifactKind::Document, "md") => "text/markdown; charset=utf-8",
+                (ArtifactKind::Document, "html") => "text/html; charset=utf-8",
+                (ArtifactKind::Document, "txt") => "text/plain; charset=utf-8",
+                (ArtifactKind::Spreadsheet, "csv") => "text/csv; charset=utf-8",
+                (ArtifactKind::Spreadsheet, "tsv") => "text/tab-separated-values; charset=utf-8",
+                (ArtifactKind::Spreadsheet, "html") => "text/html; charset=utf-8",
+                (ArtifactKind::Presentation, "html") => "text/html; charset=utf-8",
+                (ArtifactKind::Presentation, "md") => "text/markdown; charset=utf-8",
                 (ArtifactKind::Mindmap, "md") => "text/markdown; charset=utf-8",
                 (ArtifactKind::Mindmap, "json") => "application/vnd.open-office.mindmap+json",
                 (ArtifactKind::Mindmap, "svg") => "image/svg+xml; charset=utf-8",
-                (ArtifactKind::Mindmap, "pdf") => "application/pdf",
+                (ArtifactKind::Mindmap, "html") => "text/html; charset=utf-8",
+                (ArtifactKind::Mindmap | ArtifactKind::Whiteboard, "pdf") => "application/pdf",
+                (ArtifactKind::Whiteboard, "json") => "application/vnd.open-office.whiteboard+json",
+                (ArtifactKind::Whiteboard, "svg") => "image/svg+xml; charset=utf-8",
+                (ArtifactKind::Whiteboard, "html") => "text/html; charset=utf-8",
                 _ => export_content_type(meta.kind),
             })
             .expect("export content type is valid header value"),
@@ -1232,9 +2024,11 @@ pub async fn export(
         (
             header::CONTENT_DISPOSITION,
             HeaderValue::from_str(&document_support::download_content_disposition(
-                &meta.title,
+                filename.as_deref().unwrap_or(&meta.title),
                 if meta.kind == ArtifactKind::Mindmap && format == "json" {
                     "mindmap.json"
+                } else if meta.kind == ArtifactKind::Whiteboard && format == "json" {
+                    "whiteboard.json"
                 } else {
                     &format
                 },
@@ -1242,6 +2036,12 @@ pub async fn export(
             .expect("content disposition is valid header value"),
         ),
     ];
+    if meta.kind == ArtifactKind::Spreadsheet {
+        headers.push((
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ));
+    }
     if let Some((name, value)) = loss_header {
         headers.push((
             axum::http::HeaderName::from_static(name),
@@ -1285,14 +2085,6 @@ fn mindmap_pdf_options(query: &ArtifactExportQuery) -> Result<MindmapPdfOptions,
     })
 }
 
-async fn ensure_document(state: &AppState, user: &CurrentUser, id: &str) -> Result<(), AppError> {
-    let meta = owned_meta(state, user, id).await?;
-    if meta.kind != ArtifactKind::Document {
-        return Err(AppError::UnsupportedArtifact(meta.kind));
-    }
-    Ok(())
-}
-
 pub(crate) async fn owned_meta(
     state: &AppState,
     user: &CurrentUser,
@@ -1302,7 +2094,7 @@ pub(crate) async fn owned_meta(
 }
 
 /// 委派角色层级。owner 即 `artifacts.owner_id`，editor/viewer 来自
-/// `artifact_collaborators`；owner 拥有全部能力，不需要出现在表里。
+/// 单文件、组织和共享空间授权的合并视图；owner 拥有全部能力，不需要出现在表里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
@@ -1343,6 +2135,7 @@ async fn authorize_meta(
     meta: &ArtifactMeta,
     min: Role,
 ) -> Result<(), AppError> {
+    user.require_membership(state).await?;
     if effective_role(state, user, meta).await? >= min {
         Ok(())
     } else {
@@ -1350,16 +2143,19 @@ async fn authorize_meta(
     }
 }
 
-async fn effective_role(
+pub(crate) async fn effective_role(
     state: &AppState,
     user: &CurrentUser,
     meta: &ArtifactMeta,
 ) -> Result<Role, AppError> {
+    if meta.tenant_id != user.tenant_id {
+        return Err(AppError::Forbidden);
+    }
     if meta.owner_id == user.id {
         return Ok(Role::Owner);
     }
     let role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM artifact_collaborators WHERE artifact_id = ? AND user_id = ?",
+        "SELECT role FROM artifact_effective_collaborators WHERE artifact_id = ? AND user_id = ?",
     )
     .bind(&meta.id)
     .bind(&user.id)
@@ -1373,6 +2169,12 @@ async fn effective_role(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactAccess {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    security: Option<crate::artifact_security::Policy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watermark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enforced_watermark: Option<bool>,
     artifact_id: String,
     title: String,
     kind: ArtifactKind,
@@ -1383,17 +2185,26 @@ pub async fn access(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
-) -> Result<Json<ArtifactAccess>, AppError> {
+) -> Result<Response, AppError> {
     let meta = db::get_artifact(&state.pool, &id)
         .await?
         .ok_or_else(|| AppError::NotFound("文件不存在".into()))?;
     let role = effective_role(&state, &user, &meta).await?;
-    Ok(Json(ArtifactAccess {
-        artifact_id: id,
-        title: meta.title,
-        kind: meta.kind,
-        role,
-    }))
+    let security = crate::artifact_security::read(&state, &id).await?;
+    let marked = crate::artifact_security::marked(&state, &user, &id, role, &security).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(ArtifactAccess {
+            security: Some(security.for_access(role)),
+            watermark: marked.then_some(user.id),
+            enforced_watermark: state.enforce_watermark.then_some(true),
+            artifact_id: id,
+            title: meta.title,
+            kind: meta.kind,
+            role,
+        }),
+    )
+        .into_response())
 }
 
 /// `GET /api/artifacts/{id}/collaborators`（editor 及以上）：viewer 不应能枚举
@@ -1415,6 +2226,7 @@ pub async fn upsert_collaborator(
     Path((id, target_user)): Path<(String, String)>,
     Json(request): Json<UpsertCollaboratorRequest>,
 ) -> Result<StatusCode, AppError> {
+    let _guard = state.write_lock.lock().await;
     let meta = authorize(&state, &user, &id, Role::Owner).await?;
     if target_user == meta.owner_id
         || target_user.trim() != target_user
@@ -1431,6 +2243,9 @@ pub async fn upsert_collaborator(
             db::COLLABORATOR_ROLES
         )));
     }
+    if meta.kind == ArtifactKind::Spreadsheet && request.role == "viewer" {
+        crate::spreadsheet_protection::revoke(&state, &id, &target_user, false).await?;
+    }
     db::upsert_collaborator(&state.pool, &id, &target_user, &request.role).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1441,12 +2256,31 @@ pub async fn delete_collaborator(
     user: CurrentUser,
     Path((id, target_user)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
-    authorize(&state, &user, &id, Role::Owner).await?;
+    let _guard = state.write_lock.lock().await;
+    let meta = authorize(&state, &user, &id, Role::Owner).await?;
+    if meta.kind == ArtifactKind::Spreadsheet {
+        crate::spreadsheet_protection::revoke(&state, &id, &target_user, true).await?;
+    }
     db::delete_collaborator(&state.pool, &id, &target_user).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(crate) async fn load_artifact(
+    state: &AppState,
+    user: &CurrentUser,
+    id: &str,
+) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
+    let (meta, mut artifact) = load_canonical_artifact(state, user, id).await?;
+    if let ArtifactPayload::Spreadsheet(model) = &mut artifact.payload {
+        crate::spreadsheet_protection::restrictions(state, user, &meta)
+            .await?
+            .include_merges(model)
+            .mask(model);
+    }
+    Ok((meta, artifact))
+}
+
+pub(crate) async fn load_canonical_artifact(
     state: &AppState,
     user: &CurrentUser,
     id: &str,
@@ -1457,7 +2291,17 @@ pub(crate) async fn load_artifact(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Artifact {id} 不存在")))?;
     authorize_meta(state, user, &meta, Role::Viewer).await?;
-    let bytes = state.store.get(&blobs.snapshot_key).await?;
+    read_head(state, meta, blobs).await
+}
+
+/// Only call after authorization, including the restricted collection endpoint.
+pub(crate) async fn read_head(
+    state: &AppState,
+    meta: ArtifactMeta,
+    blobs: db::ArtifactBlobKeys,
+) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
+    let id = meta.id.as_str();
+    let bytes = registered_bytes(state, id, &blobs.snapshot_key, "snapshot").await?;
     let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes)
         .map_err(|error| AppError::Internal(format!("已保存的 Artifact JSON 无效：{error}")))?;
     artifact
@@ -1476,7 +2320,7 @@ pub(crate) async fn load_artifact(
 
 fn empty_payload(kind: ArtifactKind) -> ArtifactPayload {
     match kind {
-        ArtifactKind::Document => ArtifactPayload::Document(DocumentModel::empty()),
+        ArtifactKind::Document => ArtifactPayload::Document(DocumentModel::blank()),
         ArtifactKind::Spreadsheet => ArtifactPayload::Spreadsheet(SpreadsheetModel {
             metadata: SpreadsheetMetadata {
                 active_sheet_id: Some("sheet-1".into()),
@@ -1510,6 +2354,9 @@ pub(crate) fn artifact_for(
 
 fn import_kind(file_name: &str) -> Result<ArtifactKind, AppError> {
     let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".whiteboard.json") {
+        return Ok(ArtifactKind::Whiteboard);
+    }
     if lower.ends_with(".mindmap.json")
         || lower.ends_with(".opmm")
         || lower.ends_with(".md")
@@ -1525,12 +2372,13 @@ fn import_kind(file_name: &str) -> Result<ArtifactKind, AppError> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "docx" => Ok(ArtifactKind::Document),
+        "doc" | "docx" => Ok(ArtifactKind::Document),
         "xlsx" => Ok(ArtifactKind::Spreadsheet),
         "pptx" => Ok(ArtifactKind::Presentation),
+        "pdf" => Ok(ArtifactKind::Whiteboard),
         "json" => Ok(ArtifactKind::Mindmap),
         extension => Err(AppError::BadRequest(format!(
-            "不支持的导入格式：.{extension}，仅支持 .docx、.xlsx、.pptx、.mindmap.json、.md、.mm、.xmind"
+            "不支持的导入格式：.{extension}，仅支持 .whiteboard.json、.pdf、.doc、.docx、.xlsx、.pptx、.mindmap.json、.md、.mm、.xmind"
         ))),
     }
 }
@@ -1709,7 +2557,15 @@ fn remap_external_mindmap_assets(
 
 fn title_from_file_name(file_name: &str, kind: ArtifactKind) -> String {
     let stem = file_name.rsplit('/').next().unwrap_or(file_name);
-    let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+    let extension = import_source_extension(stem, kind);
+    let stem = if stem
+        .to_ascii_lowercase()
+        .ends_with(&format!(".{extension}"))
+    {
+        &stem[..stem.len() - extension.len() - 1]
+    } else {
+        stem.rsplit_once('.').map_or(stem, |(stem, _)| stem)
+    };
     if stem.trim().is_empty() {
         default_title(kind).to_string()
     } else {
@@ -1727,7 +2583,7 @@ fn default_title(kind: ArtifactKind) -> &'static str {
     }
 }
 
-fn source_extension(kind: ArtifactKind) -> &'static str {
+pub(crate) fn source_extension(kind: ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Document => "docx",
         ArtifactKind::Spreadsheet => "xlsx",
@@ -1739,6 +2595,15 @@ fn source_extension(kind: ArtifactKind) -> &'static str {
 
 fn import_source_extension(file_name: &str, kind: ArtifactKind) -> &'static str {
     let lower = file_name.to_ascii_lowercase();
+    if kind == ArtifactKind::Whiteboard && lower.ends_with(".whiteboard.json") {
+        return "whiteboard.json";
+    }
+    if kind == ArtifactKind::Whiteboard && lower.ends_with(".pdf") {
+        return "pdf";
+    }
+    if kind == ArtifactKind::Document && lower.ends_with(".doc") {
+        return "doc";
+    }
     if kind == ArtifactKind::Mindmap {
         if lower.ends_with(".mindmap.json") {
             return "mindmap.json";
@@ -1757,7 +2622,13 @@ fn import_source_extension(file_name: &str, kind: ArtifactKind) -> &'static str 
 }
 
 fn source_extension_from_key(key: &str, kind: ArtifactKind) -> &'static str {
-    if key.ends_with(".mindmap.json") {
+    if key.ends_with(".pdf") {
+        "pdf"
+    } else if key.ends_with(".doc") {
+        "doc"
+    } else if key.ends_with(".whiteboard.json") {
+        "whiteboard.json"
+    } else if key.ends_with(".mindmap.json") {
         "mindmap.json"
     } else if key.ends_with(".md") {
         "md"
@@ -1772,6 +2643,9 @@ fn source_extension_from_key(key: &str, kind: ArtifactKind) -> &'static str {
 
 fn source_content_type_for_extension(extension: &str, kind: ArtifactKind) -> &'static str {
     match extension {
+        "pdf" => "application/pdf",
+        "doc" => "application/msword",
+        "whiteboard.json" => "application/vnd.open-office.whiteboard+json",
         "mindmap.json" => "application/vnd.open-office.mindmap+json",
         "md" => "text/markdown; charset=utf-8",
         "mm" => "application/x-freemind; charset=utf-8",
@@ -1809,7 +2683,7 @@ fn export_content_type(kind: ArtifactKind) -> &'static str {
 }
 
 async fn register_blob_integrity(
-    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     artifact_id: &str,
     object_key: &str,
     object_kind: &str,
@@ -1817,7 +2691,7 @@ async fn register_blob_integrity(
 ) -> Result<(), AppError> {
     let checksum = crate::store::checksum(bytes);
     db::register_blob_integrity(
-        &state.pool,
+        &mut **tx,
         artifact_id,
         object_key,
         object_kind,
@@ -1828,7 +2702,7 @@ async fn register_blob_integrity(
     .map_err(AppError::from)
 }
 
-fn created_event(id: &str, kind: ArtifactKind, actor_id: &str) -> DomainEventRecord {
+pub(crate) fn created_event(id: &str, kind: ArtifactKind, actor_id: &str) -> DomainEventRecord {
     DomainEventRecord {
         event_id: format!("artifact:create:{id}:1:0"),
         type_id: "artifact.created".into(),
@@ -1839,6 +2713,33 @@ fn created_event(id: &str, kind: ArtifactKind, actor_id: &str) -> DomainEventRec
             "actorId": actor_id,
         }),
     }
+}
+
+/// Read-only rendering remains available when original downloads and exports are restricted.
+pub async fn mindmap_preview(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    let (_, artifact) = load_artifact(&state, &user, &id).await?;
+    let ArtifactPayload::Mindmap(model) = artifact.payload else {
+        return Err(AppError::BadRequest("文件不是思维导图".into()));
+    };
+    let assets = mindmap_assets_for_export(&state, &id, &model).await?;
+    let svg = export_svg(&model, &assets)
+        .map_err(|error| AppError::Internal(format!("生成导图预览失败：{error}")))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            ),
+        ],
+        svg.text,
+    )
+        .into_response())
 }
 
 #[cfg(test)]

@@ -1,0 +1,70 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sheetId",
+    "range",
+    "defaultAccess",
+    "members"
+  ],
+  "properties": {
+    "sheetId": {
+      "type": "string"
+    },
+    "range": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "startRow",
+            "endRow",
+            "startColumn",
+            "endColumn"
+          ],
+          "properties": {
+            "startRow": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "endRow": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "startColumn": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "endColumn": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          }
+        }
+      ]
+    },
+    "defaultAccess": {
+      "enum": [
+        "hidden",
+        "view",
+        "edit"
+      ],
+      "description": "Owners configure hidden or view. Other callers receive only their own effective access."
+    },
+    "members": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "view",
+          "edit"
+        ]
+      }
+    }
+  }
+}

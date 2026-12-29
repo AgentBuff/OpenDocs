@@ -17,10 +17,18 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: node scripts/check-generated-api-contract.mjs
       - run: cargo fmt --all -- --check
-      - run: cargo test --workspace
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Check offline restore, access revocation and directory expiry
+        run: |
+          command -v lsof || (sudo apt-get update && sudo apt-get install -y lsof)
+          cargo build --locked -p oo-server --bins
+          node --test scripts/test-release-restore.mjs scripts/studio-pair.test.mjs
 
   audit:
     name: Dependency, license and advisory audit
@@ -28,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
       - uses: taiki-e/install-action@cargo-audit
       - uses: pnpm/action-setup@v4
         with:
@@ -40,7 +50,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: web
       # Both scanners must be present in CI, so a missing one fails instead of warning.
-      - run: node scripts/dependency-audit.mjs
+      - run: node scripts/release-check.mjs
         env:
           OO_REQUIRE_DEPENDENCY_SCANNERS: "1"
 
@@ -69,6 +79,11 @@ jobs:
         working-directory: web
       - run: pnpm contract:check
         working-directory: web
+      - name: Check ribbon inventory and P1 evidence
+        working-directory: web
+        run: |
+          pnpm check:tencent-ribbon
+          node --test scripts/toolbar-evidence.test.mjs scripts/p1-results.test.mjs
       - run: pnpm test
         working-directory: web
       - run: pnpm build
@@ -77,9 +92,20 @@ jobs:
   browser:
     name: Browser persistence and visual regression
     needs: web
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, visual, watermark]
+    # The checked-in Chromium screenshots use the macOS system fonts.
+    runs-on: ${{ matrix.shard == 'visual' && 'macos-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+      - name: WPS conversion on a private pasteboard
+        if: runner.os == 'macOS'
+        run: |
+          swiftc -typecheck scripts/wps-clipboard.swift
+          swiftc -D OFFICE_PASTE -typecheck scripts/wps-clipboard.swift
+          swift -D TEST scripts/wps-clipboard.swift
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -103,15 +129,29 @@ jobs:
           key: fonts-${{ hashFiles('web/scripts/fonts/catalog.lock.json') }}
       - name: Acquire font assets
         run: python3 web/scripts/fonts/acquire.py
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils fonts-dejavu-core
+      - if: matrix.shard == 'watermark'
+        run: sudo apt-get install -y libreoffice-writer libreoffice-calc libreoffice-impress fonts-noto-cjk
       - run: pnpm exec playwright install --with-deps chromium
         working-directory: web
-      - run: pnpm test:e2e --project=chromium
+      - if: matrix.shard != 'visual' && matrix.shard != 'watermark'
+        run: pnpm test:e2e --project=chromium --grep-invert "Document chrome visual baselines" --shard=${{ matrix.shard }}/4
+        working-directory: web
+        env:
+          # Local Playwright server only. Exercise the multi-user ACL tests.
+          OO_TRUST_USER_HEADER: "1"
+      - if: matrix.shard == 'visual'
+        run: pnpm test:e2e --project=chromium e2e/visual
+        working-directory: web
+      - if: matrix.shard == 'watermark'
+        run: pnpm test:e2e:watermark
         working-directory: web
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-test-artifacts
+          name: browser-test-artifacts-${{ matrix.shard }}
           path: |
             web/test-results
             web/playwright-report

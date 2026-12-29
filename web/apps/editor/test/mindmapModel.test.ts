@@ -6,6 +6,7 @@ import {
   buildMindmapIndex,
   buildPasteCommands,
   createClipboardPayload,
+  parseClipboardPayload,
   selectionRoots,
   renameMindmapContent,
 } from "../src/mindmap/model.js";
@@ -40,6 +41,30 @@ describe("mindmap model helpers", () => {
     const index = buildMindmapIndex(model);
     expect(index.children.get("root")?.map((item) => item.id)).toEqual(["a", "b"]);
     expect(selectionRoots(["a", "a1", "b"], index)).toEqual(["a", "b"]);
+  });
+
+  it("preserves document order for a reverse selection with a summary", () => {
+    const payload = createClipboardPayload(model, ["b", "a1", "a"])!;
+    expect(payload.roots).toEqual(["a", "b"]);
+    expect(payload.summaries).toEqual(model.summaries);
+    expect(parseClipboardPayload(JSON.stringify(payload))).toEqual(payload);
+    let serial = 0;
+    const pasted = buildPasteCommands(payload, "root", 2, () => String(++serial), () => String(++serial));
+    expect(pasted.rootIds).toEqual(["1", "3"]);
+    expect(pasted.commands.filter(c => c.typeId === "mindmap.addNode").map(c => c.payload)).toMatchObject([
+      { parentId: "root", index: 2 }, { parentId: "1", index: 0 }, { parentId: "root", index: 3 },
+    ]);
+  });
+
+  it("rejects duplicate roots and dangling references before paste", () => {
+    const payload = createClipboardPayload(model, ["a", "b"])!;
+    for (const invalid of [
+      { roots: ["a", "a"] }, { roots: ["absent"] }, { nodes: [...payload.nodes, payload.nodes[0]] },
+      { nodes: [node("child", "missing"), ...payload.nodes] },
+      { edges: [{ sourceId: "a", targetId: "missing" }] },
+      { summaries: [{ startNodeId: "a", endNodeId: "missing" }] },
+      { boundaries: [{ rootNodeId: "other" }] }, { formulas: [{ nodeId: "other" }] },
+    ]) expect(parseClipboardPayload(JSON.stringify({ ...payload, ...invalid }))).toBeNull();
   });
 
   it("copies complete subtrees and pastes them as semantic commands", () => {

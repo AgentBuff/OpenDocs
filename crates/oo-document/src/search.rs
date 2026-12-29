@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use oo_schema::{
-    BlockData, DocumentBlock, DocumentBlockKind, DocumentModel, InlineRun, InlineStyle, RichText,
-};
+use oo_schema::{BlockData, DocumentBlock, DocumentModel, InlineRun, InlineStyle, RichText};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,11 +75,10 @@ pub fn table_of_contents(document: &DocumentModel) -> Vec<DocumentTocItem> {
     let mut items = Vec::new();
     fn visit(id: &str, by_id: &HashMap<&str, &DocumentBlock>, items: &mut Vec<DocumentTocItem>) {
         let Some(block) = by_id.get(id) else { return };
-        if let (DocumentBlockKind::Heading { level }, Some(content)) = (&block.kind, &block.content)
-        {
+        if let (Some(level), Some(content)) = (block.effective_outline_level(), &block.content) {
             items.push(DocumentTocItem {
                 block_id: block.id.clone(),
-                level: *level,
+                level,
                 text: content.text.clone(),
             });
         }
@@ -286,8 +283,8 @@ fn word_boundary(character: Option<&char>) -> bool {
 mod tests {
     use super::*;
     use oo_schema::{
-        BlockPresentation, InlineRun, InlineStyle, TableBlock, TableCell, TableCellStyle,
-        TableColumn, TableRow,
+        BlockPresentation, DocumentBlockKind, InlineRun, InlineStyle, TableBlock, TableCell,
+        TableCellStyle, TableColumn, TableRow,
     };
 
     #[test]
@@ -355,6 +352,7 @@ mod tests {
                             id: "r1".into(),
                             height: None,
                             cells: vec![TableCell {
+                                images: Vec::new(),
                                 id: "cell1".into(),
                                 content: rich("路线图"),
                                 style: TableCellStyle::default(),

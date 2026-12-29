@@ -1,3 +1,4 @@
+import { select } from "../support/formattedDocument.js";
 import { expect, test, type Page } from "@playwright/test";
 
 import {
@@ -57,6 +58,45 @@ test.describe("History focus lifecycle", () => {
     await expectEditingFocus(page);
     expect(await readArtifactRevision(request, fixture.artifactId)).toBe(revisionBefore + 2);
     await expect(page.locator(CONTENT).first()).toHaveText("history focus survives");
+  });
+
+  test("undo does not apply a stale selection to different text of the same length", async ({ page, request }) => {
+    await openDocument(page, fixture.artifactId);
+    const body = page.locator(CONTENT).first();
+    for (const text of ["甲乙丙丁", "戊己庚辛"]) {
+      await body.fill(text);
+      await waitForPersistedText(request, fixture.artifactId, text);
+      await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    }
+    await select(body, 1, 3);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe("己庚");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(body).toHaveText("甲乙丙丁");
+    await expect(body).toBeFocused();
+    expect(await page.evaluate(() => getSelection()?.isCollapsed)).toBe(true);
+  });
+
+  test("offline format undo and redo retain Unicode scalar positions", async ({ page, context, request }) => {
+    await openDocument(page, fixture.artifactId);
+    const body = page.locator(CONTENT).first();
+    await body.fill("甲😀乙丙");
+    await waitForPersistedText(request, fixture.artifactId, "甲😀乙丙");
+    await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
+    const revision = await readArtifactRevision(request, fixture.artifactId);
+    await context.setOffline(true);
+    try {
+      await select(body, 1, 3);
+      for (const [key, bold] of [["b", true], ["z", false], ["Shift+z", true]] as const) {
+        await page.keyboard.press("ControlOrMeta+" + key);
+        if (bold) await expect(body.locator("strong")).toHaveText("😀乙");
+        else await expect(body.locator("strong")).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe("😀乙");
+      }
+      expect(await readArtifactRevision(request, fixture.artifactId)).toBe(revision);
+    } finally {
+      await context.setOffline(false);
+    }
+    await expect.poll(() => readArtifactRevision(request, fixture.artifactId)).toBe(revision + 1);
   });
 
   test("a title click during history loading retains ownership of keyboard focus", async ({ page, request }) => {

@@ -91,12 +91,34 @@ describe("paragraph formatting through one canonical transaction", () => {
     });
   });
 
-  it("increments each paragraph's own indentation and clamps the maximum", () => {
+  it("increments each paragraph by two 11 pt characters and clamps the maximum", () => {
     const blocks = [block("a"), block("b"), block("c")];
     blocks[1].presentation.indentStart = 2;
     blocks[2].presentation.indentStart = 20;
     applyAndUndo(blocks, { type: "indent", delta: 1 }, after => {
-      expect(after.blocks.map(block => block.presentation.indentStart)).toEqual([1, 3, 20]);
+      expect(after.blocks.map(block => block.presentation.indentStart)).toEqual([
+        expect.closeTo(22 / 18, 5), expect.closeTo(2 + 22 / 18, 5), 20,
+      ]);
+    });
+  });
+
+  it("applies the default preset without toggling the list, and keeps the previous markers in history", () => {
+    const blocks = [block("a"), block("b")];
+    blocks[0].presentation.list = { kind: "ordered", marker: "chinese", level: 1 };
+    blocks[1].presentation.list = { kind: "ordered", marker: "circled", level: 0 };
+    applyAndUndo(blocks, { type: "list", kind: "ordered", marker: null }, after => {
+      expect(after.blocks.map(block => block.presentation.list)).toEqual([{ kind: "ordered", level: 1 }, { kind: "ordered", level: 0 }]);
+      expect(buildParagraphFormatCommands(after.blocks, { type: "list", kind: "ordered", marker: null })).toEqual([]);
+    });
+  });
+
+  it("does not shrink imported deep lists or reset unrelated markers on mixed selection", () => {
+    const first = block("a");
+    first.presentation.list = { kind: "ordered", marker: "chinese", level: 12 };
+    expect(buildParagraphFormatCommands([first], { type: "listIndent", delta: 1 })).toEqual([]);
+    applyAndUndo([first, block("b")], { type: "list", kind: "ordered" }, after => {
+      expect(after.blocks[0].presentation.list).toEqual(first.presentation.list);
+      expect(after.blocks[1].presentation.list).toEqual({ kind: "ordered", level: 0 });
     });
   });
 

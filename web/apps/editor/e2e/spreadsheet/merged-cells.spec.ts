@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test } from "@playwright/test";
 import { deleteFixture } from "../support/fixtures.js";
 
@@ -30,6 +31,7 @@ test.describe("Spreadsheet merged cells", () => {
     await expect(a1).toHaveCSS("width", "200px");
     await expect(a1).toHaveCSS("height", "56px");
     await expect(b2).toHaveCount(0);
+    checkedControl("表格", "开始", "合并");
     await a1.click({ position: { x: 160, y: 42 } });
     await expect(page.locator(".ss__formula-cell")).toHaveText("A1");
     await expect(page.locator(".ss-grid__selection")).toHaveCSS("width", "200px");

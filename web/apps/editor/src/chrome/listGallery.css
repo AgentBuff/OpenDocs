@@ -1,0 +1,280 @@
+.list-gallery,
+.list-settings {
+  color: var(--oo-color-text, #202735);
+  background: var(--oo-color-surface, white);
+  font: 13px/1.5 system-ui;
+  box-sizing: border-box;
+}
+.list-gallery {
+  width: min(282px, calc(100vw - 22px));
+  max-height: min(810px, calc(100dvh - 120px));
+  padding: 10px 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 7px;
+}
+.list-caption,
+.list-settings header,
+.list-settings footer,
+.list-settings nav,
+.list-inline,
+.list-measure,
+.list-glyphs,
+.list-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.list-caption {
+  font-weight: 600;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+.list-caption span,
+.list-settings small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--oo-color-text-muted, #687389);
+}
+.list-grid,
+.list-pair {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 11px;
+}
+.list-grid.simple {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.list-gallery button,
+.list-settings button {
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font: inherit;
+}
+.list-gallery button.list-tile {
+  height: 72px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 5px 7px;
+  border-color: var(--oo-color-border, #e4e7ec);
+  align-items: stretch;
+  min-width: 0;
+  gap: 3px;
+}
+.list-gallery .list-tile span {
+  display: flex;
+  align-items: center;
+  font-size: 10.5px;
+  gap: 4px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.list-tile i,
+.list-settings section i {
+  background: currentColor;
+  opacity: 0.16;
+  height: 3px;
+  min-width: 6px;
+  flex: 1;
+}
+.list-grid.simple .list-tile {
+  height: 54px;
+}
+.list-footer {
+  gap: 14px;
+  margin-bottom: 8px;
+}
+.list-gallery .list-footer button.list-tile {
+  height: 54px;
+  width: 78px;
+}
+.list-footer span {
+  color: var(--oo-color-primary, #215ed0);
+  font-size: 17px;
+}
+.list-gallery .list-custom {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px;
+}
+.list-custom:before {
+  content: "⋯";
+  margin-right: 9px;
+}
+.list-gallery button:is([aria-checked="true"], :hover, :focus-visible),
+.list-settings button:is(:hover, [aria-pressed="true"]) {
+  border-color: var(--oo-color-primary, #2564d5);
+  background: color-mix(
+    in srgb,
+    var(--oo-color-primary, #2564d5) 8%,
+    transparent
+  );
+  color: var(--oo-color-primary, #2564d5);
+}
+.list-settings {
+  width: min(695px, 96vw);
+  max-height: 94dvh;
+  max-width: 96vw;
+  border: 0;
+  border-radius: 12px;
+  padding: 0;
+  box-shadow: 0 15px 60px #0b142f30;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.list-settings::backdrop {
+  background: #131c3344;
+}
+.list-settings form {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+}
+.list-settings header {
+  justify-content: space-between;
+  font-size: 15px;
+}
+.list-settings button,
+.list-settings input:not([type="checkbox"]),
+.list-settings select {
+  box-sizing: border-box;
+  font: inherit;
+  min-width: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--oo-color-border, #dce0e7);
+  border-radius: 5px;
+  padding: 5px 8px;
+  min-height: 30px;
+}
+.list-settings button {
+  padding: 5px 11px;
+}
+.list-settings button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.list-settings header div {
+  display: flex;
+  gap: 4px;
+  font-size: 13px;
+}
+.list-settings nav button,
+.list-glyphs button {
+  flex: 1;
+  padding: 3px;
+}
+.list-config {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 18px;
+}
+.list-fields,
+.list-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.list-fields {
+  gap: 12px;
+}
+.list-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+.list-measure {
+  gap: 4px;
+}
+.list-measure select {
+  padding: 4px;
+  flex-shrink: 0;
+}
+.list-measure input {
+  width: 100%;
+}
+.list-settings .list-inline label {
+  flex-direction: row;
+  align-items: center;
+}
+.list-inline {
+  flex-wrap: wrap;
+}
+.list-inline input[type="color"] {
+  width: 38px;
+}
+.list-settings section {
+  border: 1px solid var(--oo-color-border, #dce0e7);
+  padding: 10px;
+  border-radius: 6px;
+  min-width: 0;
+  overflow: auto;
+}
+.list-settings section strong {
+  display: block;
+  margin: 3px 0 12px;
+}
+.list-settings section div {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-height: 34px;
+  padding-block: 4px;
+  box-sizing: border-box;
+}
+.list-settings section span {
+  display: flex;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  max-width: 90%;
+}
+.list-settings section [data-active="true"] {
+  background: color-mix(
+    in srgb,
+    var(--oo-color-primary, #2564d5) 9%,
+    transparent
+  );
+}
+.list-settings footer {
+  justify-content: flex-end;
+}
+.list-settings footer button {
+  min-width: 76px;
+}
+.list-settings footer button[type="submit"] {
+  background: var(--oo-color-primary, #215ed0);
+  color: white;
+}
+.list-settings [role="alert"] {
+  color: #b73d35;
+}
+@media (max-width: 640px) {
+  .list-config {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .list-settings form {
+    padding: 12px;
+  }
+  .list-settings nav {
+    gap: 2px;
+  }
+  .list-settings section {
+    max-height: 230px;
+  }
+  .list-fields {
+    gap: 9px;
+  }
+}
+.oo-overlay.oo-overlay--lists {
+  max-height: none;
+  overflow: visible;
+}
+.list-settings section div > span {
+  min-width: 0;
+}

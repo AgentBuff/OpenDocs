@@ -40,19 +40,19 @@ export function useSpreadsheetInputDraft(id: string, owner: string, model: Sprea
     } catch { setWarning("无法读取本机单元格输入草稿，原始记录已保留。"); }
   }, [key, enabled]);
   const save = useCallback((next: SpreadsheetInputDraft) => {
-    try { localStorage.setItem(key, JSON.stringify(next)); setWarning(null); }
+    try { if (enabled) localStorage.setItem(key, JSON.stringify(next)); setWarning(null); }
     catch { setWarning("输入草稿无法保存到本机，请保持页面打开并完成保存。"); }
     ref.current = next; setDraft(next);
-  }, [key]);
+  }, [key, enabled]);
   const update = useCallback((kind: SpreadsheetInputDraft["kind"], sheetId: string, cell: CellCoordinate, value: string) => {
     const current = ref.current;
     const baseline = current && sameTarget(current, sheetId, cell) ? current.baseline : spreadsheetCellText(model, sheetId, cell);
     save({ kind, sheetId, cell: { ...cell }, value, baseline });
   }, [model, save]);
   const clear = useCallback(() => {
-    try { localStorage.removeItem(key); } catch { setWarning("无法清除本机输入草稿。"); }
+    try { if (enabled) localStorage.removeItem(key); } catch { setWarning("无法清除本机输入草稿。"); }
     ref.current = null; setDraft(null); setRestored(null);
-  }, [key]);
+  }, [key, enabled]);
   const clearIf = useCallback((sheetId: string, cell: CellCoordinate, value: string) => {
     const current = ref.current;
     if (current && sameTarget(current, sheetId, cell) && current.value === value) clear();

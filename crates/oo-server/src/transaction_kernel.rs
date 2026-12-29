@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use oo_protocol::{ArtifactCommandEnvelope, CommitResult, DomainEventRecord, Invalidation};
 use oo_schema::{ArtifactEnvelope, AssetReference};
 
-use crate::artifact_routes::{authorize, load_artifact, Role};
+use crate::artifact_routes::{authorize, load_canonical_artifact, Role};
 use crate::auth::CurrentUser;
 use crate::db::{self, ArtifactKind, ArtifactMeta};
 use crate::document_support::TransactionCommit;
@@ -63,7 +63,7 @@ pub async fn load_target(
     expected_kind: ArtifactKind,
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
     authorize(state, user, artifact_id, Role::Editor).await?;
-    let (meta, snapshot) = load_artifact(state, user, artifact_id).await?;
+    let (meta, snapshot) = load_canonical_artifact(state, user, artifact_id).await?;
     if meta.kind != expected_kind {
         return Err(AppError::UnsupportedArtifact(meta.kind));
     }
@@ -132,25 +132,29 @@ pub fn stamp_events(events: &mut [DomainEventRecord], principal_id: &str) {
 
 pub async fn commit_candidate(
     state: &AppState,
-    snapshot_key: &str,
+    digest: crate::store::BlobDigest,
     commit: db::ArtifactTransactionCommit<'_>,
     references: &[AssetReference],
 ) -> Result<ArtifactMeta, AppError> {
-    commit_review_candidate(state, snapshot_key, commit, references, None).await
+    commit_with_metadata(state, digest, commit, references, None, None).await
 }
 
-pub(crate) async fn commit_review_candidate(
+pub(crate) async fn commit_with_metadata(
     state: &AppState,
-    snapshot_key: &str,
+    digest: crate::store::BlobDigest,
     commit: db::ArtifactTransactionCommit<'_>,
     references: &[AssetReference],
-    accepted_review: Option<&str>,
+    writers: Option<crate::db::SheetUpdate>,
+    accepted_review: Option<(crate::review::Acceptance<'_>, &oo_schema::DocumentModel)>,
 ) -> Result<ArtifactMeta, AppError> {
+    let snapshot_key = commit.snapshot_key;
     match db::commit_artifact_transaction_internal(
         &state.pool,
         commit,
         Some(references),
+        writers,
         accepted_review,
+        Some(digest),
     )
     .await
     {
@@ -168,11 +172,30 @@ pub(crate) async fn commit_review_candidate(
 
 pub async fn commit_history_candidate(
     state: &AppState,
-    snapshot_key: &str,
+    digest: crate::store::BlobDigest,
     commit: db::ArtifactHistoryCommit<'_>,
     references: &[AssetReference],
 ) -> Result<ArtifactMeta, AppError> {
-    match db::commit_artifact_history_with_assets(&state.pool, commit, references).await {
+    commit_history_with_schedule(state, digest, commit, references, None).await
+}
+
+pub(crate) async fn commit_history_with_schedule(
+    state: &AppState,
+    digest: crate::store::BlobDigest,
+    commit: db::ArtifactHistoryCommit<'_>,
+    references: &[AssetReference],
+    schedule: Option<db::SheetSchedule>,
+) -> Result<ArtifactMeta, AppError> {
+    let snapshot_key = commit.snapshot_key;
+    match db::commit_artifact_history_internal(
+        &state.pool,
+        commit,
+        Some(references),
+        schedule,
+        Some(digest),
+    )
+    .await
+    {
         Ok(Some(meta)) => Ok(meta),
         Ok(None) => {
             discard_candidate_snapshot(state, snapshot_key).await;
@@ -186,6 +209,13 @@ pub async fn commit_history_candidate(
 }
 
 pub async fn discard_candidate_snapshot(state: &AppState, snapshot_key: &str) {
+    // An error reading metadata after COMMIT must never delete a published snapshot.
+    if !matches!(
+        db::get_blob_integrity(&state.pool, snapshot_key).await,
+        Ok(None)
+    ) {
+        return;
+    }
     if let Err(error) = state.store.delete(snapshot_key).await {
         tracing::warn!(snapshot_key, error = %error, "无法清理未提交的 Artifact snapshot");
     }

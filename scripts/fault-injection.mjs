@@ -2,7 +2,7 @@
 
 /**
  * Safe HTTP fault-injection smoke. It only sends malformed/stale requests and must never mutate
- * an artifact. Set OO_ARTIFACT_ID to a disposable artifact when testing the conflict path.
+ * an artifact. Set OO_ARTIFACT_ID to a disposable document when testing the conflict path.
  */
 const api = process.env.OO_API_URL ?? "http://127.0.0.1:8787";
 const artifactId = process.env.OO_ARTIFACT_ID;
@@ -26,25 +26,44 @@ if (![400, 404, 409, 422].includes(malformed.response.status)) {
 
 let conflict = "skipped";
 if (artifactId) {
-  const stale = await json(`${api}/api/artifacts/${encodeURIComponent(artifactId)}/transactions`, {
+  const root = `${api}/api/artifacts/${encodeURIComponent(artifactId)}`;
+  const snapshot = async () => {
+    const result = await json(`${root}/snapshot`);
+    if (!result.response.ok || result.body?.artifact?.payload?.kind !== "document" || !(result.body.artifact.revision > 0)) {
+      throw new Error("需要已保存的临时文档");
+    }
+    return result.body;
+  };
+  const before = await snapshot();
+  const transactionId = crypto.randomUUID();
+  const stale = await json(`${root}/transactions`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       "if-match": '"0"',
-      "x-transaction-id": "fault-stale-revision",
+      "x-transaction-id": transactionId,
     },
     body: JSON.stringify({
       protocolVersion: 1,
-      transactionId: "fault-stale-revision",
-      intentId: "fault-stale-revision",
+      transactionId,
+      intentId: transactionId,
       artifactId,
-      actorId: "release-fault-check",
+      actorId: "dev-user",
       baseRevision: 0,
-      origin: "system",
-      commands: [],
+      origin: "local",
+      // A nonempty envelope reaches revision validation. A nonexistent block
+      // keeps the request harmless even if the guard regresses.
+      commands: [{
+        commandId: "probe",
+        typeId: "document.replaceBlockText",
+        payload: { type: "replaceBlockText", blockId: crypto.randomUUID(), content: { text: "", runs: [] } },
+      }],
     }),
   });
-  if (![400, 409, 422].includes(stale.response.status)) {
+  if (JSON.stringify(before) !== JSON.stringify(await snapshot())) {
+    throw new Error("冲突请求后快照发生了变化");
+  }
+  if (stale.response.status !== 409 || stale.body?.code !== "version_conflict") {
     throw new Error(`stale revision 没有返回预期冲突状态：${stale.response.status}`);
   }
   conflict = stale.response.status;

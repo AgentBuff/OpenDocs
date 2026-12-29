@@ -34,6 +34,7 @@ describe("Document search and navigation", () => {
 
   it("renders accessible find/replace controls and heading-only directory entries", () => {
     const session = {
+      state: { editingLocked: false },
       findText: () => [],
       tableOfContents: () => [{ blockId: "h1", level: 1, text: "开始" }],
       setActiveBlock: () => undefined,
@@ -44,7 +45,8 @@ describe("Document search and navigation", () => {
     const toc = renderToStaticMarkup(<DocumentToc session={session} revision={1} onClose={() => undefined} />);
     expect(find).toContain('aria-label="查找和替换"');
     expect(find).toContain("区分大小写");
-    expect(find).toContain("全部替换");
+    expect(find).toContain("展开替换");
+    expect(find).not.toContain("全部替换");
     expect(toc).toContain('aria-label="文档目录"');
     expect(toc).toContain("开始");
   });

@@ -1,0 +1,13 @@
+<svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="agentbuff-indigo" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B6BF6"/>
+      <stop offset="100%" stop-color="#3B49CE"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.5" y="1.5" width="37" height="37" rx="10" fill="url(#agentbuff-indigo)"/>
+  <rect x="2" y="2" width="36" height="36" rx="9.5" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1"/>
+  <path d="M7.4 29L12.8 11H16.0L19.0 21.0H15.8L14.4 16.0L10.6 29H7.4Z" fill="#FFFFFF"/>
+  <path d="M12.3 23.2H19.6L20.4 26.0H11.5L12.3 23.2Z" fill="#38BDF8"/>
+  <path fill-rule="evenodd" clip-rule="evenodd" d="M21.8 11H27.6C30.4 11 32.1 12.6 32.1 15.1C32.1 16.9 31.1 18.3 29.4 19.0C31.5 19.7 32.8 21.4 32.8 23.8C32.8 27.0 30.4 29 27.1 29H21.8V11ZM24.8 13.8V17.9H27.2C28.4 17.9 29.2 17.1 29.2 15.8C29.2 14.5 28.4 13.8 27.2 13.8H24.8ZM24.8 20.6V26.2H27.3C28.9 26.2 29.8 25.3 29.8 23.4C29.8 21.6 28.9 20.6 27.3 20.6H24.8Z" fill="#FFFFFF"/>
+</svg>

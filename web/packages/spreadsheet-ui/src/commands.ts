@@ -1,12 +1,16 @@
-import { TABLE_STYLE_PRESETS, type TableStylePreset, type TableStyleOptions } from "./toolbar";
+import { mergeBorders, type BorderPreset, TABLE_STYLE_PRESETS, type TableStylePreset, type TableStyleOptions } from "./toolbar";
 import type { SemanticCommandInput } from "@open-office/sdk";
 import type {
   CellStyle,
   GridRange,
   SheetMetadata,
+  SheetLink,
+  SheetMedia,
+  PivotFields,
+  SpreadsheetChart,
   SortDirection,
 } from "@open-office/schema/artifact";
-import type { SpreadsheetSemanticCommand } from "./types";
+import type { CellShift, SpreadsheetSemanticCommand } from "./types";
 import type { SpreadsheetClipboardProjection } from "./selection";
 
 /**
@@ -23,10 +27,11 @@ export function setCellCommand(
   row: number,
   column: number,
   value: unknown,
+  attrs: Record<string, unknown> = {},
 ): SemanticCommandInput {
   return {
     typeId: "spreadsheet.setCell",
-    payload: { type: "setCell", sheetId, row, column, value, formula: null, attrs: {} },
+    payload: { type: "setCell", sheetId, row, column, value, formula: null, attrs },
   };
 }
 
@@ -35,11 +40,26 @@ export function setCellFormulaCommand(
   row: number,
   column: number,
   formula: string | null,
+  attrs: Record<string, unknown> = {},
 ): SemanticCommandInput {
   return {
     typeId: "spreadsheet.setCell",
-    payload: { type: "setCell", sheetId, row, column, value: null, formula, attrs: {} },
+    payload: { type: "setCell", sheetId, row, column, value: null, formula, attrs },
   };
+}
+
+export function setCellLinkCommand(
+  sheetId: string, row: number, column: number, href: string | null, text?: string, tooltip?: string,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.setCellLink" }> {
+  return { typeId: "spreadsheet.setCellLink", payload: { type: "setCellLink", sheetId, row, column, href,
+    ...(text === undefined ? {} : { text }), ...(tooltip === undefined ? {} : { tooltip }) } };
+}
+
+export function setCellInternalLinkCommand(
+  sheetId: string, row: number, column: number, target: SheetLink, text?: string, tooltip?: string,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.setCellInternalLink" }> {
+  return { typeId: "spreadsheet.setCellInternalLink", payload: { type: "setCellInternalLink", sheetId, row, column, target,
+    ...(text === undefined ? {} : { text }), ...(tooltip === undefined ? {} : { tooltip }) } };
 }
 
 export function clearCellCommand(sheetId: string, row: number, column: number): SemanticCommandInput {
@@ -53,6 +73,30 @@ export function setCellStyleCommand(
   style: CellStyle,
 ): SemanticCommandInput {
   return { typeId: "spreadsheet.setCellStyle", payload: { type: "setCellStyle", sheetId, row, column, style } };
+}
+
+export function upsertMediaCommand(sheetId: string, media: SheetMedia) {
+  return { typeId: "spreadsheet.upsertMedia", payload: { type: "upsertMedia", sheetId, media } } satisfies SpreadsheetSemanticCommand;
+}
+
+export function deleteMediaCommand(sheetId: string, mediaId: string) {
+  return { typeId: "spreadsheet.deleteMedia", payload: { type: "deleteMedia", sheetId, mediaId } } satisfies SpreadsheetSemanticCommand;
+}
+
+export function upsertPivotCommand(sheetId: string, pivotId: string, source: SheetLink, fields: PivotFields, row: number, column: number) {
+  return { typeId: "spreadsheet.upsertPivot", payload: { type: "upsertPivot", sheetId, pivotId, source, fields, row, column } } satisfies SpreadsheetSemanticCommand;
+}
+
+export function detachPivotCommand(sheetId: string, pivotId: string) {
+  return { typeId: "spreadsheet.detachPivot", payload: { type: "detachPivot", sheetId, pivotId } } satisfies SpreadsheetSemanticCommand;
+}
+
+export function upsertChartCommand(sheetId: string, chart: SpreadsheetChart) {
+  return { typeId: "spreadsheet.upsertChart", payload: { type: "upsertChart", sheetId, chart } } satisfies SpreadsheetSemanticCommand;
+}
+
+export function deleteChartCommand(sheetId: string, chartId: string) {
+  return { typeId: "spreadsheet.deleteChart", payload: { type: "deleteChart", sheetId, chartId } } satisfies SpreadsheetSemanticCommand;
 }
 
 export function setSheetMetadataCommand(sheetId: string, metadata: SheetMetadata): SemanticCommandInput {
@@ -69,6 +113,12 @@ export function renameSheetCommand(sheetId: string, name: string): SemanticComma
 
 export function deleteSheetCommand(sheetId: string): SemanticCommandInput {
   return { typeId: "spreadsheet.deleteSheet", payload: { type: "deleteSheet", sheetId } };
+}
+
+export function shiftCellsCommand(
+  sheetId: string, range: GridRange, direction: CellShift,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.shiftCells" }> {
+  return { typeId: "spreadsheet.shiftCells", payload: { type: "shiftCells", sheetId, range, direction } };
 }
 
 export function insertRowsCommand(sheetId: string, at: number, count = 1): SemanticCommandInput {
@@ -127,6 +177,24 @@ export function formatRangeCommand(
   return { typeId: "spreadsheet.formatRange", payload: { type: "formatRange", sheetId, range, style, ...(fields ? { fields } : {}), ...(rowPattern ? { rowPattern } : {}) } };
 }
 
+export const EMPTY_CELL_STYLE: CellStyle = { numberFormat: null, font: null, fill: null, alignment: null, borders: null };
+
+/** Single-edge fields apply to every addressed cell, so send only the selected perimeter strip. */
+export function borderPresetCommand(sheetId: string, range: GridRange, preset: BorderPreset): SemanticCommandInput {
+  const target = { ...range };
+  switch (preset.side) {
+    case "top": target.endRow = range.startRow; break;
+    case "bottom": target.startRow = range.endRow; break;
+    case "left": target.endColumn = range.startColumn; break;
+    case "right": target.startColumn = range.endColumn; break;
+  }
+  const field = ({
+    all: "borders", none: "borders", outer: "outerBorders",
+    top: "borderTop", bottom: "borderBottom", left: "borderLeft", right: "borderRight",
+  } as const)[preset.side];
+  return formatRangeCommand(sheetId, target, mergeBorders(EMPTY_CELL_STYLE, preset), [field]);
+}
+
 /** A single batch applies body, alternating rows and header without replacing number formats. */
 export function tableStyleCommands(sheetId: string, range: GridRange, presetId: TableStylePreset, options?: TableStyleOptions): SemanticCommandInput[] {
   const preset = TABLE_STYLE_PRESETS.find((entry) => entry.id === presetId);
@@ -163,8 +231,9 @@ export function clearRangeCommand(
   sheetId: string,
   range: GridRange,
   mode: ClearRangeMode,
+  cutId?: string,
 ): SemanticCommandInput {
-  return { typeId: "spreadsheet.clearRange", payload: { type: "clearRange", sheetId, range, mode } };
+  return { typeId: "spreadsheet.clearRange", payload: { type: "clearRange", sheetId, range, mode, ...(cutId ? {cutId} : {}) } };
 }
 
 export function replaceRangeCommand(
@@ -186,6 +255,7 @@ export function pasteRangeCommand(
   startColumn: number,
   projection: SpreadsheetClipboardProjection,
   mode: import("./types").SpreadsheetPasteMode = "all",
+  cutId?: string,
 ): SemanticCommandInput {
   return {
     typeId: "spreadsheet.pasteRange",
@@ -198,6 +268,7 @@ export function pasteRangeCommand(
       columnCount: projection.columnCount,
       cells: projection.cells,
       mode,
+      ...(cutId ? {cutId} : {}),
       ...(projection.sourceOrigin ? { sourceOrigin: projection.sourceOrigin } : {}),
     },
   };
@@ -299,20 +370,20 @@ export function formatRangeCommands(
 /** Fills every FontStyle field so a partial patch never leaves a field undefined. */
 export function mergeFontStyle(base: CellStyle["font"], patch: Partial<NonNullable<CellStyle["font"]>>): NonNullable<CellStyle["font"]> {
   return {
-    family: patch.family ?? base?.family ?? null,
+    family: patch.family === undefined ? base?.family ?? null : patch.family || null,
     size: patch.size ?? base?.size ?? null,
     bold: patch.bold ?? base?.bold ?? false,
     italic: patch.italic ?? base?.italic ?? false,
     strikethrough: patch.strikethrough ?? base?.strikethrough ?? false,
     underline: patch.underline ?? base?.underline ?? false,
-    color: patch.color ?? base?.color ?? null,
+    color: patch.color === undefined ? base?.color ?? null : patch.color,
   };
 }
 
 export function mergeFill(base: CellStyle["fill"], patch: Partial<NonNullable<CellStyle["fill"]>>): NonNullable<CellStyle["fill"]> {
   return {
     foreground: patch.foreground ?? base?.foreground ?? null,
-    background: patch.background ?? base?.background ?? null,
+    background: patch.background === undefined ? base?.background ?? null : patch.background,
   };
 }
 

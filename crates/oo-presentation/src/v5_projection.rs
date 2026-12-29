@@ -42,6 +42,7 @@ pub enum AssetUseRole {
     Audio,
     MediaPoster,
     EmbedPoster,
+    Attachment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,6 +431,9 @@ fn index_node_references<'a>(
             }
         }
         SceneNodeKind::Embed(embed) => {
+            if let Some(id) = embed.attachment_asset_id() {
+                asset(id, AssetUseRole::Attachment);
+            }
             if let Some(poster) = embed.poster_asset_id.as_deref() {
                 asset(poster, AssetUseRole::EmbedPoster);
             }
@@ -603,6 +607,36 @@ mod tests {
             projection.children("slide", Some("parent")).unwrap()[0].id,
             "child"
         );
+    }
+
+    #[test]
+    fn attachments_require_registered_assets_and_invalidate_their_slide() {
+        let mut model = dependency_deck();
+        let embed = |source: &str| {
+            SceneNodeKind::Embed(oo_schema::presentation_v5::EmbedNode {
+                tooltip: None,
+                source: source.into(),
+                poster_asset_id: None,
+            })
+        };
+        let pos = model.slides[0]
+            .nodes
+            .iter()
+            .position(|n| n.id == "image")
+            .unwrap();
+        model.slides[0].nodes[pos].kind = embed("agentbuff-asset:missing");
+        assert!(DeckProjection::new(&model).is_err());
+        model.slides[0].nodes[pos].kind = embed("agentbuff-asset:image-asset");
+        let projection = DeckProjection::new(&model).unwrap();
+        assert_eq!(
+            projection.asset_uses("image-asset")[0].role,
+            AssetUseRole::Attachment
+        );
+        model.slides[0].nodes[pos].kind = embed("https://example.com");
+        assert!(DeckProjection::new(&model)
+            .unwrap()
+            .asset_uses("image-asset")
+            .is_empty());
     }
 
     #[test]

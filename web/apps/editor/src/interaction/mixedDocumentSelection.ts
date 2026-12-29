@@ -1,15 +1,16 @@
-import type { DocumentBlock, DocumentCommand, DocumentModel, RichText } from "@open-office/schema/artifact";
+import { rangeImages } from "../blocks/table/cellImages.js";
+import type { DocumentBlock, DocumentCommand, DocumentModel, RichText, TableCell, TableCellImage } from "@open-office/schema/artifact";
 import type { BlockTextBoundary, BlockTextRange } from "../blocks/behaviors/textInputCommands.js";
 import { concatRichText, sliceRichText } from "../blocks/richText.js";
 import { mergedCellProjection } from "../blocks/table/model.js";
 import { documentSelectionRoot, scalarOffsetWithin, scalarBoundaryAtOffset } from "../utils/blockSelection.js";
 import { documentClipboardPayload, type DocumentClipboardPayload } from "./documentSelection.js";
 
-const targetKey = (target: { blockId: string; rowId?: string | null; cellId?: string | null }) => JSON.stringify([target.blockId, target.rowId, target.cellId]);
+export const targetKey = (target: { blockId: string; rowId?: string | null; cellId?: string | null }) => JSON.stringify([target.blockId, target.rowId, target.cellId]);
 export const isMixedRange = (range: BlockTextRange): boolean => Boolean(range.start.cellId || range.end.cellId);
 
 /** DOM endpoints become stable model addresses; no text is read back as domain state. */
-export function readMixedTextRange(): BlockTextRange | null {
+export function readSurfaceTextRange(): BlockTextRange | null {
   const root = documentSelectionRoot();
   const selection = window.getSelection();
   if (!root || !selection?.rangeCount || selection.isCollapsed) return null;
@@ -24,7 +25,11 @@ export function readMixedTextRange(): BlockTextRange | null {
   };
   const start = endpoint(range.startContainer, range.startOffset);
   const end = endpoint(range.endContainer, range.endOffset);
-  return start && end && (start.cellId || end.cellId) && targetKey(start) !== targetKey(end) ? { start, end } : null;
+  return start && end ? { start, end } : null;
+}
+export function readMixedTextRange(): BlockTextRange | null {
+  const range = readSurfaceTextRange();
+  return range && isMixedRange(range) && targetKey(range.start) !== targetKey(range.end) ? range : null;
 }
 export function restoreMixedTextRange(range: BlockTextRange): void {
   const root = documentSelectionRoot();
@@ -42,7 +47,7 @@ export function restoreMixedTextRange(range: BlockTextRange): void {
   dom.setStart(start.boundary.node, start.boundary.offset); dom.setEnd(end.boundary.node, end.boundary.offset);
   window.getSelection()?.removeAllRanges(); window.getSelection()?.addRange(dom);
 }
-interface Unit { target: Omit<BlockTextBoundary, "offset">; block: DocumentBlock; content: RichText | null }
+interface Unit { cell?: TableCell; target: Omit<BlockTextBoundary, "offset">; block: DocumentBlock; content: RichText | null }
 export function units(model: DocumentModel): Unit[] {
   const byId = new Map(model.blocks.map(block => [block.id, block]));
   const result: Unit[] = [];
@@ -52,18 +57,19 @@ export function units(model: DocumentModel): Unit[] {
       const table = block.data.data;
       for (const row of table.rows) for (const [column, cell] of row.cells.entries()) {
         if (mergedCellProjection(table, row.id, table.columns[column].id) === null) continue;
-        result.push({ target: { blockId: id, rowId: row.id, cellId: cell.id }, block, content: cell.content });
+        result.push({ target: { blockId: id, rowId: row.id, cellId: cell.id }, cell, block, content: cell.content });
       }
     } else if (block.content || !block.children.length) result.push({ target: { blockId: id }, block, content: block.content });
     block.children.forEach(visit);
   };
   model.root.forEach(visit); return result;
 }
-export function selectedUnits(model: DocumentModel, range: BlockTextRange) {
+export function selectedUnits(model: DocumentModel, range: BlockTextRange, allowSingleCell = false) {
   const all = units(model);
   const first = all.findIndex(unit => targetKey(unit.target) === targetKey(range.start));
   const last = all.findIndex(unit => targetKey(unit.target) === targetKey(range.end));
-  if (first < 0 || last <= first) return null;
+  if (first < 0 || last < first) return null;
+  if (last === first && (!allowSingleCell || !range.start.cellId || range.start.offset > range.end.offset)) return null;
   if (![range.start, range.end].every((target, index) => {
     const content = all[index ? last : first].content;
     return content && Number.isSafeInteger(target.offset) && target.offset >= 0 && target.offset <= Array.from(content.text).length;
@@ -71,8 +77,9 @@ export function selectedUnits(model: DocumentModel, range: BlockTextRange) {
   return all.slice(first, last + 1);
 }
 /** Cross-domain edits retain endpoint grids; intermediate blocks use ordinary semantic deletion. */
-export function mixedReplacement(model: DocumentModel, range: BlockTextRange, paragraphs: readonly RichText[]): { commands: DocumentCommand[]; focus: BlockTextBoundary } | null {
-  const selected = selectedUnits(model, range); if (!selected || !paragraphs.length) return null;
+export function mixedReplacement(model: DocumentModel, range: BlockTextRange, paragraphs: readonly RichText[], pastedImages?: readonly TableCellImage[]): { commands: DocumentCommand[]; focus: BlockTextBoundary } | null {
+  const selected = selectedUnits(model, range, !!pastedImages);
+  if (!selected || !paragraphs.length || (pastedImages && (selected.length !== 1 || !selected[0].cell))) return null;
   const replacement = paragraphs.reduce((result, text, index) => concatRichText(result, ...(index ? [{ text: "\n", runs: [] }] : []), text), { text: "", runs: [] } as RichText);
   const commands: DocumentCommand[] = [];
   const endpointIds = new Set([range.start.blockId, range.end.blockId]);
@@ -89,8 +96,14 @@ export function mixedReplacement(model: DocumentModel, range: BlockTextRange, pa
     const end = index === selected.length - 1 ? range.end.offset : Array.from(unit.content.text).length;
     const inserted = index === 0 ? replacement : { text: "", runs: [] };
     const content = concatRichText(sliceRichText(unit.content, 0, start), inserted, sliceRichText(unit.content, end, Array.from(unit.content.text).length));
-    if (unit.target.cellId && unit.target.rowId) commands.push({ type: "replaceTableCellText", blockId: unit.target.blockId, rowId: unit.target.rowId, cellId: unit.target.cellId, content });
-    else commands.push({ type: "replaceBlockText", blockId: unit.target.blockId, content });
+    if (unit.cell && unit.target.cellId && unit.target.rowId) {
+      const images = pastedImages ? [
+        ...rangeImages(unit.cell, 0, start, true) ?? [],
+        ...pastedImages,
+        ...rangeImages(unit.cell, end, Infinity, true) ?? [],
+      ] : rangeImages(unit.cell, start, end, false);
+      commands.push({ type: "replaceTableCellText", blockId: unit.target.blockId, rowId: unit.target.rowId, cellId: unit.target.cellId, content, images });
+    } else commands.push({ type: "replaceBlockText", blockId: unit.target.blockId, content });
     for (const [noteKind, notes] of [["footnote", model.pageSemantics.footnotes], ["endnote", model.pageSemantics.endnotes]] as const) {
       for (const note of notes) if (targetKey(note.anchor) === targetKey(unit.target)) {
         if (note.anchor.end <= start) continue;
@@ -119,7 +132,8 @@ export function mixedClipboard(model: DocumentModel, range: BlockTextRange, asse
       const source = unit.block.data.data;
       const data = fullTables.has(unit.block.id) ? source : { ...source, rows: source.rows.map(row => ({ ...row, cells: row.cells.map(cell => {
         const selectedRange = included.get(targetKey({ blockId: unit.block.id, rowId: row.id, cellId: cell.id }));
-        return { ...cell, content: selectedRange ? sliceRichText(cell.content, selectedRange.start, selectedRange.end) : { text: "", runs: [] } };
+        const images = selectedRange ? rangeImages(cell, selectedRange.start, selectedRange.end, true) : undefined;
+        return { ...cell, images, content: selectedRange ? sliceRichText(cell.content, selectedRange.start, selectedRange.end) : { text: "", runs: [] } };
       }) })) };
       blocks.push({ ...unit.block, children: [], data: { type: "table", data } });
     } else {

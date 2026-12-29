@@ -24,7 +24,7 @@ beforeEach(() => {
     port1 = { onmessage: null as ((event: { data: unknown }) => void) | null, close: vi.fn() };
     port2 = { reply: (data: unknown) => this.port1.onmessage?.({ data }) };
   });
-  vi.stubGlobal("performance", { getEntriesByType: () => resources });
+  vi.stubGlobal("performance", { now: performance.now.bind(performance), getEntriesByType: () => resources });
   vi.stubGlobal("PerformanceObserver", class {
     constructor(callback: (entries: { getEntries(): { name: string }[] }) => void) {
       resourceComplete = name => { resources.push({ name }); callback({ getEntries: () => [{ name }] }); };

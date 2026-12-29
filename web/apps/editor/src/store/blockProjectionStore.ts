@@ -1,3 +1,5 @@
+import {contextualGaps,styleKey} from "../blocks/paragraphLayout.js";
+import { listOrdinals } from "../blocks/listMarkers.js";
 import { useSyncExternalStore } from "react";
 
 import type {
@@ -38,6 +40,31 @@ export interface BlockProjectionChange {
  * entries, so BlockNode subscriptions are local and the editor never clones the whole model.
  */
 export class BlockProjectionStore {
+  private gaps = new Map<string, number>();
+  getGapMask(id: string) { return this.gaps.get(id) ?? 0; }
+  private ordinals = new Map<string, number|string>();
+
+  // Replaced, never mutated, so callers may compare before/after a ChangeSet.
+  getOrdinals(): ReadonlyMap<string, number | string> {
+    return this.ordinals;
+  }
+
+  getOrdinal(id: string): number | string | undefined {
+    return this.ordinals.get(id);
+  }
+
+  /** Notify following siblings whose displayed number changed without a domain mutation. */
+  private updateSiblingLayout(changed: Set<string>): void {
+    const next = listOrdinals(this.structureSnapshot.root, this.blocks);
+    for (const [id, n] of this.ordinals) if (next.get(id) !== n) changed.add(id);
+    for (const [id, n] of next) if (this.ordinals.get(id) !== n) changed.add(id);
+    this.ordinals = next;
+    const gaps=contextualGaps(this.structureSnapshot.root,this.blocks);
+    for (const [id, mask] of this.gaps) if (gaps.get(id)!==mask) changed.add(id);
+    for (const [id, mask] of gaps) if (this.gaps.get(id)!==mask) changed.add(id);
+    this.gaps=gaps;
+  }
+
   private blocks = new Map<string, DocumentBlock>();
   private blockListeners = new Map<string, Set<Listener>>();
   private structureListeners = new Set<Listener>();
@@ -56,6 +83,19 @@ export class BlockProjectionStore {
 
   getBlock(id: string): DocumentBlock | null {
     return this.blocks.get(id) ?? null;
+  }
+
+  siblingMoves(id: string) {
+    const location = this.findLocation(id);
+    if (!location) return null;
+    const parentId = location.parentId ?? null;
+    const siblings = parentId === null ? this.structureSnapshot.root : this.getBlock(parentId)?.children;
+    if (!siblings) return null;
+    return {
+      parentId,
+      up: location.index > 0 ? location.index - 1 : null,
+      down: location.index + 1 < siblings.length ? location.index + 1 : null,
+    };
   }
 
   getStructureSnapshot(): BlockProjectionStructure {
@@ -143,6 +183,7 @@ export class BlockProjectionStore {
       revision: nextStructure.revision,
     };
 
+    this.updateSiblingLayout(changed);
     if (!notify) return;
     if (structureChanged) this.queueNotify(null);
     if (changed.size > 0) this.queueNotify(changed);
@@ -195,6 +236,7 @@ export class BlockProjectionStore {
       revision: nextStructure.revision,
     };
 
+    this.updateSiblingLayout(changed);
     if (!notify) return;
     if (structureChanged) this.queueNotify(null);
     if (changed.size > 0) this.queueNotify(changed);
@@ -205,10 +247,16 @@ export class BlockProjectionStore {
    * canonical engine; this method never accepts patches and therefore cannot become a second
    * writable document model.
    */
-  applyChange(change: BlockProjectionChange, notify = true): void {
+  applyChange(change: BlockProjectionChange, notify = true): ReadonlySet<string> {
     const changed = new Set<string>();
+    let renumber = change.root !== undefined;
     for (const block of change.blocks) {
       const previous = this.blocks.get(block.id);
+      const before = previous?.presentation?.list;
+      const after = block.presentation?.list;
+      renumber ||= styleKey(previous)!==styleKey(block) || previous?.presentation?.contextualSpacing!==block.presentation?.contextualSpacing
+        || before?.levels !== after?.levels || before?.level !== after?.level || before?.marker !== after?.marker || before?.kind !== after?.kind
+        || !sameArray(previous?.children ?? [], block.children);
       this.blocks.set(block.id, block);
       if (previous !== block) changed.add(block.id);
     }
@@ -226,9 +274,10 @@ export class BlockProjectionStore {
     } else {
       this.structureSnapshot = { ...this.structureSnapshot, revision: change.revision };
     }
-    if (!notify) return;
-    if (structureChanged) this.queueNotify(null);
-    if (changed.size > 0) this.queueNotify(changed);
+    if (renumber) this.updateSiblingLayout(changed);
+    if (notify && structureChanged) this.queueNotify(null);
+    if (notify && changed.size > 0) this.queueNotify(changed);
+    return changed;
   }
 
   private queueNotify(ids: Set<string> | null): void {
@@ -264,6 +313,22 @@ export function useBlockProjectionStructure(store: BlockProjectionStore): BlockP
     store.subscribeStructure.bind(store),
     store.getStructureSnapshot.bind(store),
     store.getStructureSnapshot.bind(store),
+  );
+}
+
+export function useGapMask(store: BlockProjectionStore,id: string) {
+  return useSyncExternalStore(
+    listener => store.subscribeBlock(id,listener),
+    () => store.getGapMask(id),
+    () => store.getGapMask(id),
+  );
+}
+
+export function useListOrdinal(store: BlockProjectionStore, id: string): number | string | undefined {
+  return useSyncExternalStore(
+    listener => store.subscribeBlock(id, listener),
+    () => store.getOrdinal(id),
+    () => store.getOrdinal(id),
   );
 }
 

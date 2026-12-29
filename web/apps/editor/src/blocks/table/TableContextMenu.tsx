@@ -1,9 +1,13 @@
-import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { CLEAR_INLINE_FORMAT } from "../inlineFormat.js";
+import { useContextMenuPosition } from "../../chrome/useContextMenuPosition.js";
+import { useLayoutEffect, useRef, useState } from "react";
 import { MenuItem, MenuPanel, MenuSeparator, Portal } from "@open-office/ui";
 import type { TableBorder, TableBorderPreset } from "@open-office/schema/artifact";
 import type { TableSelection } from "./model.js";
 import { TableBorderMenu } from "./TableBorderMenu.js";
 import { useManagedOverlay } from "../../interaction/OverlayCoordinator.js";
+
+type Submenu = "insert" | "delete" | "border" | "align";
 
 interface TableContextMenuProps {
   target: { x: number; y: number; selection: TableSelection };
@@ -21,51 +25,78 @@ interface TableContextMenuProps {
   onMerge: () => void;
   onSplit: () => void;
   onProperties: () => void;
+  innerEdges?: { horizontal: boolean; vertical: boolean };
   onApplyBorderPreset: (preset: TableBorderPreset, border: TableBorder) => void;
   canMerge: boolean;
   canSplit: boolean;
   clipboardError?: string | null;
 }
 
-export function TableContextMenu({ target, onDismiss, onCut, onCopy, onPaste, onFormat, onInsert, onDelete, canDelete, onFont, onReferences, onReview, onMerge, onSplit, onProperties, onApplyBorderPreset, canMerge, canSplit, clipboardError }: TableContextMenuProps) {
-  const [submenu, setSubmenu] = useState<"insert" | "delete" | "border" | "align" | null>(null);
-  const [submenuPosition, setSubmenuPosition] = useState<{ left: number; top: number } | null>(null);
+export function TableContextMenu({ target, onDismiss, onCut, onCopy, onPaste, onFormat, onInsert, onDelete, canDelete, onFont, onReferences, onReview, onMerge, onSplit, onProperties, innerEdges, onApplyBorderPreset, canMerge, canSplit, clipboardError }: TableContextMenuProps) {
+  const [submenu, setSubmenu] = useState<Submenu | null>(null);
+  const anchor = useRef<HTMLButtonElement | null>(null);
+  const keyboard = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
+  const back = () => {
+    setSubmenu(null);
+    anchor.current?.focus({ preventScroll: true });
+  };
   useManagedOverlay({
     id: `table-context-menu:${target.x}:${target.y}`,
     kind: "contextMenu",
     priority: 80,
     rootRef,
     excludedRefs: [submenuRef],
-    onDismiss: () => onDismiss(),
+    onDismiss: reason => reason === "escape" && submenu ? back() : onDismiss(),
   });
+
+  useContextMenuPosition(rootRef, target, submenu, anchor, submenuRef);
+  useLayoutEffect(() => {
+    if (submenu && keyboard.current) submenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [submenu]);
+
   const { selection } = target;
   const isRow = selection.kind === "row";
   const isColumn = selection.kind === "column";
   const label = selection.kind === "cell" ? "单元格操作菜单" : isRow ? "行操作菜单" : isColumn ? "列操作菜单" : "表格操作菜单";
-  const openSubmenu = (kind: "insert" | "delete" | "border" | "align", event: ReactMouseEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const width = 180;
-    const gap = 4;
-    const fitsRight = rect.right + gap + width <= window.innerWidth - 8;
-    setSubmenu(kind);
-    setSubmenuPosition({
-      left: fitsRight ? rect.right + gap : Math.max(8, rect.left - width - gap),
-      top: Math.max(8, Math.min(rect.top, window.innerHeight - 112)),
-    });
+  const branch = (kind: Submenu, caption: string) => {
+    const open = (button: HTMLButtonElement, byKey: boolean) => {
+      anchor.current = button;
+      keyboard.current = byKey;
+      if (byKey && submenu === kind) {
+        submenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+      }
+      setSubmenu(kind);
+    };
+    return (
+      <MenuItem trailing="›" aria-haspopup="menu" aria-expanded={submenu === kind}
+        onMouseEnter={event => open(event.currentTarget, false)}
+        onClick={event => open(event.currentTarget, event.detail === 0)}
+        onKeyDown={event => {
+          if (event.key !== "ArrowRight") return;
+          event.preventDefault();
+          open(event.currentTarget, true);
+        }}>
+        {caption}
+      </MenuItem>
+    );
   };
 
   return (
     <>
       <Portal>
-      <div ref={rootRef}><MenuPanel
+      <MenuPanel ref={rootRef}
         className="block-table__context-menu"
         role="menu"
         aria-label={label}
         data-table-menu="context"
-        style={{ left: `${target.x}px`, top: `${target.y}px` }}
+        onMouseOver={event => {
+          const button = (event.target as HTMLElement).closest('[role="menuitem"]');
+          if (button && !button.hasAttribute("aria-haspopup")) setSubmenu(null);
+        }}
         onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.preventDefault()}
         onContextMenu={(event) => event.preventDefault()}
       >
       {clipboardError && <div role="alert">{clipboardError}</div>}
@@ -74,38 +105,35 @@ export function TableContextMenu({ target, onDismiss, onCut, onCopy, onPaste, on
       <MenuItem onClick={onPaste} trailing="⌘V">粘贴</MenuItem>
       <MenuItem onClick={onFont}>字体设置</MenuItem>
       <MenuSeparator />
-      <div className="block-table__context-submenu-anchor" onMouseEnter={(event) => openSubmenu("insert", event)} onClick={(event) => openSubmenu("insert", event)}>
-        <MenuItem trailing="›">插入行列</MenuItem>
-      </div>
-      <div className="block-table__context-submenu-anchor" onMouseEnter={(event) => openSubmenu("delete", event)} onClick={(event) => openSubmenu("delete", event)}>
-        <MenuItem trailing="›">删除行列</MenuItem>
-      </div>
+      {branch("insert", "插入行列")}
+      {branch("delete", "删除行列")}
       <MenuSeparator />
       <MenuItem disabled={!canMerge} onClick={onMerge}>合并单元格</MenuItem>
       <MenuItem disabled={!canSplit} onClick={onSplit}>拆分单元格</MenuItem>
-      <div className="block-table__context-submenu-anchor" onMouseEnter={(event) => openSubmenu("border", event)}>
-        <MenuItem trailing="›">边框</MenuItem>
-      </div>
-      <div className="block-table__context-submenu-anchor" onMouseEnter={(event) => openSubmenu("align", event)}>
-        <MenuItem trailing="›">单元格对齐方式</MenuItem>
-      </div>
+      {branch("border", "边框")}
+      {branch("align", "单元格对齐方式")}
       <MenuItem onClick={onProperties}>表格属性</MenuItem>
       <MenuSeparator />
       <MenuItem disabled={!onReview} onClick={() => onReview?.()}>批注</MenuItem>
       <MenuItem onClick={() => onReferences("caption")}>题注</MenuItem>
       <MenuItem onClick={() => onReferences("bookmark")}>书签</MenuItem>
-      <MenuItem onClick={() => onFormat({ textAttrs: { bold: null, italic: null, underline: null, strikethrough: null, fontFamily: null, fontSize: null, color: null, highlight: null, verticalAlign: null } })}>清除格式</MenuItem>
-      </MenuPanel></div>
+      <MenuItem onClick={() => onFormat({ textAttrs: CLEAR_INLINE_FORMAT })}>清除格式</MenuItem>
+      </MenuPanel>
       </Portal>
-      {submenu && submenuPosition && (
+      {submenu && (
         <Portal>
-          <div ref={submenuRef}><MenuPanel
+          <MenuPanel ref={submenuRef}
             className="block-table__context-submenu"
             role="menu"
             aria-label={submenu === "insert" ? "插入行列" : submenu === "delete" ? "删除行列" : submenu === "align" ? "单元格对齐方式" : "边框"}
             data-table-menu="submenu"
-            style={submenuPosition}
+            onKeyDown={event => {
+              if (event.key !== "ArrowLeft" || (event.target as HTMLElement).closest("input, [role=combobox]")) return;
+              event.preventDefault();
+              back();
+            }}
             onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.preventDefault()}
           >
             {submenu === "insert" ? <>
               {!isColumn && <><MenuItem onClick={() => onInsert("before", "row")}>在上方插入行</MenuItem>
@@ -124,9 +152,9 @@ export function TableContextMenu({ target, onDismiss, onCut, onCopy, onPaste, on
               <MenuItem onClick={() => onFormat({ verticalAlign: "middle" })}>垂直居中</MenuItem>
               <MenuItem onClick={() => onFormat({ verticalAlign: "bottom" })}>底端对齐</MenuItem>
             </> : <>
-              <TableBorderMenu onApply={onApplyBorderPreset} />
+              <TableBorderMenu innerEdges={innerEdges} onApply={onApplyBorderPreset} />
             </>}
-          </MenuPanel></div>
+          </MenuPanel>
         </Portal>
       )}
     </>

@@ -1,0 +1,65 @@
+.ss-link-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 22px;
+  background: var(--oo-color-surface-raised);
+  color: var(--oo-color-text);
+  border: 1px solid var(--oo-color-border);
+  border-radius: 12px;
+  box-shadow: var(--oo-shadow-popover);
+  box-sizing: border-box;
+  font-size: 13px;
+}
+.ss-link-dialog::backdrop { background: var(--oo-color-overlay); }
+.ss-link-dialog form, .ss-link-dialog form > label { display: grid; gap: 14px; }
+.ss-link-dialog form > label { gap: 6px; }
+.ss-link-dialog header, .ss-link-dialog footer, .ss-link-targets label { display: flex; gap: 8px; align-items: center; }
+.ss-link-dialog h2 { font-size: 16px; margin: 0; }
+.ss-link-dialog header span { background: var(--oo-color-accent-soft); color: var(--oo-color-accent); padding: 2px 7px; border-radius: 4px; }
+.ss-link-dialog input:not([type=radio]), .ss-link-dialog select, .ss-link-targets {
+  background: var(--oo-color-surface); width: 100%; color: var(--oo-color-text); padding: 9px;
+  border: 1px solid var(--oo-color-border); border-radius: 6px; box-sizing: border-box;
+}
+.ss-link-dialog :is(select, input):focus-visible { outline: 2px solid var(--oo-color-border-focus); }
+.ss-link-dialog button { background: transparent; border: 0; border-radius: 6px; padding: 7px 14px; color: inherit; cursor: pointer; }
+.ss-link-dialog button:hover, .ss-link-targets label:hover { background: var(--oo-color-surface-hover); }
+.ss-link-dialog form, .ss-link-dialog form > label { grid-template-columns: minmax(0, 1fr); }
+.ss-link-modes { display: grid; grid-template-columns: 1fr 1.5fr; background: var(--oo-color-surface-soft); padding: 3px; border-radius: 8px; }
+.ss-link-modes button[aria-pressed=true] {
+  background: var(--oo-color-surface); color: var(--oo-color-accent);
+  font-weight: 600; box-shadow: var(--oo-shadow-card);
+}
+.ss-link-dialog header button { margin-left: auto; font-size: 21px; padding: 0 6px; }
+.ss-link-dialog footer { justify-content: flex-end; }
+.ss-link-dialog button[type=submit] {
+  color: var(--oo-color-text-inverse);
+  background: var(--oo-color-accent-fill, var(--oo-color-accent));
+}
+.ss-link-dialog button[type=submit]:hover:not(:disabled) {
+  background: var(--oo-color-accent-hover);
+  color: var(--oo-color-text-inverse);
+}
+.ss-link-dialog button:disabled { opacity: .45; cursor: default; }
+.ss-link-dialog .ss-link-remove, .ss-link-dialog [role=alert] { margin: 0 auto 0 0; color: var(--oo-color-danger); }
+.ss-link-targets { max-height: min(36vh, 260px); overflow: auto; }
+.ss-link-targets label { padding: 8px 4px; cursor: pointer; }
+.ss-link-targets span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.ss-link-dialog small { color: var(--oo-color-text-muted); font-size: 12px; }
+.ss-link-dialog .ss-link-filters { grid-template-columns: repeat(4, minmax(0,1fr)); font-size: 13px; }
+.ss-link-dialog .ss-link-filters button { padding: 6px 2px; }
+
+.ss-link-batch {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  background: var(--oo-color-surface-soft);
+  border-radius: 8px;
+  line-height: 1.55;
+}
+.ss-link-batch label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.ss-link-batch input[type=checkbox] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--oo-color-accent);
+}
+.ss-link-dialog:has(.ss-link-batch) header { flex-wrap: wrap; }

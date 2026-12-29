@@ -109,6 +109,74 @@ struct GridRequest {
     viewport: oo_spreadsheet::GridViewport,
 }
 
+#[derive(Deserialize)]
+struct PivotRequest {
+    source: oo_schema::SheetLink,
+    fields: Option<oo_schema::PivotFields>,
+}
+
+#[wasm_bindgen(js_name = previewPivot)]
+pub fn preview_pivot(snapshot_json: &str, request_json: &str) -> Result<String, JsValue> {
+    fn project(snapshot_json: &str, request_json: &str) -> Result<String, String> {
+        let snapshot: SnapshotEnvelope = serde_json::from_str(snapshot_json).map_err(error)?;
+        snapshot.validate().map_err(error)?;
+        let ArtifactPayload::Spreadsheet(model) = snapshot.artifact.payload else {
+            return Err("不是表格快照".into());
+        };
+        let request: PivotRequest = serde_json::from_str(request_json).map_err(error)?;
+        let view = oo_spreadsheet::pivot::preview(&model, &request.source, request.fields)
+            .map_err(error)?;
+        serde_json::to_string(&view).map_err(error)
+    }
+    project(snapshot_json, request_json).map_err(|e| JsValue::from_str(&e))
+}
+
+/// A read-only projection handle, scoped to one artifact. No commands or
+/// cached results are written through this binding.
+#[wasm_bindgen]
+pub struct ManualSpreadsheetProjection {
+    artifact_id: String,
+    grid: oo_spreadsheet::projection::ManualGrid,
+}
+
+impl ManualSpreadsheetProjection {
+    fn capture(snapshot_json: &str, previous: Option<&Self>) -> Result<Self, String> {
+        let snapshot: SnapshotEnvelope = serde_json::from_str(snapshot_json).map_err(error)?;
+        snapshot.validate().map_err(error)?;
+        let artifact_id = snapshot.artifact.artifact_id;
+        let ArtifactPayload::Spreadsheet(model) = snapshot.artifact.payload else {
+            return Err("不是表格快照".into());
+        };
+        let prior = previous
+            .filter(|p| p.artifact_id == artifact_id)
+            .map(|p| &p.grid);
+        let grid = oo_spreadsheet::projection::ManualGrid::capture(model, prior)?;
+        Ok(Self { artifact_id, grid })
+    }
+}
+
+#[wasm_bindgen]
+impl ManualSpreadsheetProjection {
+    #[wasm_bindgen(constructor)]
+    pub fn new(snapshot_json: &str) -> Result<Self, JsValue> {
+        Self::capture(snapshot_json, None).map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn advance(&self, snapshot_json: &str) -> Result<Self, JsValue> {
+        Self::capture(snapshot_json, Some(self)).map_err(|e| JsValue::from_str(&e))
+    }
+
+    pub fn project(&self, request_json: &str) -> Result<String, JsValue> {
+        let request: GridRequest =
+            serde_json::from_str(request_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let result = self
+            .grid
+            .project(&request.sheet_id, request.viewport)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
 #[wasm_bindgen(js_name = projectSpreadsheet)]
 pub fn project_spreadsheet(snapshot_json: &str, request_json: &str) -> Result<String, JsValue> {
     fn project(snapshot_json: &str, request_json: &str) -> Result<String, String> {

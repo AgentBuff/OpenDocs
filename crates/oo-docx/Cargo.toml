@@ -7,13 +7,18 @@ description = "将 .docx (ECMA-376) 解析为 open-office 文档模型"
 
 [dependencies]
 oo-schema = { workspace = true }
+oo-document = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-quick-xml = "0.37"
+quick-xml.workspace = true
+oo-xml.workspace = true
+kurbo = "0.11.3"
+imagesize = "0.13"
+unicode-script = "0.5"
 sha2 = { workspace = true }
 hex = { workspace = true }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true
 
 [dev-dependencies]
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

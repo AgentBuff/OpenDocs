@@ -170,3 +170,19 @@ function style(overrides: Partial<InlineStyle>): InlineStyle {
     ...overrides,
   };
 }
+
+it("restores both ends of a backwards selection when review markup splits successive blocks", () => {
+  const first = document.createElement("div");
+  const last = document.createElement("div");
+  document.body.replaceChildren(first, last);
+  first.textContent = "A🙂B";
+  last.textContent = "C文D";
+  const selection = window.getSelection()!;
+  selection.setBaseAndExtent(last.firstChild!, 2, first.firstChild!, 3);
+  replaceChildrenPreservingSelection(first, () => { first.innerHTML = "<span>A</span><span>🙂B</span>"; });
+  replaceChildrenPreservingSelection(last, () => { last.innerHTML = "<b>C</b><span>文D</span>"; });
+  expect(first.contains(selection.focusNode)).toBe(true);
+  expect(last.contains(selection.anchorNode)).toBe(true);
+  expect(scalarOffsetWithin(first, selection.focusNode!, selection.focusOffset)).toBe(2);
+  expect(scalarOffsetWithin(last, selection.anchorNode!, selection.anchorOffset)).toBe(2);
+});

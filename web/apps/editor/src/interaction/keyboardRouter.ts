@@ -2,12 +2,12 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { BlockSessionApi } from "../hooks/useBlockSession.js";
 import type { BlockRegistry } from "../blocks/registry.js";
+import { extendParagraphSelection } from "./paragraphKeyboard.js";
 import type { InteractionStore } from "./interactionStore.js";
 
 /**
- * Root keyboard dispatch for selected atomic blocks. Native editable text and
- * table-cell editing remain untouched unless their registered behavior claims
- * a key; this prevents a generic router from stealing browser caret input.
+ * Route cross-paragraph extension and selected objects. Preserve native
+ * editing within each text host and within table cells.
  */
 export function routeEditorKeyDown(
   event: ReactKeyboardEvent<HTMLElement>,
@@ -20,7 +20,14 @@ export function routeEditorKeyDown(
   if (event.defaultPrevented) return;
   if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
   const target = event.target;
-  if (!(target instanceof Element) || target.closest("a[download]")) return;
+  if (!(target instanceof Element) || target.closest("a[download],video,audio")) return;
+  if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
+      (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+      extendParagraphSelection(target, event.key === "ArrowLeft")) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   const row = target.closest<HTMLElement>("[data-block-id]");
   const blockId = row?.dataset.blockId;
   if (!blockId) return;

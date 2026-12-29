@@ -1,0 +1,93 @@
+DROP TRIGGER notify_new_grant;
+DROP TRIGGER notify_changed_grant;
+DROP TRIGGER forget_revoked_grant;
+DROP TRIGGER notify_review_message;
+DROP TRIGGER remember_grant_actor;
+ALTER TABLE artifact_notifications RENAME TO original_notifications;
+CREATE TABLE artifact_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipient TEXT NOT NULL,
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    message_id TEXT REFERENCES artifact_review_messages(message_id) ON DELETE CASCADE,
+    event TEXT NOT NULL CHECK (event IN ('share','mention','reply','comment','collectionAnswer','collectionEdit','collectionReminder','smartCreated','smartUpdated','smartDue')),
+    created_at TEXT NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),
+    grant_actor TEXT,
+    smart_sheet TEXT,
+    smart_preview TEXT,
+    smart_rule TEXT,
+    smart_day INTEGER,
+    form_id TEXT REFERENCES spreadsheet_collections(id) ON DELETE CASCADE,
+    CHECK ((event IN ('collectionAnswer','collectionEdit','collectionReminder')) = (form_id IS NOT NULL)),
+    CHECK ((event IN ('smartCreated','smartUpdated','smartDue')) = (smart_sheet IS NOT NULL)),
+    UNIQUE (recipient, message_id)
+);
+INSERT INTO artifact_notifications(id,recipient,artifact_id,message_id,event,created_at,seen,grant_actor,form_id)
+SELECT id,recipient,artifact_id,message_id,event,created_at,seen,grant_actor,form_id FROM original_notifications;
+UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='original_notifications'),0))
+WHERE name='artifact_notifications';
+DROP TABLE original_notifications;
+CREATE INDEX notification_form ON artifact_notifications(form_id, event, recipient) WHERE form_id IS NOT NULL;
+CREATE INDEX notification_inbox ON artifact_notifications(recipient,id DESC);
+CREATE INDEX notification_unread ON artifact_notifications(recipient,seen,id DESC);
+CREATE INDEX notification_source ON artifact_notifications(artifact_id,recipient);
+
+CREATE TRIGGER notify_new_grant AFTER INSERT ON artifact_collaborators BEGIN
+    INSERT INTO artifact_notifications(recipient,artifact_id,event,created_at)
+    VALUES (NEW.user_id, NEW.artifact_id, 'share', NEW.created_at);
+END;
+
+CREATE TRIGGER notify_changed_grant AFTER UPDATE OF role ON artifact_collaborators
+WHEN OLD.role <> NEW.role BEGIN
+    DELETE FROM artifact_notifications
+        WHERE artifact_id=NEW.artifact_id AND recipient=NEW.user_id AND event='share';
+    INSERT INTO artifact_notifications(recipient,artifact_id,event,created_at)
+        VALUES (NEW.user_id, NEW.artifact_id, 'share', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+END;
+
+CREATE TRIGGER forget_revoked_grant AFTER DELETE ON artifact_collaborators BEGIN
+    DELETE FROM artifact_notifications
+        WHERE artifact_id=OLD.artifact_id AND recipient=OLD.user_id AND event='share';
+END;
+
+-- One delivery per recipient. Mention takes priority over reply. The recipient
+-- must already have access. Replayed message IDs never fire this trigger.
+CREATE TRIGGER notify_review_message AFTER INSERT ON artifact_review_messages BEGIN
+    INSERT INTO artifact_notifications(recipient,artifact_id,message_id,event,created_at)
+    SELECT r.uid,t.artifact_id,NEW.message_id,
+        CASE WHEN r.uid IN (SELECT value FROM json_each(NEW.mentions_json)) THEN 'mention'
+             WHEN EXISTS (SELECT 1 FROM artifact_review_messages m
+                          WHERE m.thread_id=t.thread_id AND m.message_id<>NEW.message_id) THEN 'reply'
+             ELSE 'comment' END, NEW.created_at
+    FROM artifact_review_threads t JOIN artifacts a ON a.id=t.artifact_id
+    JOIN (
+        SELECT value AS uid FROM json_each(NEW.mentions_json)
+        UNION SELECT author_id FROM artifact_review_messages WHERE thread_id=NEW.thread_id
+        UNION SELECT a.owner_id FROM artifacts a JOIN artifact_review_threads t ON a.id=t.artifact_id
+              WHERE t.thread_id=NEW.thread_id
+    ) r
+    WHERE t.thread_id=NEW.thread_id AND r.uid<>NEW.author_id AND
+        (r.uid=a.owner_id OR EXISTS (SELECT 1 FROM artifact_effective_collaborators c
+            WHERE c.artifact_id=t.artifact_id AND c.user_id=r.uid));
+END;
+CREATE TRIGGER remember_grant_actor AFTER INSERT ON artifact_notifications
+WHEN NEW.event='share' AND NEW.grant_actor IS NULL BEGIN
+    UPDATE artifact_notifications SET grant_actor=(
+        SELECT owner_id FROM artifacts WHERE id=NEW.artifact_id
+    ) WHERE id=NEW.id;
+END;
+
+CREATE UNIQUE INDEX notification_smart_daily ON artifact_notifications(
+    artifact_id, smart_sheet, smart_rule, smart_day, recipient
+) WHERE smart_day IS NOT NULL;
+-- Derived from the current Grid head. A single reminder summarizes all matching records for one day.
+CREATE TABLE smart_due (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+    sheet TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    preview TEXT NOT NULL,
+    due INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, sheet, rule, due)
+);
+CREATE INDEX smart_schedule ON smart_due(due);

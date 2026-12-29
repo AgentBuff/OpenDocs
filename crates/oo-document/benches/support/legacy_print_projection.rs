@@ -9,6 +9,8 @@ pub fn legacy_document_print_projection(
 ) -> DocumentPrintProjection {
     let sections = if model.page_semantics.sections.is_empty() {
         vec![DocumentPrintSection {
+            break_type: None,
+            appearance: model.page_semantics.appearance.clone(),
             section_id: None,
             root_block_ids: model.root.clone(),
             page_setup: model.page_setup.clone(),
@@ -40,6 +42,8 @@ pub fn legacy_document_print_projection(
                     })
                     .unwrap_or(model.root.len());
                 DocumentPrintSection {
+                    break_type: section.break_type.clone(),
+                    appearance: model.page_semantics.appearance.clone(),
                     section_id: Some(section.id.clone()),
                     root_block_ids: model.root[start..end].to_vec(),
                     page_setup: section

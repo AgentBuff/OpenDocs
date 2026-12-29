@@ -36,4 +36,16 @@ describe("editing errors and offline synchronization feedback", () => {
     expect(node.textContent).toContain("正在显示本机副本");
     expect(node.querySelector("button")?.textContent).toBe("重试同步");
   });
+  it("never promises a durable copy on storage failure or hides the warning", () => {
+    const node = render({ offline: true, pendingCount: 2, recoveryWarning: "请保持页面打开" });
+    expect(node.textContent).toContain("2 项更改等待同步");
+    expect(node.textContent).toContain("请保持页面打开");
+    expect(node.textContent).not.toMatch(/保存在本机|收起同步提示|下载本地草稿/);
+  });
+  it("stays silent during normal fast online edits so canvases never flash or jump", () => {
+    const savingNode = render({ pendingCount: 1, saving: true, offline: false, error: null });
+    expect(savingNode.innerHTML).toBe("");
+    const queuedNode = render({ pendingCount: 1, saving: false, offline: false, error: null });
+    expect(queuedNode.innerHTML).toBe("");
+  });
 });

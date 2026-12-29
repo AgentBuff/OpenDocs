@@ -4,6 +4,12 @@
 //! 的数据结构。Document 使用 Block Tree；Spreadsheet、Presentation、Mindmap、Whiteboard
 //! 使用各自的模型，避免把所有产品错误地抽象成 Paragraph 或 Block。
 
+mod smart_table;
+pub use smart_table::*;
+mod pivot;
+pub use pivot::*;
+mod whiteboard_cards;
+pub use web_link as whiteboard_web_link;
 mod document_references;
 pub use document_references::*;
 
@@ -25,10 +31,18 @@ pub mod presentation_migration;
 pub mod presentation_v5;
 
 pub use migration::{
-    migrate_artifact_v10_to_v11, migrate_artifact_v11_to_v12, migrate_artifact_v1_to_v3,
-    migrate_artifact_v2_to_v3, migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5,
-    migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8,
-    migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10, ArtifactMigrationError,
+    migrate_artifact_v10_to_v11, migrate_artifact_v11_to_v12, migrate_artifact_v12_to_v13,
+    migrate_artifact_v13_to_v14, migrate_artifact_v14_to_v15, migrate_artifact_v15_to_v16,
+    migrate_artifact_v16_to_v17, migrate_artifact_v17_to_v18, migrate_artifact_v18_to_v19,
+    migrate_artifact_v19_to_v20, migrate_artifact_v1_to_v3, migrate_artifact_v20_to_v21,
+    migrate_artifact_v21_to_v22, migrate_artifact_v22_to_v23, migrate_artifact_v23_to_v24,
+    migrate_artifact_v24_to_v25, migrate_artifact_v25_to_v26, migrate_artifact_v26_to_v27,
+    migrate_artifact_v27_to_v28, migrate_artifact_v28_to_v29, migrate_artifact_v29_to_v30,
+    migrate_artifact_v2_to_v3, migrate_artifact_v30_to_v31, migrate_artifact_v31_to_v32,
+    migrate_artifact_v32_to_v33, migrate_artifact_v33_to_v34, migrate_artifact_v34_to_v35,
+    migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5, migrate_artifact_v5_to_v6,
+    migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8, migrate_artifact_v8_to_v9,
+    migrate_artifact_v9_to_v10, ArtifactMigrationError,
 };
 
 pub type ArtifactId = String;
@@ -37,7 +51,7 @@ pub type ElementId = String;
 pub type AssetId = String;
 
 /// 持久化 schema 版本，与服务端 revision、协同 clock 完全分离。
-pub const CURRENT_SCHEMA_VERSION: u16 = 12;
+pub const CURRENT_SCHEMA_VERSION: u16 = 35;
 
 /// 所有可编辑内容共享的外层信封。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,6 +166,8 @@ pub struct AssetReference {
     pub asset_id: AssetId,
     pub expected_checksum: Option<String>,
     pub expected_content_type: Option<String>,
+    /// An empty list leaves the type unconstrained. Never serialized in a snapshot.
+    pub allowed_content_types: &'static [&'static str],
     pub expected_file_name: Option<String>,
     pub expected_size: Option<u64>,
 }
@@ -162,6 +178,7 @@ impl AssetReference {
             asset_id: asset_id.into(),
             expected_checksum: None,
             expected_content_type: None,
+            allowed_content_types: &[],
             expected_file_name: None,
             expected_size: None,
         }
@@ -185,6 +202,24 @@ impl AssetReferenceSource for DocumentModel {
                     ..AssetReference::by_id(file.asset_id.clone())
                 });
             }
+            if let BlockData::Table(table) = &block.data {
+                references.extend(
+                    table
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.cells)
+                        .flat_map(|cell| &cell.images)
+                        .map(|image| AssetReference {
+                            allowed_content_types: &[
+                                "image/jpeg",
+                                "image/png",
+                                "image/gif",
+                                "image/bmp",
+                            ],
+                            ..AssetReference::by_id(image.asset_id.clone())
+                        }),
+                );
+            }
             if let BlockData::Image(image) = &block.data {
                 references.push(AssetReference::by_id(image.asset_id.clone()));
                 if let Some(original_asset_id) = &image.original_asset_id {
@@ -199,7 +234,14 @@ impl AssetReferenceSource for DocumentModel {
 
 impl AssetReferenceSource for SpreadsheetModel {
     fn asset_references(&self) -> Vec<AssetReference> {
-        Vec::new()
+        self.sheets
+            .iter()
+            .flat_map(|sheet| &sheet.metadata.media)
+            .map(|item| AssetReference {
+                expected_content_type: Some(item.content_type.clone()),
+                ..AssetReference::by_id(&item.target)
+            })
+            .collect()
     }
 }
 
@@ -234,7 +276,33 @@ impl AssetReferenceSource for MindmapModel {
 
 impl AssetReferenceSource for WhiteboardModel {
     fn asset_references(&self) -> Vec<AssetReference> {
-        Vec::new()
+        let mut references = self
+            .elements
+            .iter()
+            .filter_map(|element| {
+                element
+                    .attrs
+                    .get("assetId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(|id| {
+                        let mut reference = AssetReference::by_id(id.to_string());
+                        if element.type_id == "whiteboard.attachment" {
+                            reference.expected_file_name = element
+                                .attrs
+                                .get("fileName")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            reference.expected_size =
+                                element.attrs.get("size").and_then(Value::as_u64);
+                        }
+                        reference
+                    })
+            })
+            .collect::<Vec<_>>();
+        references.sort_by(|left, right| left.asset_id.cmp(&right.asset_id));
+        references
     }
 }
 
@@ -273,12 +341,39 @@ impl DocumentModel {
         lines.join("\n")
     }
 
-    /// 创建一份可立即编辑的空白文档。
+    /// Neutral root for importers and callers supplying their own formatting.
     pub fn empty() -> Self {
+        Self::with_first_paragraph(BlockPresentation::default())
+    }
+
+    /// New editable documents start justified, with single spacing and 3pt
+    /// above and below. Import and deserialization keep their neutral defaults.
+    pub fn blank() -> Self {
+        let mut model = Self::with_first_paragraph(BlockPresentation {
+            align: BlockAlignment::Justify,
+            spacing_before: ParagraphSpacing::Pixels(4.0),
+            spacing_after: ParagraphSpacing::Pixels(4.0),
+            ..BlockPresentation::default()
+        });
+        // Persist the preset only for new documents. Unspecified layouts on
+        // imported and existing documents keep their original fallback.
+        model.page_setup = Some(PageSetup {
+            width: 595.28,
+            height: 841.89,
+            margin_top: 72.0,
+            margin_bottom: 72.0,
+            margin_left: 90.0,
+            margin_right: 90.0,
+            grid: None,
+        });
+        model
+    }
+
+    fn with_first_paragraph(presentation: BlockPresentation) -> Self {
         let block = DocumentBlock {
             id: "block-1".into(),
             kind: DocumentBlockKind::Paragraph,
-            presentation: BlockPresentation::default(),
+            presentation,
             content: Some(RichText::default()),
             children: Vec::new(),
             data: BlockData::None,
@@ -379,6 +474,17 @@ impl DocumentModel {
         by_id: &HashMap<&str, &DocumentBlock>,
     ) -> Result<(), SchemaValidationError> {
         let semantics = &self.page_semantics;
+        if semantics
+            .default_tab_stop_twips
+            .is_some_and(|n| !(1..=31680).contains(&n))
+        {
+            return Err(SchemaValidationError::InvalidValue(
+                "默认制表位必须为 1 到 31680 缇".into(),
+            ));
+        }
+        if let Some(appearance) = &semantics.appearance {
+            appearance.validate()?;
+        }
         unique_ids(
             semantics.sections.iter().map(|section| section.id.as_str()),
             "section",
@@ -444,14 +550,128 @@ impl DocumentModel {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentPageSemantics {
+    /// Distance between automatic tab stops. Absent uses the editor default (21 pt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tab_stop_twips: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<DocumentPageAppearance>,
     pub sections: Vec<DocumentSection>,
     pub footnotes: Vec<DocumentNote>,
     pub endnotes: Vec<DocumentNote>,
 }
 
+/// Whole-document paper settings, independent from per-section geometry
+/// and from server-enforced viewer watermarks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentPageAppearance {
+    pub columns: PageColumns,
+    pub shading: String,
+    pub watermark: Option<DocumentWatermark>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageColumns {
+    Single,
+    Two,
+    Three,
+    Left,
+    Right,
+    Custom(CustomColumns),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomColumns {
+    /// Percentages, with a zero third entry for two-column layouts.
+    pub widths: [u8; 3],
+    pub gap_twips: u16,
+    pub separator: bool,
+}
+
+impl CustomColumns {
+    pub fn valid(self) -> bool {
+        self.widths[0] >= 10
+            && self.widths[1] >= 10
+            && (self.widths[2] == 0 || self.widths[2] >= 10)
+            && self.widths.iter().copied().map(u16::from).sum::<u16>() == 100
+            && self.gap_twips <= 1440
+    }
+}
+
+impl PageColumns {
+    fn validate(self) -> Result<(), SchemaValidationError> {
+        if matches!(self, Self::Custom(settings) if !settings.valid()) {
+            return Err(SchemaValidationError::InvalidValue(
+                "分栏比例或间距无效".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentWatermark {
+    pub text: String,
+    pub density: WatermarkDensity,
+    pub opacity: f64,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WatermarkDensity {
+    Sparse,
+    Dense,
+}
+
+impl DocumentPageAppearance {
+    pub fn validate(&self) -> Result<(), SchemaValidationError> {
+        self.columns.validate()?;
+        let valid_color = |value: &str| value.len() == 7 && is_hex_color(value);
+        if !valid_color(&self.shading) {
+            return Err(SchemaValidationError::InvalidValue(
+                "页面底纹必须为 #RRGGBB".into(),
+            ));
+        }
+        if let Some(mark) = &self.watermark {
+            if mark.text.trim().is_empty()
+                || mark.text.chars().count() > 20
+                || mark
+                    .text
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+                || !valid_color(&mark.color)
+                || !(0.06..=0.35).contains(&mark.opacity)
+            {
+                return Err(SchemaValidationError::InvalidValue(
+                    "文档水印文字、颜色或不透明度无效".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum SectionBreak {
+    NextPage,
+    Continuous,
+    EvenPage,
+    OddPage,
+    NextColumn,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_type: Option<SectionBreak>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<PageColumns>,
     pub id: String,
     pub start_block_id: BlockId,
     #[serde(default)]
@@ -466,6 +686,9 @@ pub struct DocumentSection {
 
 impl DocumentSection {
     fn validate(&self) -> Result<(), SchemaValidationError> {
+        if let Some(columns) = self.columns {
+            columns.validate()?;
+        }
         if let Some(page_setup) = &self.page_setup {
             page_setup.validate()?;
         }
@@ -846,6 +1069,9 @@ fn validate_extension(
             "block {block_id} 的 extension.typeId 必须是 1 到 128 个字符"
         )));
     }
+    if extension.type_id == "oo.control" {
+        extension.prompt_formatting()?;
+    }
     Ok(())
 }
 
@@ -886,6 +1112,7 @@ fn validate_table_payload(table: &TableBlock, block_id: &str) -> Result<(), Sche
         unique_ids(row.cells.iter().map(|cell| cell.id.as_str()), "table cell")?;
         for cell in &row.cells {
             cell.content.validate(block_id)?;
+            cell.validate_images()?;
             cell.style.borders.validate(block_id, &cell.id)?;
             if let Some(style) = &cell.style.default_text_style {
                 style.validate(block_id)?;
@@ -1026,6 +1253,19 @@ pub struct DocumentBlock {
     pub data: BlockData,
 }
 
+impl DocumentBlock {
+    pub fn effective_outline_level(&self) -> Option<u8> {
+        match self.presentation.outline_level {
+            Some(0) => None,
+            Some(level) => Some(level),
+            None => match self.kind {
+                DocumentBlockKind::Heading { level } => Some(level),
+                _ => None,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 pub enum BlockData {
@@ -1052,17 +1292,145 @@ pub struct BlockExtension {
     pub raw: Value,
 }
 
+impl BlockExtension {
+    /// Versioned style metadata for the existing oo.control value. Offsets
+    /// count Unicode scalars. Only inert presentation fields may be filled.
+    pub fn prompt_formatting(&self) -> Result<Option<RichText>, SchemaValidationError> {
+        let Some(runs) = self.raw.get("promptRunsV1") else {
+            return Ok(None);
+        };
+        let invalid = || SchemaValidationError::InvalidValue("格式文本控件的样式或范围无效".into());
+        if self.type_id != "oo.control"
+            || self.raw.get("controlKind").and_then(Value::as_str) != Some("prompt")
+        {
+            return Err(invalid());
+        }
+        let text = self
+            .raw
+            .get("value")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?;
+        let items = runs.as_array().ok_or_else(invalid)?;
+        if items.is_empty() || items.len() > 4096 {
+            return Err(invalid());
+        }
+        for item in items {
+            let style = item
+                .get("style")
+                .and_then(Value::as_object)
+                .ok_or_else(invalid)?;
+            for (key, value) in style {
+                match key.as_str() {
+                    "bold" | "italic" | "underline" | "strikethrough" if value.is_boolean() => {}
+                    "fontFamily"
+                        if value.as_str().is_some_and(|font| {
+                            !font.trim().is_empty()
+                                && font.chars().count() <= 80
+                                && font.chars().all(|c| {
+                                    c.is_ascii_alphanumeric()
+                                        || matches!(c, ' ' | '-' | '_' | '\u{3400}'..='\u{9fff}')
+                                })
+                        }) => {}
+                    "fontSize" if value.as_u64().is_some_and(|n| (8..=96).contains(&n)) => {}
+                    _ => return Err(invalid()),
+                }
+            }
+        }
+        let content = RichText {
+            text: text.into(),
+            runs: serde_json::from_value(runs.clone()).map_err(|_| invalid())?,
+        };
+        content.validate("oo.control")?;
+        Ok(Some(content))
+    }
+}
+
+/// Alignment of different font sizes within a line, independent of paragraph
+/// justification, table-cell alignment and superscript/subscript marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineTextAlignment {
+    Top,
+    Center,
+    Baseline,
+    Bottom,
+    Auto,
+}
+
+/// Multiples and physical measurements have different units and cannot coexist.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum LineHeight {
+    Multiple(f32),
+    Absolute { rule: LineRule, twips: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineRule {
+    Exact,
+    AtLeast,
+}
+
+impl Default for LineHeight {
+    fn default() -> Self {
+        Self::Multiple(1.0)
+    }
+}
+
+impl LineHeight {
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Multiple(m) => (0.1..=10.0).contains(&m),
+            Self::Absolute { twips, .. } => (1..=31680).contains(&twips),
+        }
+    }
+}
+
+/// Physical gaps use CSS pixels. Relative gaps retain their unit across edits.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ParagraphSpacing {
+    Pixels(f32),
+    Relative(SpacingRule),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpacingRule {
+    Auto,
+    LineHundredths(u16),
+}
+
+impl Default for ParagraphSpacing {
+    fn default() -> Self {
+        Self::Pixels(0.)
+    }
+}
+
+impl ParagraphSpacing {
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Pixels(n) => (0.0..=1000.).contains(&n),
+            Self::Relative(SpacingRule::LineHundredths(n)) => n <= 6250,
+            Self::Relative(SpacingRule::Auto) => true,
+        }
+    }
+}
+
 /// Paragraph-level presentation. This is the only place where paragraph formatting is persisted;
 /// content, renderer state and extension data must not be put in a generic map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BlockPresentation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_stops: Vec<ParagraphTabStop>,
     #[serde(default)]
     pub align: BlockAlignment,
     #[serde(default)]
     pub list: Option<ListPresentation>,
     #[serde(default)]
-    pub indent_start: u8,
+    pub indent_start: f32,
     #[serde(default)]
     pub indent_end: f32,
     /// First-line indent in `em` units. Independent from `indentStart` /
@@ -1077,11 +1445,34 @@ pub struct BlockPresentation {
     #[serde(default)]
     pub hanging_indent: f32,
     #[serde(default)]
-    pub spacing_before: f32,
+    pub spacing_before: ParagraphSpacing,
     #[serde(default)]
-    pub spacing_after: f32,
-    #[serde(default = "default_line_height")]
-    pub line_height: f32,
+    pub spacing_after: ParagraphSpacing,
+    #[serde(default)]
+    pub line_height: LineHeight,
+    /// None inherits the block kind, 0 opts out, 1..=9 override navigation depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_next: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widow_control: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contextual_spacing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap_to_grid: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinsoku: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_latin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_space_latin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_space_digits: Option<bool>,
+    /// Absence preserves inheritance. Explicit auto overrides a DOCX style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_alignment: Option<LineTextAlignment>,
+
     #[serde(default)]
     pub named_style: Option<ParagraphStyleRef>,
     /// Force a page break immediately before this block. Renderer maps it to
@@ -1109,13 +1500,25 @@ impl Default for BlockPresentation {
         Self {
             align: BlockAlignment::default(),
             list: None,
-            indent_start: 0,
+            indent_start: 0.0,
             indent_end: 0.0,
             first_line_indent: 0.0,
             hanging_indent: 0.0,
-            spacing_before: 0.0,
-            spacing_after: 0.0,
-            line_height: default_line_height(),
+            spacing_before: ParagraphSpacing::default(),
+            spacing_after: ParagraphSpacing::default(),
+            line_height: LineHeight::default(),
+            outline_level: None,
+            keep_next: None,
+            widow_control: None,
+            tab_stops: Vec::new(),
+            contextual_spacing: None,
+            snap_to_grid: None,
+            kinsoku: None,
+            wrap_latin: None,
+            auto_space_latin: None,
+            auto_space_digits: None,
+            text_alignment: None,
+
             named_style: None,
             page_break_before: false,
             keep_lines: false,
@@ -1124,22 +1527,68 @@ impl Default for BlockPresentation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParagraphTabStop {
+    pub position_twips: u16,
+    pub align: TabAlignment,
+    pub leader: TabLeader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabAlignment {
+    Left,
+    Center,
+    Right,
+    Decimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabLeader {
+    None,
+    Hyphen,
+    Dot,
+    Underscore,
+    MiddleDot,
+    Heavy,
+}
+
 impl BlockPresentation {
     pub(crate) fn validate(&self, block_id: &str) -> Result<(), SchemaValidationError> {
+        if self.tab_stops.len() > 64
+            || self
+                .tab_stops
+                .iter()
+                .any(|s| !(1..=31680).contains(&s.position_twips))
+            || self
+                .tab_stops
+                .windows(2)
+                .any(|p| p[0].position_twips >= p[1].position_twips)
+        {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的制表位位置无效、重复或未按升序排列"
+            )));
+        }
         if let Some(list) = &self.list {
             list.validate(block_id)?;
         }
-        if self.indent_start > 20 {
+        if !(-20.0..=20.0).contains(&self.indent_start)
+            || !(-20.0..=1000.).contains(&self.indent_end)
+        {
             return Err(SchemaValidationError::InvalidValue(format!(
-                "block {block_id} 的 indentStart 必须是 0 到 20 的整数"
+                "block {block_id} 的 indentStart 或 indentEnd 超出缩进范围"
+            )));
+        }
+        if !self.spacing_before.valid() || !self.spacing_after.valid() {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的段前或段后间距无效"
             )));
         }
         for (field, value) in [
-            ("indentEnd", self.indent_end),
             ("firstLineIndent", self.first_line_indent),
             ("hangingIndent", self.hanging_indent),
-            ("spacingBefore", self.spacing_before),
-            ("spacingAfter", self.spacing_after),
         ] {
             if !value.is_finite() || !(0.0..=1_000.0).contains(&value) {
                 return Err(SchemaValidationError::InvalidValue(format!(
@@ -1147,9 +1596,14 @@ impl BlockPresentation {
                 )));
             }
         }
-        if !self.line_height.is_finite() || !(0.1..=10.0).contains(&self.line_height) {
+        if self.outline_level.is_some_and(|l| l > 9) {
             return Err(SchemaValidationError::InvalidValue(format!(
-                "block {block_id} 的 lineHeight 必须在 0.1 到 10 之间"
+                "block {block_id} 的 outlineLevel 必须是 0 到 9 的整数"
+            )));
+        }
+        if !self.line_height.valid() {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的行距应为 0.1 到 10 倍或 1 到 31680 个二十分之一磅"
             )));
         }
         if let Some(named_style) = &self.named_style {
@@ -1157,10 +1611,6 @@ impl BlockPresentation {
         }
         Ok(())
     }
-}
-
-fn default_line_height() -> f32 {
-    1.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1176,13 +1626,79 @@ pub enum BlockAlignment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListPresentation {
+    /// Keep compatible numbering across an intervening non-list sibling.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_previous: bool,
     pub kind: ListKind,
     #[serde(default)]
     pub level: u8,
+    /// Absent for the default solid disc or decimal with a trailing period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker: Option<ListMarker>,
+    /// Per-depth native numbering, independent of literal paragraph text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Box<[ListLevel; 9]>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListMarker {
+    Circle,
+    Square,
+    Diamond,
+    Arrow,
+    Check,
+    Star,
+    Dash,
+    DecimalParen,
+    DecimalParentheses,
+    Chinese,
+    ChineseParentheses,
+    UpperAlpha,
+    LowerAlpha,
+    Circled,
+}
+
+impl ListMarker {
+    pub fn kind(self) -> ListKind {
+        use ListMarker::*;
+        match self {
+            Circle | Square | Diamond | Arrow | Check | Star | Dash => ListKind::Bullet,
+            DecimalParen | DecimalParentheses | Chinese | ChineseParentheses | UpperAlpha
+            | LowerAlpha | Circled => ListKind::Ordered,
+        }
+    }
+}
+
+mod list_levels;
+pub use list_levels::{ListAlignment, ListFormat, ListLevel, ListSuffix};
 impl ListPresentation {
+    pub fn definition(&self) -> Option<&ListLevel> {
+        self.levels.as_ref()?.get(self.level as usize)
+    }
     fn validate(&self, block_id: &str) -> Result<(), SchemaValidationError> {
+        if self.continue_previous && self.kind != ListKind::Ordered {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 仅编号列表可续排"
+            )));
+        }
+        if let Some(levels) = &self.levels {
+            if self.marker.is_some()
+                || self.level > 8
+                || !levels.iter().enumerate().all(|(i, l)| l.valid(i))
+                || (self.kind == ListKind::Bullet
+                    && levels.iter().any(|l| l.format != ListFormat::Bullet))
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "block {block_id} 的 list.levels 无效"
+                )));
+            }
+        }
+        if self.marker.is_some_and(|marker| marker.kind() != self.kind) {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的 list.marker 与列表类型不匹配"
+            )));
+        }
         if self.level > 20 {
             return Err(SchemaValidationError::InvalidValue(format!(
                 "block {block_id} 的 list.level 必须是 0 到 20 的整数"
@@ -1192,7 +1708,7 @@ impl ListPresentation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ListKind {
     Bullet,
@@ -1445,6 +1961,14 @@ impl ImageSize {
     }
 }
 
+/// Side occupied by a square-wrapped image within its text column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImageWrapSide {
+    Left,
+    Right,
+}
+
 /// Placement is deliberately separate from visual transforms such as crop and
 /// flip. These offsets are part of block-flow layout, not a renderer-local
 /// CSS translation. They make a west/north handle change the near edge while
@@ -1452,6 +1976,10 @@ impl ImageSize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImagePlacement {
+    /// Omission keeps an image on its own line. Right-aligned wrapping
+    /// uses the column edge rather than an absolute horizontal position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_side: Option<ImageWrapSide>,
     #[serde(default)]
     pub offset_x: f32,
     #[serde(default)]
@@ -1460,6 +1988,11 @@ pub struct ImagePlacement {
 
 impl ImagePlacement {
     pub fn validate(&self, block_id: &str) -> Result<(), SchemaValidationError> {
+        if self.wrap_side == Some(ImageWrapSide::Right) && self.offset_x != 0. {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "image block {block_id} 右侧环绕须贴齐栏右侧"
+            )));
+        }
         for (axis, value) in [("offsetX", self.offset_x), ("offsetY", self.offset_y)] {
             if !value.is_finite() || !(-8192.0..=8192.0).contains(&value) {
                 return Err(SchemaValidationError::InvalidValue(format!(
@@ -1559,9 +2092,53 @@ pub struct TableRow {
 #[serde(rename_all = "camelCase")]
 pub struct TableCell {
     pub id: String,
+    /// In reading order, one inline drawing per U+FFFC in content.text.
+    /// Without images, U+FFFC in legacy/plain text stays literal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<TableCellImage>,
     pub content: RichText,
     #[serde(default)]
     pub style: TableCellStyle,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TableCellImage {
+    pub asset_id: AssetId,
+    pub alt: String,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+impl TableCell {
+    fn validate_images(&self) -> Result<(), SchemaValidationError> {
+        if self.images.is_empty() {
+            return Ok(());
+        }
+        if self.images.len() > 2000
+            || self.images.len() != self.content.text.matches('\u{fffc}').count()
+        {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "单元格 {} 图片数量或锚点无效",
+                self.id
+            )));
+        }
+        for image in &self.images {
+            if image.asset_id.trim().is_empty()
+                || image.alt.chars().count() > 2048
+                || [image.width, image.height]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| !(1.0..=8192.0).contains(&v))
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "单元格 {} 图片属性无效",
+                    self.id
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Persisted cell-level presentation. Inline text formatting remains in
@@ -1702,7 +2279,9 @@ pub enum DocumentBlockKind {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum KnownDocumentBlockKind {
     Paragraph,
-    Heading { level: u8 },
+    Heading {
+        level: u8,
+    },
     Quote,
     Code,
     Attachment,
@@ -1715,7 +2294,10 @@ enum KnownDocumentBlockKind {
     Columns,
     Column,
     Link,
-    Extension { type_id: String },
+    Extension {
+        #[serde(rename = "typeId")]
+        type_id: String,
+    },
 }
 
 impl Serialize for DocumentBlockKind {
@@ -1836,9 +2418,9 @@ impl From<KnownDocumentBlockKind> for DocumentBlockKind {
 impl DocumentBlockKind {
     fn validate(&self, block_id: &str) -> Result<(), SchemaValidationError> {
         match self {
-            Self::Heading { level } if !(1..=6).contains(level) => {
+            Self::Heading { level } if !(1..=9).contains(level) => {
                 Err(SchemaValidationError::InvalidValue(format!(
-                    "block {block_id} 的 heading level 必须在 1 到 6 之间"
+                    "block {block_id} 的 heading level 必须在 1 到 9 之间"
                 )))
             }
             Self::Extension { type_id } | Self::Unknown { type_id, .. }
@@ -1897,6 +2479,33 @@ pub struct InlineRun {
     pub style: InlineStyle,
 }
 
+/// Render an enclosure around one scalar, or a pair such as a two-digit number.
+/// No decorative symbols are inserted into the source text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CharacterEnclosure {
+    pub shape: EnclosureShape,
+    pub size: EnclosureSize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pair: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnclosureShape {
+    Circle,
+    Square,
+    Triangle,
+    Diamond,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnclosureSize {
+    Shrink,
+    Enlarge,
+}
+
 /// A strict, renderer-independent inline presentation value.
 ///
 /// The wire format deliberately has no free-form `attrs` map.  Future values must use an
@@ -1911,34 +2520,128 @@ pub struct InlineStyle {
     pub italic: bool,
     #[serde(default)]
     pub underline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_style: Option<UnderlineStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<Color>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_strike: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosure: Option<CharacterEnclosure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phonetic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_caps: Option<FontCaps>,
+    /// Extra advance per character, in CSS pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    /// Horizontal glyph scale, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_scale: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap_to_grid: Option<bool>,
     #[serde(default)]
     pub strikethrough: bool,
     #[serde(default)]
     pub font_family: Option<String>,
+    /// Optional Western override. Omission follows the base family, including after edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub western_font_family: Option<String>,
+    /// Document type size in typographic points (1/72 inch), as in DOCX.
     #[serde(default)]
     pub font_size: Option<f32>,
     #[serde(default)]
     pub color: Option<Color>,
     #[serde(default)]
     pub highlight: Option<Color>,
+    /// Character shading is retained underneath a text highlight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<Color>,
     #[serde(default)]
     pub vertical_align: Option<VerticalAlign>,
     #[serde(default)]
     pub link: Option<InlineLink>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnderlineStyle {
+    Solid,
+    Double,
+    Thick,
+    Dotted,
+    Dashed,
+    DotDash,
+    DotDotDash,
+    Wavy,
+    DoubleWavy,
+}
+
+/// A display effect. Source text and scalar offsets stay unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FontCaps {
+    AllCaps,
+    SmallCaps,
+}
+
+pub fn validate_character_metrics(
+    spacing: Option<f32>,
+    scale: Option<u16>,
+) -> Result<(), SchemaValidationError> {
+    if spacing.is_some_and(|v| !(-128.0..=128.0).contains(&v)) {
+        return Err(SchemaValidationError::InvalidValue(
+            "letterSpacing 必须介于 -128 和 128 像素之间".into(),
+        ));
+    }
+    if scale.is_some_and(|v| !(1..=600).contains(&v)) {
+        return Err(SchemaValidationError::InvalidValue(
+            "charScale 必须介于 1 和 600 之间".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A single reading repeated per base character, independent of the text offsets.
+pub fn valid_phonetic(value: &str) -> bool {
+    (1..=24).contains(&value.chars().count())
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\u{feff}')
+}
+
 impl InlineStyle {
     fn validate(&self, block_id: &str) -> Result<(), SchemaValidationError> {
+        validate_character_metrics(self.letter_spacing, self.char_scale)?;
+        if self.phonetic.as_deref().is_some_and(|v| !valid_phonetic(v)) {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的注音无效"
+            )));
+        }
+        if self.double_strike && !self.strikethrough {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的双删除线需要启用删除线"
+            )));
+        }
+        if self
+            .underline_color
+            .as_ref()
+            .is_some_and(|c| !self.underline || !is_valid_color(c.as_str()))
+        {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的下划线颜色无效或未启用下划线"
+            )));
+        }
         if let Some(link) = &self.link {
             link.validate()?;
         }
-        if self
-            .font_family
-            .as_ref()
-            .is_some_and(|value| value.trim().is_empty())
+        if [&self.font_family, &self.western_font_family]
+            .into_iter()
+            .flatten()
+            .any(|value| value.trim().is_empty())
         {
             return Err(SchemaValidationError::InvalidValue(format!(
-                "block {block_id} 的 fontFamily 必须是非空字符串"
+                "block {block_id} 的 fontFamily / westernFontFamily 必须是非空字符串"
             )));
         }
         if self
@@ -1956,6 +2659,15 @@ impl InlineStyle {
         {
             return Err(SchemaValidationError::InvalidValue(format!(
                 "block {block_id} 的 color 必须是合法的 hex/rgb 颜色"
+            )));
+        }
+        if self
+            .shading
+            .as_ref()
+            .is_some_and(|v| !is_valid_color(v.as_str()))
+        {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "block {block_id} 的 shading 必须是合法的 hex/rgb 颜色"
             )));
         }
         if self
@@ -2044,10 +2756,39 @@ pub struct PageSetup {
     pub margin_right: f32,
     pub margin_bottom: f32,
     pub margin_left: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<DocumentGrid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentGrid {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_pitch_twips: Option<u16>,
+    /// Additional character advance, in 1/4096 pt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_space: Option<i32>,
+}
+
+impl DocumentGrid {
+    pub fn is_valid(self) -> bool {
+        (self.line_pitch_twips.is_some() || self.char_space.is_some())
+            && self
+                .line_pitch_twips
+                .is_none_or(|value| (1..=31680).contains(&value))
+            && self
+                .char_space
+                .is_none_or(|value| (-40960..=393216).contains(&value))
+    }
 }
 
 impl PageSetup {
     fn validate(&self) -> Result<(), SchemaValidationError> {
+        if self.grid.is_some_and(|grid| !grid.is_valid()) {
+            return Err(SchemaValidationError::InvalidValue(
+                "pageSetup.grid 网格参数无效".into(),
+            ));
+        }
         let values = [
             ("width", self.width),
             ("height", self.height),
@@ -2101,6 +2842,65 @@ pub struct SpreadsheetModel {
     pub sheets: Vec<SheetModel>,
 }
 
+/// External navigation is limited to absolute HTTP(S) URLs without credentials.
+pub fn web_link(value: &str) -> Option<url::Url> {
+    if value.len() > 8192
+        || value.contains('\\')
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let (scheme, rest) = value.split_once("://")?;
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") || rest.starts_with('/') {
+        return None;
+    }
+    let parsed = url::Url::parse(value).ok()?;
+    (parsed.has_host() && parsed.username().is_empty() && parsed.password().is_none())
+        .then_some(parsed)
+}
+
+/// Reserved XLSX cell extension. The displayed content stays in value/formula.
+pub const CELL_HYPERLINK: &str = "hyperlink";
+
+pub const CELL_INTERNAL_LINK: &str = "internalLink";
+pub const CELL_LINK_TOOLTIP: &str = "linkTooltip";
+
+/// Keep screen tips on one line and use the same UTF-16 budget as the browser.
+pub fn valid_link_tooltip(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.encode_utf16().count() <= 255
+        && !value.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}' | '\u{2028}' | '\u{2029}')
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SheetLink {
+    pub sheet_id: String,
+    pub range: GridRange,
+}
+
+impl CellModel {
+    pub fn link_tooltip(&self) -> Option<&str> {
+        self.attrs
+            .get(CELL_LINK_TOOLTIP)?
+            .as_str()
+            .filter(|text| valid_link_tooltip(text))
+    }
+
+    pub fn internal_link(&self) -> Option<SheetLink> {
+        serde_json::from_value(self.attrs.get(CELL_INTERNAL_LINK)?.clone()).ok()
+    }
+
+    pub fn hyperlink(&self) -> Option<&str> {
+        self.attrs
+            .get(CELL_HYPERLINK)?
+            .as_str()
+            .filter(|url| web_link(url).is_some())
+    }
+}
+
 impl SpreadsheetModel {
     fn validate(&self) -> Result<(), SchemaValidationError> {
         unique_ids(self.sheets.iter().map(|sheet| sheet.id.as_str()), "sheet")?;
@@ -2133,6 +2933,8 @@ impl SpreadsheetModel {
             named.range.validate(&named.sheet_id)?;
         }
         for sheet in &self.sheets {
+            pivot::validate(sheet, &self.sheets)?;
+            smart_table::validate(sheet)?;
             if sheet.name.trim().is_empty() {
                 return Err(SchemaValidationError::InvalidValue(format!(
                     "sheet {} 名称不能为空",
@@ -2141,6 +2943,37 @@ impl SpreadsheetModel {
             }
             let mut cells = HashSet::new();
             for cell in &sheet.cells {
+                if cell.attrs.contains_key(CELL_LINK_TOOLTIP)
+                    && (cell.link_tooltip().is_none()
+                        || !(cell.attrs.contains_key(CELL_HYPERLINK)
+                            || cell.attrs.contains_key(CELL_INTERNAL_LINK)))
+                {
+                    return Err(SchemaValidationError::InvalidValue(format!(
+                        "sheet {} 的 cell ({}, {}) 链接提示无效",
+                        sheet.id, cell.row, cell.column
+                    )));
+                }
+                if cell.attrs.contains_key(CELL_HYPERLINK) && cell.hyperlink().is_none() {
+                    return Err(SchemaValidationError::InvalidValue(format!(
+                        "sheet {} 的 cell ({}, {}) 网页链接无效",
+                        sheet.id, cell.row, cell.column
+                    )));
+                }
+                if cell.attrs.contains_key(CELL_INTERNAL_LINK) {
+                    let valid = !cell.attrs.contains_key(CELL_HYPERLINK)
+                        && cell.internal_link().is_some_and(|link| {
+                            self.sheets.iter().any(|s| s.id == link.sheet_id)
+                                && link.range.validate(&link.sheet_id).is_ok()
+                                && link.range.end_row < 1_048_576
+                                && link.range.end_column < 16_384
+                        });
+                    if !valid {
+                        return Err(SchemaValidationError::InvalidValue(format!(
+                            "sheet {} 的 cell ({}, {}) 表内链接无效",
+                            sheet.id, cell.row, cell.column
+                        )));
+                    }
+                }
                 if !cells.insert((cell.row, cell.column)) {
                     return Err(SchemaValidationError::InvalidValue(format!(
                         "sheet {} 的 cell ({}, {}) 重复",
@@ -2222,11 +3055,57 @@ pub struct SheetRowLayout {
     pub hidden: bool,
 }
 
+/// A chart references its owning sheet's live cells. Calculated values and
+/// renderer output are projections and are never written into the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpreadsheetChart {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub chart_type: SpreadsheetChartType,
+    pub range: GridRange,
+    pub series_in_rows: bool,
+    pub show_legend: bool,
+    pub show_data_labels: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<SpreadsheetChartFrame>,
+}
+
+/// Absolute worksheet coordinates in CSS pixels at 100% zoom. Independent
+/// of data range edits, row heights, column widths and the viewer's scroll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpreadsheetChartFrame {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpreadsheetChartType {
+    Column,
+    Bar,
+    Line,
+    Area,
+    Pie,
+    Donut,
+    Scatter,
+}
+
 /// Worksheet metadata and data-management rules. Rules are typed so adapters can report loss
 /// explicitly instead of putting opaque renderer flags into `CellModel.attrs`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_table: Option<SmartTable>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pivots: Vec<SpreadsheetPivot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<SpreadsheetChart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_layout: Vec<SheetRowLayout>,
     #[serde(default)]
@@ -2274,6 +3153,76 @@ impl SheetMetadata {
                 "sheet {} freeze pane 超出 worksheet 边界",
                 sheet_id
             )));
+        }
+        unique_ids(
+            self.charts.iter().map(|chart| chart.id.as_str()),
+            "spreadsheet chart",
+        )?;
+        unique_ids(
+            self.media.iter().map(|item| item.id.as_str()),
+            "spreadsheet media",
+        )?;
+        let mut occupied = HashSet::new();
+        for item in &self.media {
+            let r = item.anchor;
+            r.validate(sheet_id)?;
+            let single = item.relationship != SheetMediaKind::FloatingImage;
+            if single
+                && self.merged_ranges.iter().any(|m| {
+                    (m.start_row..=m.end_row).contains(&r.start_row)
+                        && (m.start_column..=m.end_column).contains(&r.start_column)
+                        && (m.start_row, m.start_column) != (r.start_row, r.start_column)
+                })
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} 的合并区域会遮住图片或附件，请先移动到左上角"
+                )));
+            }
+            if item.target.is_empty()
+                || item.target.len() > 128
+                || !item
+                    .target
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || item.content_type.trim().is_empty()
+                || item.content_type.len() > 255
+                || item.content_type.chars().any(char::is_control)
+                || (item.relationship != SheetMediaKind::Attachment
+                    && !matches!(
+                        item.content_type.as_str(),
+                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                    ))
+                || r.end_row >= 1_048_576
+                || r.end_column >= 16_384
+                || single
+                    && (r.start_row != r.end_row
+                        || r.start_column != r.end_column
+                        || !occupied.insert((r.start_row, r.start_column)))
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} 的图片或附件引用、格式或位置无效"
+                )));
+            }
+        }
+        for chart in &self.charts {
+            chart.range.validate(sheet_id)?;
+            if chart.frame.is_some_and(|frame| {
+                frame.x > 16_000_000
+                    || frame.y > 32_000_000
+                    || !(200..=4096).contains(&frame.width)
+                    || !(128..=4096).contains(&frame.height)
+            }) {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {} 图表位置或尺寸超出边界",
+                    sheet_id
+                )));
+            }
+            if chart.range.end_row >= 1_048_576 || chart.range.end_column >= 16_384 {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {} 图表数据区域超出工作表边界",
+                    sheet_id
+                )));
+            }
         }
         for range in &self.merged_ranges {
             range.validate(sheet_id)?;
@@ -2570,10 +3519,19 @@ pub struct AlignmentStyle {
 #[serde(rename_all = "camelCase")]
 pub struct SheetMedia {
     pub id: String,
-    pub relationship: String,
+    pub relationship: SheetMediaKind,
     pub content_type: String,
+    /// Stable id of a resource owned by this artifact, never a URL or a path.
     pub target: String,
     pub anchor: GridRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SheetMediaKind {
+    CellImage,
+    FloatingImage,
+    Attachment,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3324,12 +4282,117 @@ pub struct WhiteboardModel {
     pub camera: Camera,
 }
 
+/// A sheet of paper or a pool is a frame in the scene, never a second graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum DiagramFrame {
+    Page { grid: DiagramGrid },
+    Pool { vertical: bool, lanes: Vec<String> },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagramGrid {
+    None,
+    Dots,
+    Squares,
+}
+
+impl SceneElement {
+    pub fn diagram_frame(&self) -> Result<Option<DiagramFrame>, SchemaValidationError> {
+        if self.type_id != "whiteboard.frame" {
+            return Ok(None);
+        }
+        let Some(raw) = self.attrs.get("diagram") else {
+            return Ok(None);
+        };
+        let invalid = || SchemaValidationError::InvalidValue("流程图页面或泳道设置无效".into());
+        let frame: DiagramFrame = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
+        let t = &self.transform;
+        if !(180.0..=8192.0).contains(&t.width)
+            || !(128.0..=8192.0).contains(&t.height)
+            || t.rotation != 0.0
+        {
+            return Err(invalid());
+        }
+        if let DiagramFrame::Pool { vertical, lanes } = &frame {
+            if !(1..=32).contains(&lanes.len())
+                || lanes
+                    .iter()
+                    .any(|name| name.trim().is_empty() || name.chars().count() > 48)
+                || (if *vertical { t.width } else { t.height }) < 48.0 * lanes.len() as f32
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Some(frame))
+    }
+}
+
 impl WhiteboardModel {
+    /// A PDF is an immutable, paginated source. Its annotations live in reviews.
+    pub fn pdf_pages(&self) -> Option<u64> {
+        let [item] = self.elements.as_slice() else {
+            return None;
+        };
+        if item.type_id != "whiteboard.pdf" || !item.children.is_empty() {
+            return None;
+        }
+        item.attrs
+            .get("pages")?
+            .as_u64()
+            .filter(|n| (1..=2000).contains(n))
+    }
+
     /// Validate a whiteboard snapshot without taking ownership or cloning scene elements. The
     /// runtime engines use this borrowed boundary after live mutations and before committing a
     /// revision.
     pub fn validate(&self) -> Result<(), SchemaValidationError> {
         validate_scene_elements(&self.elements, "whiteboard")?;
+        if self.elements.iter().any(|e| e.type_id == "whiteboard.pdf") && self.pdf_pages().is_none()
+        {
+            return Err(SchemaValidationError::InvalidValue(
+                "PDF 页面信息无效".into(),
+            ));
+        }
+        let topics: HashSet<_> = self
+            .elements
+            .iter()
+            .filter(|el| el.type_id == "whiteboard.topic")
+            .map(|el| el.id.as_str())
+            .collect();
+        for element in &self.elements {
+            whiteboard_cards::validate_card(element)?;
+            element.diagram_frame()?;
+            if element.type_id == "whiteboard.shape"
+                && element
+                    .attrs
+                    .get("textInset")
+                    .is_some_and(|v| !v.as_f64().is_some_and(|n| (0.0..=64.0).contains(&n)))
+            {
+                return Err(SchemaValidationError::InvalidValue(
+                    "图形文字边距无效".into(),
+                ));
+            }
+            let topic = element.type_id == "whiteboard.topic";
+            if element
+                .children
+                .iter()
+                .any(|id| topics.contains(id.as_str()) != topic)
+            {
+                return Err(SchemaValidationError::InvalidValue(
+                    "白板脑图分支只能连接脑图节点".into(),
+                ));
+            }
+            if topic
+                && (!element.attrs.get("text").is_some_and(Value::is_string)
+                    || element.attrs.get("locked").is_some_and(|v| !v.is_boolean())
+                    || element.attrs.keys().any(|k| k != "text" && k != "locked"))
+            {
+                return Err(SchemaValidationError::InvalidValue(
+                    "白板脑图节点属性无效".into(),
+                ));
+            }
+        }
         if !self.camera.x.is_finite()
             || !self.camera.y.is_finite()
             || !self.camera.scale.is_finite()
@@ -3588,6 +4651,13 @@ pub enum SchemaValidationError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_document_margins_do_not_change_unspecified_layouts() {
+        let page = super::DocumentModel::blank().page_setup.unwrap();
+        assert_eq!((page.margin_left, page.margin_right), (90., 90.));
+        assert_eq!((page.margin_top, page.margin_bottom), (72., 72.));
+        assert!(super::DocumentModel::empty().page_setup.is_none());
+    }
     use super::*;
 
     #[test]
@@ -3720,6 +4790,8 @@ mod tests {
     fn document_page_semantics_validate_section_order_and_note_anchors() {
         let mut document = DocumentModel::empty();
         document.page_semantics.sections.push(DocumentSection {
+            break_type: None,
+            columns: None,
             id: "section-1".into(),
             start_block_id: "block-1".into(),
             page_setup: None,
@@ -3875,6 +4947,7 @@ mod tests {
                 margin_top: 100.0,
                 margin_right: 60.0,
                 margin_bottom: 0.0,
+                grid: None,
                 margin_left: 0.0,
             }),
             ..DocumentModel::default()
@@ -4008,6 +5081,7 @@ mod tests {
                     height: None,
                     cells: vec![
                         TableCell {
+                            images: Vec::new(),
                             id: "cell-1".into(),
                             content: RichText {
                                 text: "A".into(),
@@ -4016,6 +5090,7 @@ mod tests {
                             style: TableCellStyle::default(),
                         },
                         TableCell {
+                            images: Vec::new(),
                             id: "cell-2".into(),
                             content: RichText {
                                 text: "B".into(),
@@ -4251,6 +5326,60 @@ mod tests {
             document.validate(),
             Err(SchemaValidationError::InvalidValue(message)) if message.contains("indentWidth")
         ));
+    }
+
+    #[test]
+    fn spreadsheet_chart_schema_is_typed_and_validates_local_ids_and_grid_bounds() {
+        let chart = serde_json::json!({"id":"sales", "title":"销售", "type":"column",
+            "range":{"startRow":0,"endRow":3,"startColumn":0,"endColumn":1},
+            "seriesInRows":false, "showLegend":true, "showDataLabels":false});
+        let parsed: SpreadsheetChart = serde_json::from_value(chart.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), chart);
+        let mut metadata = SheetMetadata::default();
+        assert!(serde_json::to_value(&metadata)
+            .unwrap()
+            .get("charts")
+            .is_none());
+        metadata.charts.push(parsed.clone());
+        metadata.validate("s").unwrap();
+        metadata.charts.push(parsed);
+        assert!(metadata.validate("s").is_err());
+        metadata.charts.pop();
+        let frame = SpreadsheetChartFrame {
+            x: 320,
+            y: 24,
+            width: 416,
+            height: 256,
+        };
+        metadata.charts[0].frame = Some(frame);
+        metadata.validate("s").unwrap();
+        for bad in [
+            SpreadsheetChartFrame {
+                x: 16_000_001,
+                ..frame
+            },
+            SpreadsheetChartFrame {
+                y: 32_000_001,
+                ..frame
+            },
+            SpreadsheetChartFrame {
+                width: 199,
+                ..frame
+            },
+            SpreadsheetChartFrame {
+                height: 4097,
+                ..frame
+            },
+        ] {
+            metadata.charts[0].frame = Some(bad);
+            assert!(metadata.validate("s").is_err());
+        }
+        metadata.charts[0].frame = None;
+        metadata.charts[0].range.end_column = 16_384;
+        assert!(metadata.validate("s").is_err());
+        let mut invalid = chart;
+        invalid["type"] = serde_json::json!("unsupported");
+        assert!(serde_json::from_value::<SpreadsheetChart>(invalid).is_err());
     }
 
     #[test]

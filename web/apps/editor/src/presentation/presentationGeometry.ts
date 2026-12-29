@@ -94,6 +94,13 @@ export function nodeStyle(
   };
 }
 
+export function slideBackgroundCss(background: unknown): string | null {
+  if (!background || typeof background !== "object") return null;
+  const candidate = background as { type?: string; value?: ColorRef };
+  if (candidate.type !== "solid") return null;
+  return colorCss(candidate.value);
+}
+
 export function paintColor(paint: unknown): string | null {
   if (!paint || typeof paint !== "object") return null;
   const candidate = paint as { type?: string; value?: ColorRef };
@@ -118,4 +125,30 @@ export function colorCss(color: ColorRef | undefined | null): string | null {
     followedHyperlink: "#7c4ec2",
   };
   return themes[color.value];
+}
+
+export function presentationSlideOrder<T extends { id: string; orderKey: string }>(slides: readonly T[]): T[] {
+  return [...slides].sort((a, b) => a.orderKey.localeCompare(b.orderKey) || a.id.localeCompare(b.id));
+}
+
+// Scene nodes carry an orderKey local to their parent. Paint a group as a contiguous subtree.
+export function presentationPaintOrder(nodes: readonly PresentationV5Node[]): PresentationV5Node[] {
+  const children = new Map<string | null, PresentationV5Node[]>();
+  for (const node of nodes) {
+    const siblings = children.get(node.parentId) ?? [];
+    siblings.push(node);
+    children.set(node.parentId, siblings);
+  }
+  for (const siblings of children.values()) {
+    siblings.sort((a, b) => a.orderKey < b.orderKey ? 1 : a.orderKey > b.orderKey ? -1 : 0);
+  }
+  const pending = children.get(null) ?? [];
+  const result: PresentationV5Node[] = [];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!node.visible) continue;
+    result.push(node);
+    for (const child of children.get(node.id) ?? []) pending.push(child);
+  }
+  return result;
 }

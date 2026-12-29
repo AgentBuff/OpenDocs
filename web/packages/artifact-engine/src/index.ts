@@ -1,10 +1,13 @@
 /** Transport adapter for the canonical Rust engines, with no JS command interpreter. */
-import { parseSnapshot, parseCommitResult, type SnapshotEnvelope, type CommandRecord, type Invalidation } from "@open-office/schema/artifact";
+import { parseSnapshot, parseCommitResult, type SnapshotEnvelope, type SheetLink, type PivotFields, type CommandRecord, type Invalidation } from "@open-office/schema/artifact";
 import { parseSpreadsheetGridProjection, type SpreadsheetProjectionRequest, type SpreadsheetGridProjection } from "@open-office/schema/api";
 import { loadWasmMindmapEngine } from "@open-office/mindmap-engine";
 
+type ManualProjection = import("../wasm/oo_artifact_wasm.js").ManualSpreadsheetProjection;
 interface ArtifactEngineBinding {
+  ManualSpreadsheetProjection: new (snapshot: string) => ManualProjection;
   applyCommands(snapshotJson: string, commandsJson: string): string;
+  previewPivot(snapshotJson: string, requestJson: string): string;
   projectSpreadsheet(snapshotJson: string, requestJson: string): string;
 }
 export interface ArtifactEngineChangeSet { revision: number; invalidation: Invalidation; mutations: unknown[]; }
@@ -50,7 +53,52 @@ export async function applyArtifactCommands(snapshot: SnapshotEnvelope, commands
   return result(JSON.parse(binding.applyCommands(JSON.stringify(validated), JSON.stringify(records))), validated);
 }
 
+export interface PivotPreview {
+  matchedRecords: number;
+  subtotalRows: number[];
+  subtotalColumns: number[];
+  headers: string[];
+  records: number;
+  fields: PivotFields;
+  choices: string[];
+  rows: (string | number)[][];
+  issue: string | null;
+}
+
+export async function previewPivot(snapshot: SnapshotEnvelope, source: SheetLink, fields?: PivotFields): Promise<PivotPreview> {
+  const binding = await loadArtifactEngine();
+  return JSON.parse(binding.previewPivot(JSON.stringify(snapshot), JSON.stringify({ source, fields }))) as PivotPreview;
+}
+
 export async function projectSpreadsheet(snapshot: SnapshotEnvelope, request: SpreadsheetProjectionRequest): Promise<SpreadsheetGridProjection> {
   const binding = await loadArtifactEngine();
   return parseSpreadsheetGridProjection(JSON.parse(binding.projectSpreadsheet(JSON.stringify(parseSnapshot(snapshot)), JSON.stringify(request))));
+}
+
+/** Bind each immutable snapshot to its own Rust projection. Keeping the
+ * previous result across edits is local to a single manual calculation session.
+ * A late viewport request uses its original handle, never the next revision. */
+export function createManualSpreadsheetProjector() {
+  const handles = new WeakMap<SnapshotEnvelope, Promise<ManualProjection>>();
+  let latest: Promise<ManualProjection> | undefined;
+  function prepare(snapshot: SnapshotEnvelope): Promise<ManualProjection> {
+    const existing = handles.get(snapshot);
+    if (existing) return existing;
+    const previous = latest;
+    const handle = loadArtifactEngine().then(async binding => {
+      const prior = await previous?.catch(() => undefined);
+      const input = JSON.stringify(parseSnapshot(snapshot));
+      return prior ? prior.advance(input) : new binding.ManualSpreadsheetProjection(input);
+    });
+    handles.set(snapshot, handle);
+    latest = handle;
+    return handle;
+  }
+  return {
+    prepare,
+    async project(snapshot: SnapshotEnvelope, request: SpreadsheetProjectionRequest): Promise<SpreadsheetGridProjection> {
+      const handle = await prepare(snapshot);
+      return parseSpreadsheetGridProjection(JSON.parse(handle.project(JSON.stringify(request))));
+    },
+  };
 }

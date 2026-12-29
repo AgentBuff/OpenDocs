@@ -159,6 +159,10 @@ export class OpenOfficeSdk {
     return this.api.presentationPresence(artifactId);
   }
 
+  setPresentationSlideLock(artifactId: string, sessionId: string, slideId: string | null): Promise<void> {
+    return this.api.setPresentationSlideLock(artifactId, sessionId, slideId);
+  }
+
   updatePresentationPresence(artifactId: string, sessionId: string, update: PresentationPresenceUpdate): Promise<void> {
     return this.api.updatePresentationPresence(artifactId, sessionId, update);
   }

@@ -1,0 +1,18 @@
+.ss-review-preview {
+  position: fixed; z-index: 48; box-sizing: border-box;
+  width: min(300px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto;
+  padding: 10px 14px; border: 1px solid var(--oo-color-border); border-radius: 12px;
+  background: var(--oo-color-surface-raised); box-shadow: var(--oo-shadow-popover);
+  font: 13px/1.55 system-ui, sans-serif; color: var(--oo-color-text); user-select: text;
+}
+.ss-review-preview :is(header, footer) { display: flex; align-items: center; gap: 5px; color: var(--oo-color-text-secondary); font-size: 12px; }
+.ss-review-preview header { margin-bottom: 8px; }
+.ss-review-preview header strong { margin-right: auto; color: var(--oo-color-text); }
+.ss-review-preview footer { justify-content: space-between; border-top: 1px solid var(--oo-color-border); padding-top: 7px; }
+.ss-review-preview button { font: inherit; color: inherit; border: 0; border-radius: 6px; cursor: pointer; background: transparent; }
+.ss-review-preview header button { width: 26px; height: 26px; line-height: 1; font-size: 19px; }
+.ss-review-preview footer button { padding: 4px 8px; font-size: 13px; color: var(--oo-color-accent); font-weight: 600; }
+.ss-review-preview button:hover { background: var(--oo-color-surface-hover); }
+.ss-review-preview b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ss-review-preview p { margin: 3px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.ss-review-preview .ss-review-preview__reply { -webkit-line-clamp: 2; color: var(--oo-color-text-secondary); font-size: 12px; }

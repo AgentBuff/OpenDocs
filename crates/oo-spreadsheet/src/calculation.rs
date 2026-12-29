@@ -1,9 +1,8 @@
 //! Pure spreadsheet formula calculation as a derived projection.
 //!
 //! This module reads a validated [`SpreadsheetModel`] and never writes a calculated value back
-//! to a canonical cell.  The first evaluator deliberately has a small, explicit grammar: numeric
-//! constants, cell references, parentheses and `+ - * /`.  Functions, ranges, external workbook
-//! references, cycles and unknown references are rejected instead of being guessed.
+//! to a canonical cell. IMPORTRANGE can only use caller-supplied, authorized data.
+pub mod imports;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -53,6 +52,7 @@ pub enum SpreadsheetFunctionCategory {
     DateTime,
     Lookup,
     Financial,
+    Info,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -150,6 +150,16 @@ pub fn spreadsheet_function_catalog() -> &'static [SpreadsheetFunctionDescriptor
         },
         SpreadsheetFunctionDescriptor {
             name: "OR",
+            category: C::Logic,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "TRUE",
+            category: C::Logic,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "FALSE",
             category: C::Logic,
             volatile: false,
         },
@@ -358,6 +368,263 @@ pub fn spreadsheet_function_catalog() -> &'static [SpreadsheetFunctionDescriptor
             category: C::Financial,
             volatile: false,
         },
+        // ---- 扩展统计与条件聚合 ----
+        SpreadsheetFunctionDescriptor {
+            name: "COUNTIFS",
+            category: C::Statistics,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SUMIFS",
+            category: C::Statistics,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "AVERAGEIFS",
+            category: C::Statistics,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "COUNTBLANK",
+            category: C::Statistics,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SUMPRODUCT",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "PRODUCT",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "RANK",
+            category: C::Statistics,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "STDEV.P",
+            category: C::Statistics,
+            volatile: false,
+        },
+        // ---- 扩展逻辑 ----
+        SpreadsheetFunctionDescriptor {
+            name: "IFS",
+            category: C::Logic,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "IFNA",
+            category: C::Logic,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SWITCH",
+            category: C::Logic,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "XOR",
+            category: C::Logic,
+            volatile: false,
+        },
+        // ---- 扩展文本 ----
+        SpreadsheetFunctionDescriptor {
+            name: "CONCATENATE",
+            category: C::Text,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "PROPER",
+            category: C::Text,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "REPT",
+            category: C::Text,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "VALUE",
+            category: C::Text,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "TEXT",
+            category: C::Text,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "T",
+            category: C::Text,
+            volatile: false,
+        },
+        // ---- 扩展日期与时间 ----
+        SpreadsheetFunctionDescriptor {
+            name: "EDATE",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "EOMONTH",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "DATEDIF",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "WEEKDAY",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "DAYS",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "NETWORKDAYS",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "TIME",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "HOUR",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "MINUTE",
+            category: C::DateTime,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SECOND",
+            category: C::DateTime,
+            volatile: false,
+        },
+        // ---- 扩展数学 ----
+        SpreadsheetFunctionDescriptor {
+            name: "PI",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "LN",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "LOG",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "LOG10",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "EXP",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SIGN",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "TRUNC",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "EVEN",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ODD",
+            category: C::Math,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "MROUND",
+            category: C::Math,
+            volatile: false,
+        },
+        // ---- 信息判断 ----
+        SpreadsheetFunctionDescriptor {
+            name: "ISBLANK",
+            category: C::Info,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ISNUMBER",
+            category: C::Info,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ISTEXT",
+            category: C::Info,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ISERROR",
+            category: C::Info,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ISNA",
+            category: C::Info,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ISLOGICAL",
+            category: C::Info,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "IMPORTRANGE",
+            category: C::Lookup,
+            volatile: false,
+        },
+        // ---- 扩展查找与引用 ----
+        SpreadsheetFunctionDescriptor {
+            name: "ROW",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "COLUMN",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "ROWS",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "COLUMNS",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "CHOOSE",
+            category: C::Lookup,
+            volatile: false,
+        },
     ];
     FUNCTIONS
 }
@@ -367,6 +634,7 @@ pub fn spreadsheet_function_catalog() -> &'static [SpreadsheetFunctionDescriptor
 pub enum FormulaErrorCode {
     Cycle,
     UnknownReference,
+    InvalidReference,
     UnknownSheet,
     Syntax,
     UnsupportedFunction,
@@ -452,7 +720,51 @@ pub fn calculate_targets_with_errors(
     model: &SpreadsheetModel,
     targets: &[CellAddress],
 ) -> Result<CalculationResult, FormulaCalculationError> {
+    calculate_targets_using(model, targets, None)
+}
+
+/// Session-only formula results, never serialized into a cell or its attributes.
+/// Capture every formula, including offscreen sheets, so scrolling cannot change
+/// which values are frozen. Literals continue to come from the live snapshot.
+#[derive(Default)]
+pub(crate) struct CalculationContext {
+    imports: imports::Bindings,
+    formulas: BTreeMap<CellAddress, (String, Result<CalculatedValue, FormulaCalculationError>)>,
+}
+
+impl CalculationContext {
+    pub(crate) fn capture(
+        model: &SpreadsheetModel,
+        previous: Option<&Self>,
+    ) -> Result<Self, FormulaCalculationError> {
+        let mut calculator = Calculator::new(model)?;
+        calculator.context = previous;
+        let mut cache = Self::default();
+        for sheet in &model.sheets {
+            for cell in &sheet.cells {
+                let Some(formula) = &cell.formula else {
+                    continue;
+                };
+                let address = CellAddress {
+                    sheet_id: sheet.id.clone(),
+                    row: cell.row,
+                    column: cell.column,
+                };
+                let value = calculator.evaluate_cell(&address);
+                cache.formulas.insert(address, (formula.clone(), value));
+            }
+        }
+        Ok(cache)
+    }
+}
+
+pub(crate) fn calculate_targets_using(
+    model: &SpreadsheetModel,
+    targets: &[CellAddress],
+    context: Option<&CalculationContext>,
+) -> Result<CalculationResult, FormulaCalculationError> {
     let mut calculator = Calculator::new(model)?;
+    calculator.context = context;
     let mut values = BTreeMap::new();
     for address in targets {
         if values.contains_key(address) {
@@ -467,11 +779,61 @@ pub fn calculate_targets_with_errors(
     Ok(CalculationResult { values })
 }
 
+/// Evaluates a transient formula (such as a conditional formatting predicate)
+/// against a validated workbook snapshot without mutating any cell.
+pub(crate) fn evaluate_formula_predicate(
+    model: &SpreadsheetModel,
+    address: &CellAddress,
+    formula: &str,
+    context: Option<&CalculationContext>,
+) -> bool {
+    let Ok(mut calculator) = Calculator::new(model) else {
+        return false;
+    };
+    calculator.context = context;
+    calculator.predicate(address, formula)
+}
+
+fn parse_predicate(address: &CellAddress, formula: &str) -> Result<Expr, FormulaCalculationError> {
+    let trimmed = formula.trim();
+    let normalized = if trimmed.starts_with('=') {
+        trimmed.to_owned()
+    } else {
+        format!("={trimmed}")
+    };
+    Parser::new(&normalized).parse(address)
+}
+
+pub(super) fn validate_predicate(
+    address: &CellAddress,
+    formula: &str,
+) -> Result<(), FormulaCalculationError> {
+    parse_predicate(address, formula).map(|_| ())
+}
+
+impl Calculator<'_> {
+    pub(super) fn predicate(&mut self, address: &CellAddress, formula: &str) -> bool {
+        parse_predicate(address, formula)
+            .and_then(|expr| self.evaluate_expression(address, &expr))
+            .is_ok_and(|value| is_truthy_value(&value))
+    }
+}
+
+impl FormulaErrorCode {
+    pub(crate) fn display_text(&self) -> String {
+        match self {
+            Self::InvalidReference => "#REF!".into(),
+            _ => format!("#{self:?}"),
+        }
+    }
+}
+
 impl CalculatedValue {
     fn from_error(error: &FormulaCalculationError) -> Self {
         let code = match error {
             FormulaCalculationError::Cycle { .. } => FormulaErrorCode::Cycle,
             FormulaCalculationError::UnknownReference { .. } => FormulaErrorCode::UnknownReference,
+            FormulaCalculationError::InvalidReference { .. } => FormulaErrorCode::InvalidReference,
             FormulaCalculationError::UnknownSheet { .. } => FormulaErrorCode::UnknownSheet,
             FormulaCalculationError::Syntax { .. } => FormulaErrorCode::Syntax,
             FormulaCalculationError::UnsupportedFunction { .. } => {
@@ -511,6 +873,8 @@ pub enum FormulaCalculationError {
     UnsupportedExternalWorkbook { cell: CellAddress },
     #[error("公式 {cell:?} 引用了未知工作表：{sheet}")]
     UnknownSheet { cell: CellAddress, sheet: String },
+    #[error("公式 {cell:?} 的单元格引用已失效（#REF!）")]
+    InvalidReference { cell: CellAddress },
     #[error("公式 {cell:?} 引用了未知单元格：{reference:?}")]
     UnknownReference {
         cell: CellAddress,
@@ -537,7 +901,40 @@ enum VisitState {
     Done,
 }
 
-struct Calculator<'a> {
+/// A row-major view over either a sparse local range or a bounded external
+/// result. Local lookups stay lazy and do not materialize whole columns.
+struct Matrix<'a> {
+    width: u32,
+    height: u32,
+    source: MatrixSource<'a>,
+}
+enum MatrixSource<'a> {
+    Local(CellAddress),
+    Values(&'a [CalculatedValue]),
+}
+impl Matrix<'_> {
+    fn read(
+        &self,
+        calc: &mut Calculator,
+        row: u32,
+        column: u32,
+    ) -> Result<CalculatedValue, FormulaCalculationError> {
+        debug_assert!(row < self.height && column < self.width);
+        match &self.source {
+            MatrixSource::Local(origin) => calc.value_at(&CellAddress {
+                sheet_id: origin.sheet_id.clone(),
+                row: origin.row + row,
+                column: origin.column + column,
+            }),
+            MatrixSource::Values(values) => {
+                Ok(values[(row * self.width + column) as usize].clone())
+            }
+        }
+    }
+}
+
+pub(super) struct Calculator<'a> {
+    context: Option<&'a CalculationContext>,
     model: &'a SpreadsheetModel,
     sheets: HashMap<String, String>,
     /// sheet id -> position in `model.sheets`; built on demand per sheet id.
@@ -552,7 +949,7 @@ struct Calculator<'a> {
 }
 
 impl<'a> Calculator<'a> {
-    fn new(model: &'a SpreadsheetModel) -> Result<Self, FormulaCalculationError> {
+    pub(super) fn new(model: &'a SpreadsheetModel) -> Result<Self, FormulaCalculationError> {
         let mut sheets = HashMap::new();
         for sheet in &model.sheets {
             for key in [&sheet.id, &sheet.name] {
@@ -572,6 +969,7 @@ impl<'a> Calculator<'a> {
             }
         }
         Ok(Self {
+            context: None,
             model,
             sheets,
             sheet_positions: std::cell::RefCell::new(HashMap::new()),
@@ -627,11 +1025,27 @@ impl<'a> Calculator<'a> {
         }
     }
 
-    fn evaluate_cell(
+    pub(super) fn evaluate_cell(
         &mut self,
         address: &CellAddress,
     ) -> Result<CalculatedValue, FormulaCalculationError> {
+        if let Some(value) = self.context.and_then(|ctx| ctx.imports.spills.get(address)) {
+            return Ok(value.clone());
+        }
         if let Some(value) = self.values.get(address) {
+            // Full-sheet projection may already have materialized a failed
+            // cell. Its dependents still need an error for IFERROR and ISERROR.
+            if matches!(
+                value,
+                CalculatedValue::Error {
+                    code: FormulaErrorCode::InvalidReference,
+                    ..
+                }
+            ) {
+                return Err(FormulaCalculationError::InvalidReference {
+                    cell: address.clone(),
+                });
+            }
             return Ok(value.clone());
         }
         if matches!(self.states.get(address), Some(VisitState::Visiting)) {
@@ -654,6 +1068,11 @@ impl<'a> Calculator<'a> {
                         .unwrap_or_else(|| address.clone()),
                     reference: address.clone(),
                 })?;
+        if let Some((source, result)) = self.context.and_then(|cache| cache.formulas.get(address)) {
+            if cell.formula.as_ref() == Some(source) {
+                return result.clone();
+            }
+        }
         self.states.insert(address.clone(), VisitState::Visiting);
         self.stack.push(address.clone());
         let result = if let Some(formula) = cell.formula.as_deref() {
@@ -662,8 +1081,10 @@ impl<'a> Calculator<'a> {
                     cell: address.clone(),
                 })
             } else {
-                let expression = Parser::new(formula).parse(address)?;
-                self.evaluate_expression(address, &expression)
+                // Parse failures must also unwind the visit stack below.
+                Parser::new(formula)
+                    .parse(address)
+                    .and_then(|expression| self.evaluate_expression(address, &expression))
             }
         } else {
             constant_value(address, cell.value.as_ref())
@@ -688,6 +1109,9 @@ impl<'a> Calculator<'a> {
         expression: &Expr,
     ) -> Result<CalculatedValue, FormulaCalculationError> {
         match expression {
+            Expr::InvalidReference => Err(FormulaCalculationError::InvalidReference {
+                cell: current.clone(),
+            }),
             Expr::Number(value) => Ok(CalculatedValue::Number(*value)),
             Expr::Text(value) => Ok(CalculatedValue::Text(value.clone())),
             Expr::Reference(reference) => {
@@ -755,6 +1179,9 @@ impl<'a> Calculator<'a> {
         expression: &Expr,
     ) -> Result<Vec<CalculatedValue>, FormulaCalculationError> {
         match expression {
+            Expr::Function { name, args } if name.eq_ignore_ascii_case("IMPORTRANGE") => {
+                Ok(self.import_values(current, args)?.to_vec())
+            }
             Expr::Range { start, end } => {
                 let start = self.resolve_coordinate(current, start)?;
                 let end = self.resolve_coordinate(current, end)?;
@@ -801,6 +1228,7 @@ impl<'a> Calculator<'a> {
     ) -> Result<CalculatedValue, FormulaCalculationError> {
         let function = name.trim().to_ascii_uppercase();
         match function.as_str() {
+            "IMPORTRANGE" => Ok(self.import_values(current, args)?[0].clone()),
             // ---- 数学（10）----
             "ROUND" => {
                 let number = self.single_number(current, args, 0)?;
@@ -885,7 +1313,16 @@ impl<'a> Calculator<'a> {
                 }
                 Ok(CalculatedValue::Number((number / factor).floor() * factor))
             }
-            // ---- 逻辑（3）----
+            // ---- 逻辑 ----
+            "TRUE" | "FALSE" => {
+                if !args.is_empty() {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: format!("{function} 不接受参数"),
+                    });
+                }
+                Ok(CalculatedValue::Bool(function == "TRUE"))
+            }
             "AND" => {
                 let values = self.collect_all(current, args)?;
                 if values.is_empty() {
@@ -961,8 +1398,34 @@ impl<'a> Calculator<'a> {
                 let text = self.text_arg(current, args, 0)?;
                 let search = self.text_arg(current, args, 1)?;
                 let replace = self.text_arg(current, args, 2)?;
+                if args.len() > 4 {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "SUBSTITUTE 需要三个或四个参数".into(),
+                    });
+                }
+                let occurrence = if args.len() == 4 {
+                    let n = self.single_number(current, args, 3)?;
+                    if n < 1.0 || !n.is_finite() {
+                        return Err(FormulaCalculationError::TypeMismatch {
+                            cell: current.clone(),
+                            operation: "SUBSTITUTE 替换序号必须为正数".into(),
+                        });
+                    }
+                    Some(n as usize)
+                } else {
+                    None
+                };
                 if search.is_empty() {
                     return Ok(CalculatedValue::Text(text));
+                }
+                if let Some(n) = occurrence {
+                    let mut result = text;
+                    let index = result.match_indices(&search).nth(n - 1).map(|(i, _)| i);
+                    if let Some(i) = index {
+                        result.replace_range(i..i + search.len(), &replace);
+                    }
+                    return Ok(CalculatedValue::Text(result));
                 }
                 Ok(CalculatedValue::Text(text.replace(&search, &replace)))
             }
@@ -1217,59 +1680,7 @@ impl<'a> Calculator<'a> {
                 Ok(CalculatedValue::Number(day as f64))
             }
             // ---- 查找（1）----
-            "VLOOKUP" => {
-                let needle = self.evaluate_expression(current, first_arg(args)?)?;
-                let Expr::Range { start, end } = second_arg(args)? else {
-                    return Err(FormulaCalculationError::UnsupportedRange {
-                        cell: current.clone(),
-                    });
-                };
-                let start = self.resolve_coordinate(current, start)?;
-                let end = self.resolve_coordinate(current, end)?;
-                if start.sheet_id != end.sheet_id {
-                    return Err(FormulaCalculationError::TypeMismatch {
-                        cell: current.clone(),
-                        operation: "跨工作表 VLOOKUP".into(),
-                    });
-                }
-                let column_index = self.single_number(current, args, 2)? as usize;
-                if column_index == 0 {
-                    return Err(FormulaCalculationError::TypeMismatch {
-                        cell: current.clone(),
-                        operation: "VLOOKUP 列序号从 1 开始".into(),
-                    });
-                }
-                let top = start.row.min(end.row);
-                let left = start.column.min(end.column);
-                let bottom = start.row.max(end.row);
-                let width = (start.column.abs_diff(end.column) + 1) as usize;
-                if column_index > width {
-                    return Err(FormulaCalculationError::TypeMismatch {
-                        cell: current.clone(),
-                        operation: "VLOOKUP 列序号超出表宽".into(),
-                    });
-                }
-                for row in top..=bottom {
-                    let candidate = self.value_at(&CellAddress {
-                        sheet_id: start.sheet_id.clone(),
-                        row,
-                        column: left,
-                    })?;
-                    if values_equal_loose(&candidate, &needle) {
-                        let result = self.value_at(&CellAddress {
-                            sheet_id: start.sheet_id.clone(),
-                            row,
-                            column: left + (column_index - 1) as u32,
-                        })?;
-                        return Ok(result);
-                    }
-                }
-                Err(FormulaCalculationError::TypeMismatch {
-                    cell: current.clone(),
-                    operation: "VLOOKUP 未找到匹配值".into(),
-                })
-            }
-            "HLOOKUP" => self.lookup_horizontal(current, args),
+            "VLOOKUP" | "HLOOKUP" => self.lookup_matrix(current, args, function == "HLOOKUP"),
             "MATCH" => {
                 let needle = self.evaluate_expression(current, first_arg(args)?)?;
                 let values = self.evaluate_values(current, second_arg(args)?)?;
@@ -1418,6 +1829,575 @@ impl<'a> Calculator<'a> {
                 Ok(value) => Ok(value),
                 Err(_) => self.evaluate_expression(current, second_arg(args)?),
             },
+            "IFNA" => match self.evaluate_expression(current, first_arg(args)?) {
+                Ok(value) => Ok(value),
+                Err(_) => self.evaluate_expression(current, second_arg(args)?),
+            },
+            "IFS" => {
+                if args.len() < 2 || !args.len().is_multiple_of(2) {
+                    return Err(FormulaCalculationError::Syntax {
+                        cell: current.clone(),
+                        message: "IFS 需要成对的条件和返回值".into(),
+                    });
+                }
+                for pair in args.chunks(2) {
+                    let cond = self.evaluate_expression(current, &pair[0])?;
+                    if is_truthy(current, cond)? {
+                        return self.evaluate_expression(current, &pair[1]);
+                    }
+                }
+                Err(FormulaCalculationError::TypeMismatch {
+                    cell: current.clone(),
+                    operation: "IFS 无匹配条件".into(),
+                })
+            }
+            "SWITCH" => {
+                if args.len() < 3 {
+                    return Err(FormulaCalculationError::Syntax {
+                        cell: current.clone(),
+                        message: "SWITCH 至少需要三个参数".into(),
+                    });
+                }
+                let target = self.evaluate_expression(current, &args[0])?;
+                let mut i = 1;
+                while i + 1 < args.len() {
+                    let candidate = self.evaluate_expression(current, &args[i])?;
+                    if values_equal_loose(&target, &candidate) {
+                        return self.evaluate_expression(current, &args[i + 1]);
+                    }
+                    i += 2;
+                }
+                if i < args.len() {
+                    return self.evaluate_expression(current, &args[i]);
+                }
+                Err(FormulaCalculationError::TypeMismatch {
+                    cell: current.clone(),
+                    operation: "SWITCH 无匹配值".into(),
+                })
+            }
+            "XOR" => {
+                let mut truthy_count = 0usize;
+                for arg in args {
+                    for value in self.evaluate_values(current, arg)? {
+                        if is_truthy_value(&value) {
+                            truthy_count += 1;
+                        }
+                    }
+                }
+                Ok(CalculatedValue::Bool(truthy_count % 2 == 1))
+            }
+            "COUNTIFS" => {
+                if args.len() < 2 || !args.len().is_multiple_of(2) {
+                    return Err(FormulaCalculationError::Syntax {
+                        cell: current.clone(),
+                        message: "COUNTIFS 需要成对的范围和条件".into(),
+                    });
+                }
+                let mut pairs = Vec::new();
+                for chunk in args.chunks(2) {
+                    let vals = self.evaluate_values(current, &chunk[0])?;
+                    let crit = self.evaluate_expression(current, &chunk[1])?;
+                    pairs.push((vals, crit));
+                }
+                let len = pairs[0].0.len();
+                let mut matched = 0usize;
+                for idx in 0..len {
+                    if pairs.iter().all(|(vals, crit)| {
+                        vals.get(idx).is_some_and(|v| matches_criteria(v, crit))
+                    }) {
+                        matched += 1;
+                    }
+                }
+                Ok(CalculatedValue::Number(matched as f64))
+            }
+            "SUMIFS" | "AVERAGEIFS" => {
+                if args.len() < 3 || !(args.len() - 1).is_multiple_of(2) {
+                    return Err(FormulaCalculationError::Syntax {
+                        cell: current.clone(),
+                        message: format!("{function} 参数数量无效"),
+                    });
+                }
+                let target_vals = self.evaluate_values(current, &args[0])?;
+                let mut pairs = Vec::new();
+                for chunk in args[1..].chunks(2) {
+                    let vals = self.evaluate_values(current, &chunk[0])?;
+                    let crit = self.evaluate_expression(current, &chunk[1])?;
+                    pairs.push((vals, crit));
+                }
+                let mut sum = 0.0;
+                let mut count = 0usize;
+                for (idx, value) in target_vals.iter().enumerate() {
+                    if pairs.iter().all(|(vals, crit)| {
+                        vals.get(idx).is_some_and(|v| matches_criteria(v, crit))
+                    }) {
+                        if let Some(n) = as_number(value) {
+                            sum += n;
+                            count += 1;
+                        }
+                    }
+                }
+                if function == "AVERAGEIFS" {
+                    if count == 0 {
+                        return Err(FormulaCalculationError::DivisionByZero {
+                            cell: current.clone(),
+                        });
+                    }
+                    Ok(CalculatedValue::Number(sum / count as f64))
+                } else {
+                    Ok(CalculatedValue::Number(sum))
+                }
+            }
+            "COUNTBLANK" => {
+                let values = self.evaluate_values(current, first_arg(args)?)?;
+                let blanks = values
+                    .iter()
+                    .filter(|v| match v {
+                        CalculatedValue::Blank => true,
+                        CalculatedValue::Text(s) => s.is_empty(),
+                        _ => false,
+                    })
+                    .count();
+                Ok(CalculatedValue::Number(blanks as f64))
+            }
+            "SUMPRODUCT" => {
+                if args.is_empty() {
+                    return Err(FormulaCalculationError::Syntax {
+                        cell: current.clone(),
+                        message: "SUMPRODUCT 至少需要一个数组参数".into(),
+                    });
+                }
+                let mut arrays = Vec::with_capacity(args.len());
+                for arg in args {
+                    arrays.push(self.evaluate_values(current, arg)?);
+                }
+                let len = arrays[0].len();
+                let mut total = 0.0;
+                for idx in 0..len {
+                    let mut prod = 1.0;
+                    for arr in &arrays {
+                        prod *= arr.get(idx).and_then(as_number).unwrap_or(0.0);
+                    }
+                    total += prod;
+                }
+                finite_number(current, total)
+            }
+            "PRODUCT" => {
+                let nums = self.collect_numeric(current, args)?;
+                if nums.is_empty() {
+                    Ok(CalculatedValue::Number(0.0))
+                } else {
+                    finite_number(current, nums.iter().product())
+                }
+            }
+            "RANK" => {
+                let target = self.single_number(current, args, 0)?;
+                let nums: Vec<f64> = self
+                    .evaluate_values(current, second_arg(args)?)?
+                    .iter()
+                    .filter_map(as_number)
+                    .collect();
+                let ascending = self.optional_number(current, args, 2, 0.0)? != 0.0;
+                let rank = if ascending {
+                    nums.iter().filter(|&&n| n < target).count() + 1
+                } else {
+                    nums.iter().filter(|&&n| n > target).count() + 1
+                };
+                Ok(CalculatedValue::Number(rank as f64))
+            }
+            "STDEV.P" => {
+                let values = self.collect_numeric(current, args)?;
+                if values.is_empty() {
+                    return Err(FormulaCalculationError::DivisionByZero {
+                        cell: current.clone(),
+                    });
+                }
+                let mean = values.iter().sum::<f64>() / values.len() as f64;
+                let variance =
+                    values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+                finite_number(current, variance.sqrt())
+            }
+            "PROPER" => {
+                let text = self.text_arg(current, args, 0)?;
+                let mut out = String::with_capacity(text.len());
+                let mut start_word = true;
+                for ch in text.chars() {
+                    if ch.is_alphabetic() {
+                        if start_word {
+                            for up in ch.to_uppercase() {
+                                out.push(up);
+                            }
+                            start_word = false;
+                        } else {
+                            for low in ch.to_lowercase() {
+                                out.push(low);
+                            }
+                        }
+                    } else {
+                        out.push(ch);
+                        start_word = true;
+                    }
+                }
+                Ok(CalculatedValue::Text(out))
+            }
+            "REPT" => {
+                let text = self.text_arg(current, args, 0)?;
+                let count = self.single_number(current, args, 1)?;
+                if !(0.0..=10_000.0).contains(&count) {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "REPT 重复次数越界".into(),
+                    });
+                }
+                Ok(CalculatedValue::Text(text.repeat(count as usize)))
+            }
+            "VALUE" => {
+                let text = self.text_arg(current, args, 0)?;
+                let cleaned = text.trim().replace(',', "").replace(['¥', '$'], "");
+                if let Some(pct) = cleaned.strip_suffix('%') {
+                    let parsed = pct.trim().parse::<f64>().map_err(|_| {
+                        FormulaCalculationError::TypeMismatch {
+                            cell: current.clone(),
+                            operation: "VALUE 无法解析数字".into(),
+                        }
+                    })?;
+                    return finite_number(current, parsed / 100.0);
+                }
+                let parsed =
+                    cleaned
+                        .parse::<f64>()
+                        .map_err(|_| FormulaCalculationError::TypeMismatch {
+                            cell: current.clone(),
+                            operation: "VALUE 无法解析数字".into(),
+                        })?;
+                finite_number(current, parsed)
+            }
+            "TEXT" => {
+                let val = self.evaluate_expression(current, first_arg(args)?)?;
+                let fmt = self.text_arg(current, args, 1)?;
+                let Some(num) = as_number(&val) else {
+                    return Ok(CalculatedValue::Text(as_text(&val)));
+                };
+                let lower = fmt.to_lowercase();
+                if lower.contains("yyyy") {
+                    let (y, m, d) = ymd_from_serial_system(num, self.model.metadata.date_system);
+                    let formatted = lower
+                        .replace("yyyy", &format!("{y:04}"))
+                        .replace("mm", &format!("{m:02}"))
+                        .replace("dd", &format!("{d:02}"));
+                    return Ok(CalculatedValue::Text(formatted));
+                }
+                if fmt.contains('%') {
+                    let decimals = fmt
+                        .split('.')
+                        .nth(1)
+                        .map(|p| p.chars().filter(|c| *c == '0').count())
+                        .unwrap_or(0);
+                    return Ok(CalculatedValue::Text(format!(
+                        "{:.prec$}%",
+                        num * 100.0,
+                        prec = decimals
+                    )));
+                }
+                let decimals = fmt
+                    .split('.')
+                    .nth(1)
+                    .map(|p| p.chars().filter(|c| *c == '0').count())
+                    .unwrap_or(0);
+                let prefix = if fmt.starts_with('¥') {
+                    "¥"
+                } else if fmt.starts_with('$') {
+                    "$"
+                } else {
+                    ""
+                };
+                Ok(CalculatedValue::Text(format!(
+                    "{prefix}{:.prec$}",
+                    num,
+                    prec = decimals
+                )))
+            }
+            "T" => match self.evaluate_expression(current, first_arg(args)?)? {
+                CalculatedValue::Text(s) => Ok(CalculatedValue::Text(s)),
+                _ => Ok(CalculatedValue::Text(String::new())),
+            },
+            "EDATE" | "EOMONTH" => {
+                let start = self.single_number(current, args, 0)?;
+                let months = self.single_number(current, args, 1)?.trunc() as i64;
+                let (year, month, day) =
+                    ymd_from_serial_system(start, self.model.metadata.date_system);
+                let total_months = year * 12 + (month - 1) + months;
+                let next_year = total_months.div_euclid(12);
+                let next_month = total_months.rem_euclid(12) + 1;
+                let max_day = days_in_month(next_year, next_month);
+                let target_day = if function == "EOMONTH" {
+                    max_day
+                } else {
+                    day.min(max_day)
+                };
+                Ok(CalculatedValue::Number(serial_from_ymd_system(
+                    next_year,
+                    next_month,
+                    target_day,
+                    self.model.metadata.date_system,
+                )))
+            }
+            "DATEDIF" => {
+                let start = self.single_number(current, args, 0)?.floor();
+                let end = self.single_number(current, args, 1)?.floor();
+                let unit = self.text_arg(current, args, 2)?.to_uppercase();
+                if end < start {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "DATEDIF 结束日期早于开始日期".into(),
+                    });
+                }
+                let (sy, sm, sd) = ymd_from_serial_system(start, self.model.metadata.date_system);
+                let (ey, em, ed) = ymd_from_serial_system(end, self.model.metadata.date_system);
+                let diff = match unit.as_str() {
+                    "D" => (end - start) as i64,
+                    "M" => {
+                        let mut m = (ey - sy) * 12 + (em - sm);
+                        if ed < sd {
+                            m -= 1;
+                        }
+                        m.max(0)
+                    }
+                    "Y" => {
+                        let mut y = ey - sy;
+                        if em < sm || (em == sm && ed < sd) {
+                            y -= 1;
+                        }
+                        y.max(0)
+                    }
+                    _ => {
+                        return Err(FormulaCalculationError::TypeMismatch {
+                            cell: current.clone(),
+                            operation: format!("DATEDIF 不支持单位：{unit}"),
+                        })
+                    }
+                };
+                Ok(CalculatedValue::Number(diff as f64))
+            }
+            "WEEKDAY" => {
+                let serial = self.single_number(current, args, 0)?.floor();
+                let return_type = self.optional_number(current, args, 1, 1.0)? as i64;
+                let (y, m, d) = ymd_from_serial_system(serial, self.model.metadata.date_system);
+                // 1970-01-01 was Thursday (4 when Sun=0..Sat=6)
+                let sun0 = (days_from_civil(y, m, d) + 4).rem_euclid(7);
+                let result = match return_type {
+                    1 => sun0 + 1,
+                    2 => ((sun0 + 6) % 7) + 1,
+                    3 => (sun0 + 6) % 7,
+                    _ => sun0 + 1,
+                };
+                Ok(CalculatedValue::Number(result as f64))
+            }
+            "DAYS" => {
+                let end = self.single_number(current, args, 0)?.floor();
+                let start = self.single_number(current, args, 1)?.floor();
+                Ok(CalculatedValue::Number(end - start))
+            }
+            "NETWORKDAYS" => {
+                let start = self.single_number(current, args, 0)?.floor() as i64;
+                let end = self.single_number(current, args, 1)?.floor() as i64;
+                let (lo, hi, sign) = if start <= end {
+                    (start, end, 1)
+                } else {
+                    (end, start, -1)
+                };
+                let mut count = 0i64;
+                for s in lo..=hi {
+                    let (y, m, d) =
+                        ymd_from_serial_system(s as f64, self.model.metadata.date_system);
+                    let sun0 = (days_from_civil(y, m, d) + 4).rem_euclid(7);
+                    if sun0 != 0 && sun0 != 6 {
+                        count += 1;
+                    }
+                }
+                Ok(CalculatedValue::Number((count * sign) as f64))
+            }
+            "TIME" => {
+                let h = self.single_number(current, args, 0)?;
+                let m = self.single_number(current, args, 1)?;
+                let s = self.single_number(current, args, 2)?;
+                let secs = (h * 3600.0 + m * 60.0 + s).rem_euclid(86_400.0);
+                Ok(CalculatedValue::Number(secs / 86_400.0))
+            }
+            "HOUR" | "MINUTE" | "SECOND" => {
+                let serial = self.single_number(current, args, 0)?;
+                let frac = serial.rem_euclid(1.0);
+                let total_secs = (frac * 86_400.0).round() as u64;
+                let out = match function.as_str() {
+                    "HOUR" => (total_secs / 3600) % 24,
+                    "MINUTE" => (total_secs / 60) % 60,
+                    _ => total_secs % 60,
+                };
+                Ok(CalculatedValue::Number(out as f64))
+            }
+            "PI" => Ok(CalculatedValue::Number(std::f64::consts::PI)),
+            "LN" => {
+                let v = self.single_number(current, args, 0)?;
+                if v <= 0.0 {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "LN 参数必须大于 0".into(),
+                    });
+                }
+                finite_number(current, v.ln())
+            }
+            "LOG10" => {
+                let v = self.single_number(current, args, 0)?;
+                if v <= 0.0 {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "LOG10 参数必须大于 0".into(),
+                    });
+                }
+                finite_number(current, v.log10())
+            }
+            "LOG" => {
+                let v = self.single_number(current, args, 0)?;
+                let base = self.optional_number(current, args, 1, 10.0)?;
+                if v <= 0.0 || base <= 0.0 || (base - 1.0).abs() < 1e-12 {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "LOG 参数越界".into(),
+                    });
+                }
+                finite_number(current, v.log(base))
+            }
+            "EXP" => finite_number(current, self.single_number(current, args, 0)?.exp()),
+            "SIGN" => {
+                let v = self.single_number(current, args, 0)?;
+                Ok(CalculatedValue::Number(if v > 0.0 {
+                    1.0
+                } else if v < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                }))
+            }
+            "TRUNC" => {
+                let v = self.single_number(current, args, 0)?;
+                let digits = self.optional_number(current, args, 1, 0.0)? as i32;
+                let factor = 10f64.powi(digits);
+                finite_number(current, (v * factor).trunc() / factor)
+            }
+            "EVEN" => {
+                let v = self.single_number(current, args, 0)?;
+                let res = if v >= 0.0 {
+                    (v / 2.0).ceil() * 2.0
+                } else {
+                    (v / 2.0).floor() * 2.0
+                };
+                finite_number(current, res)
+            }
+            "ODD" => {
+                let v = self.single_number(current, args, 0)?;
+                let res = if v == 0.0 {
+                    1.0
+                } else if v > 0.0 {
+                    let c = v.ceil();
+                    if (c as i64) % 2 == 0 {
+                        c + 1.0
+                    } else {
+                        c
+                    }
+                } else {
+                    let f = v.floor();
+                    if (f as i64) % 2 == 0 {
+                        f - 1.0
+                    } else {
+                        f
+                    }
+                };
+                finite_number(current, res)
+            }
+            "MROUND" => {
+                let v = self.single_number(current, args, 0)?;
+                let multiple = self.single_number(current, args, 1)?;
+                if multiple == 0.0 {
+                    return Ok(CalculatedValue::Number(0.0));
+                }
+                finite_number(current, (v / multiple).round() * multiple)
+            }
+            "ISBLANK" => match self.evaluate_expression(current, first_arg(args)?) {
+                Ok(CalculatedValue::Blank) => Ok(CalculatedValue::Bool(true)),
+                Err(FormulaCalculationError::UnknownReference { .. }) => {
+                    Ok(CalculatedValue::Bool(true))
+                }
+                _ => Ok(CalculatedValue::Bool(false)),
+            },
+            "ISNUMBER" => Ok(CalculatedValue::Bool(matches!(
+                self.evaluate_expression(current, first_arg(args)?),
+                Ok(CalculatedValue::Number(_))
+            ))),
+            "ISTEXT" => Ok(CalculatedValue::Bool(matches!(
+                self.evaluate_expression(current, first_arg(args)?),
+                Ok(CalculatedValue::Text(_))
+            ))),
+            "ISLOGICAL" => Ok(CalculatedValue::Bool(matches!(
+                self.evaluate_expression(current, first_arg(args)?),
+                Ok(CalculatedValue::Bool(_))
+            ))),
+            "ISERROR" | "ISNA" => Ok(CalculatedValue::Bool(matches!(
+                self.evaluate_expression(current, first_arg(args)?),
+                Err(_) | Ok(CalculatedValue::Error { .. })
+            ))),
+            "ROW" => {
+                if let Some(arg) = args.first() {
+                    match arg {
+                        Expr::Reference(reference) => {
+                            let resolved = self.resolve_coordinate(current, reference)?;
+                            return Ok(CalculatedValue::Number((resolved.row + 1) as f64));
+                        }
+                        Expr::Range { start, .. } => {
+                            let resolved = self.resolve_coordinate(current, start)?;
+                            return Ok(CalculatedValue::Number((resolved.row + 1) as f64));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(CalculatedValue::Number((current.row + 1) as f64))
+            }
+            "COLUMN" => {
+                if let Some(arg) = args.first() {
+                    match arg {
+                        Expr::Reference(reference) => {
+                            let resolved = self.resolve_coordinate(current, reference)?;
+                            return Ok(CalculatedValue::Number((resolved.column + 1) as f64));
+                        }
+                        Expr::Range { start, .. } => {
+                            let resolved = self.resolve_coordinate(current, start)?;
+                            return Ok(CalculatedValue::Number((resolved.column + 1) as f64));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(CalculatedValue::Number((current.column + 1) as f64))
+            }
+            "ROWS" | "COLUMNS" => {
+                let input = first_arg(args)?;
+                if matches!(input, Expr::Reference(_)) {
+                    return Ok(CalculatedValue::Number(1.));
+                }
+                let matrix = self.matrix(current, input)?;
+                Ok(CalculatedValue::Number(if function == "ROWS" {
+                    matrix.height
+                } else {
+                    matrix.width
+                } as f64))
+            }
+            "CHOOSE" => {
+                let index = self.single_number(current, args, 0)? as usize;
+                if index == 0 || index >= args.len() {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "CHOOSE 索引越界".into(),
+                    });
+                }
+                self.evaluate_expression(current, &args[index])
+            }
             other => Err(FormulaCalculationError::UnsupportedFunction {
                 cell: current.clone(),
                 function: other.into(),
@@ -1425,51 +2405,75 @@ impl<'a> Calculator<'a> {
         }
     }
 
-    fn lookup_horizontal(
+    fn matrix(
+        &self,
+        current: &CellAddress,
+        expr: &Expr,
+    ) -> Result<Matrix<'a>, FormulaCalculationError> {
+        match expr {
+            Expr::Function { name, args } if name.eq_ignore_ascii_case("IMPORTRANGE") => {
+                self.import_matrix(current, args)
+            }
+            Expr::Range { start, end } => {
+                let a = self.resolve_coordinate(current, start)?;
+                let b = self.resolve_coordinate(current, end)?;
+                if a.sheet_id != b.sheet_id {
+                    return Err(FormulaCalculationError::TypeMismatch {
+                        cell: current.clone(),
+                        operation: "跨工作表范围".into(),
+                    });
+                }
+                Ok(Matrix {
+                    width: a.column.abs_diff(b.column) + 1,
+                    height: a.row.abs_diff(b.row) + 1,
+                    source: MatrixSource::Local(CellAddress {
+                        sheet_id: a.sheet_id,
+                        row: a.row.min(b.row),
+                        column: a.column.min(b.column),
+                    }),
+                })
+            }
+            _ => Err(FormulaCalculationError::UnsupportedRange {
+                cell: current.clone(),
+            }),
+        }
+    }
+
+    fn lookup_matrix(
         &mut self,
         current: &CellAddress,
         args: &[Expr],
+        horizontal: bool,
     ) -> Result<CalculatedValue, FormulaCalculationError> {
         let needle = self.evaluate_expression(current, first_arg(args)?)?;
-        let Expr::Range { start, end } = second_arg(args)? else {
-            return Err(FormulaCalculationError::UnsupportedRange {
-                cell: current.clone(),
-            });
+        let table = self.matrix(current, second_arg(args)?)?;
+        let index = self.single_number(current, args, 2)? as u32;
+        let (length, extent, name) = if horizontal {
+            (table.width, table.height, "HLOOKUP")
+        } else {
+            (table.height, table.width, "VLOOKUP")
         };
-        let start = self.resolve_coordinate(current, start)?;
-        let end = self.resolve_coordinate(current, end)?;
-        if start.sheet_id != end.sheet_id {
+        if index == 0 || index > extent {
             return Err(FormulaCalculationError::TypeMismatch {
                 cell: current.clone(),
-                operation: "跨工作表 HLOOKUP".into(),
+                operation: format!("{name} 行列序号越界"),
             });
         }
-        let row_index = self.single_number(current, args, 2)? as u32;
-        let height = start.row.abs_diff(end.row) + 1;
-        if row_index == 0 || row_index > height {
-            return Err(FormulaCalculationError::TypeMismatch {
-                cell: current.clone(),
-                operation: "HLOOKUP 行序号超出表高".into(),
-            });
-        }
-        let top = start.row.min(end.row);
-        for column in start.column.min(end.column)..=start.column.max(end.column) {
-            let candidate = self.value_at(&CellAddress {
-                sheet_id: start.sheet_id.clone(),
-                row: top,
-                column,
-            })?;
-            if values_equal_loose(&candidate, &needle) {
-                return self.value_at(&CellAddress {
-                    sheet_id: start.sheet_id,
-                    row: top + row_index - 1,
-                    column,
-                });
+        for offset in 0..length {
+            let read = |calc: &mut Self, i| {
+                if horizontal {
+                    table.read(calc, i, offset)
+                } else {
+                    table.read(calc, offset, i)
+                }
+            };
+            if values_equal_loose(&read(self, 0)?, &needle) {
+                return read(self, index - 1);
             }
         }
         Err(FormulaCalculationError::TypeMismatch {
             cell: current.clone(),
-            operation: "HLOOKUP 未找到匹配值".into(),
+            operation: format!("{name} 未找到匹配值"),
         })
     }
 
@@ -1478,38 +2482,16 @@ impl<'a> Calculator<'a> {
         current: &CellAddress,
         args: &[Expr],
     ) -> Result<CalculatedValue, FormulaCalculationError> {
-        let Expr::Range { start, end } = first_arg(args)? else {
-            return Err(FormulaCalculationError::UnsupportedRange {
-                cell: current.clone(),
-            });
-        };
-        let start = self.resolve_coordinate(current, start)?;
-        let end = self.resolve_coordinate(current, end)?;
-        if start.sheet_id != end.sheet_id {
-            return Err(FormulaCalculationError::TypeMismatch {
-                cell: current.clone(),
-                operation: "跨工作表 INDEX".into(),
-            });
-        }
-        let row_index = self.single_number(current, args, 1)? as u32;
-        let column_index = self.optional_number(current, args, 2, 1.0)? as u32;
-        let top = start.row.min(end.row);
-        let left = start.column.min(end.column);
-        if row_index == 0
-            || column_index == 0
-            || row_index > start.row.abs_diff(end.row) + 1
-            || column_index > start.column.abs_diff(end.column) + 1
-        {
+        let table = self.matrix(current, first_arg(args)?)?;
+        let row = self.single_number(current, args, 1)? as u32;
+        let column = self.optional_number(current, args, 2, 1.)? as u32;
+        if row == 0 || column == 0 || row > table.height || column > table.width {
             return Err(FormulaCalculationError::TypeMismatch {
                 cell: current.clone(),
                 operation: "INDEX 行列序号越界".into(),
             });
         }
-        self.value_at(&CellAddress {
-            sheet_id: start.sheet_id,
-            row: top + row_index - 1,
-            column: left + column_index - 1,
-        })
+        table.read(self, row - 1, column - 1)
     }
 
     fn evaluate_financial_annuity(
@@ -1692,6 +2674,21 @@ impl<'a> Calculator<'a> {
 const EXCEL_EPOCH_DAYS: i64 = -25_569; // days_from_civil(1899, 12, 30) 相对 1970-01-01
 
 /// Howard Hinnant 的 civil_from_days / days_from_civil 算法（公历日数互转）。
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
@@ -1717,14 +2714,21 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 /// Excel serial（含小数天 = 时间）。
 fn serial_now(date_system: DateSystem) -> f64 {
-    let now = std::time::SystemTime::now()
+    // wasm32-unknown-unknown has no OS clock. Keep the same UTC serial
+    // conversion in the native engine and the browser.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    let seconds = js_sys::Date::now() / 1000.0;
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let seconds = now.as_secs();
-    let days = (seconds as i64 / 86_400 - EXCEL_EPOCH_DAYS) as f64;
-    let fraction =
-        ((seconds % 86_400) as f64 + f64::from(now.subsec_nanos()) / 1_000_000_000.0) / 86_400.0;
-    days + fraction
+        .unwrap_or_default()
+        .as_secs_f64();
+    serial_from_unix_seconds(seconds, date_system)
+}
+
+fn serial_from_unix_seconds(seconds: f64, date_system: DateSystem) -> f64 {
+    seconds / 86_400.0
+        - EXCEL_EPOCH_DAYS as f64
         - if date_system == DateSystem::Excel1904 {
             1_462.0
         } else {
@@ -1791,7 +2795,7 @@ fn as_text(value: &CalculatedValue) -> String {
         }
         CalculatedValue::Text(text) => text.clone(),
         CalculatedValue::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.into(),
-        CalculatedValue::Error { code, .. } => format!("#{code:?}"),
+        CalculatedValue::Error { code, .. } => code.display_text(),
     }
 }
 
@@ -2009,6 +3013,7 @@ enum BinOp {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Expr {
+    InvalidReference,
     Number(f64),
     Text(String),
     Reference(Reference),
@@ -2040,11 +3045,13 @@ struct Reference {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
+    InvalidReference,
     Number(f64),
     Text(String),
     Reference(Reference),
     Identifier(String),
     Plus,
+    Ampersand,
     Minus,
     Star,
     Slash,
@@ -2089,7 +3096,7 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self, cell: &CellAddress) -> Result<Expr, FormulaCalculationError> {
-        let mut expression = self.parse_expression(cell)?;
+        let mut expression = self.parse_concat(cell)?;
         loop {
             let operator = match self.peek() {
                 Token::Equal => BinOp::Eq,
@@ -2104,10 +3111,27 @@ impl Parser {
             expression = Expr::Binary {
                 left: Box::new(expression),
                 operator,
-                right: Box::new(self.parse_expression(cell)?),
+                right: Box::new(self.parse_concat(cell)?),
             };
         }
         Ok(expression)
+    }
+
+    // & binds less tightly than arithmetic and more tightly than comparison.
+    fn parse_concat(&mut self, cell: &CellAddress) -> Result<Expr, FormulaCalculationError> {
+        let first = self.parse_expression(cell)?;
+        if !matches!(self.peek(), Token::Ampersand) {
+            return Ok(first);
+        }
+        let mut args = vec![first];
+        while matches!(self.peek(), Token::Ampersand) {
+            self.next();
+            args.push(self.parse_expression(cell)?);
+        }
+        Ok(Expr::Function {
+            name: "CONCAT".into(),
+            args,
+        })
     }
 
     fn parse_expression(&mut self, cell: &CellAddress) -> Result<Expr, FormulaCalculationError> {
@@ -2156,12 +3180,18 @@ impl Parser {
                 operator: '-',
                 value: Box::new(self.parse_factor(cell)?),
             }),
+            Token::InvalidReference => Ok(Expr::InvalidReference),
             Token::Number(value) => Ok(Expr::Number(value)),
             Token::Text(value) => Ok(Expr::Text(value)),
             Token::Reference(reference) => {
                 if matches!(self.peek(), Token::Colon) {
                     self.next();
-                    let end = self.parse_reference(cell)?;
+                    // 明细!A1:B2 qualifies both endpoints. Keep an explicit
+                    // second qualifier so genuinely mixed sheets still fail.
+                    let mut end = self.parse_reference(cell)?;
+                    if end.sheet.is_none() {
+                        end.sheet.clone_from(&reference.sheet);
+                    }
                     return Ok(Expr::Range {
                         start: reference,
                         end,
@@ -2199,8 +3229,10 @@ impl Parser {
             Token::Identifier(identifier) => {
                 // 布尔字面量（函数参数与比较两侧均可用）。
                 match identifier.to_ascii_uppercase().as_str() {
-                    "TRUE" => Ok(Expr::Number(1.0)),
-                    "FALSE" => Ok(Expr::Number(0.0)),
+                    "TRUE" | "FALSE" => Ok(Expr::Function {
+                        name: identifier,
+                        args: Vec::new(),
+                    }),
                     _ => Err(self.syntax(cell, format!("未知标识符 {identifier}"))),
                 }
             }
@@ -2272,6 +3304,22 @@ impl Lexer {
             return Token::End;
         };
         match character {
+            '#' if self
+                .chars
+                .get(self.position..self.position + 5)
+                .is_some_and(|s| {
+                    s.iter()
+                        .zip("#REF!".chars())
+                        .all(|(c, want)| c.eq_ignore_ascii_case(&want))
+                }) =>
+            {
+                self.position += 5;
+                Token::InvalidReference
+            }
+            '&' => {
+                self.position += 1;
+                Token::Ampersand
+            }
             '+' => {
                 self.position += 1;
                 Token::Plus
@@ -2336,8 +3384,20 @@ impl Lexer {
             }
             '"' => self.read_text(),
             '\'' => self.read_quoted_sheet_reference(),
-            '$' | 'A'..='Z' | 'a'..='z' => self.read_word_or_reference(),
-            '0'..='9' | '.' => self.read_number(),
+            '0'..='9' | '.' => {
+                let tail = &self.chars[self.position..];
+                let end = tail
+                    .iter()
+                    .take_while(|&&c| crate::formula::is_sheet_char(c))
+                    .count();
+                if tail.get(end) == Some(&'!') {
+                    self.read_word_or_reference()
+                } else {
+                    self.read_number()
+                }
+            }
+            '$' => self.read_reference(None),
+            c if crate::formula::is_sheet_char(c) => self.read_word_or_reference(),
             _ => {
                 self.position += 1;
                 Token::Identifier(character.to_string())
@@ -2390,12 +3450,11 @@ impl Lexer {
 
     fn read_word_or_reference(&mut self) -> Token {
         let start = self.position;
-        if self.chars[self.position] == '$' {
-            return self.read_reference(None);
-        }
-        while self.chars.get(self.position).is_some_and(|character| {
-            character.is_ascii_alphanumeric() || *character == '_' || *character == '.'
-        }) {
+        while self
+            .chars
+            .get(self.position)
+            .is_some_and(|&c| crate::formula::is_sheet_char(c))
+        {
             self.position += 1;
         }
         if self.chars.get(self.position) == Some(&'!') {
@@ -2404,7 +3463,13 @@ impl Lexer {
             return self.read_reference(Some(sheet));
         }
         let word = self.chars[start..self.position].iter().collect::<String>();
-        if looks_like_reference(&word) {
+        if self.chars.get(self.position) == Some(&'$')
+            && word.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            self.position = start;
+            return self.read_reference(None);
+        }
+        if looks_like_reference(&word) && !crate::formula::starts_call(&self.chars, self.position) {
             if let Some(reference) = parse_reference(&word, None) {
                 return Token::Reference(reference);
             }
@@ -2443,10 +3508,26 @@ impl Lexer {
 
     fn read_number(&mut self) -> Token {
         let start = self.position;
-        while self.chars.get(self.position).is_some_and(|character| {
-            character.is_ascii_digit() || matches!(character, '.' | 'e' | 'E' | '+' | '-')
-        }) {
+        // A sign belongs to the numeric literal only immediately after e/E.
+        while self
+            .chars
+            .get(self.position)
+            .is_some_and(|c| c.is_ascii_digit() || *c == '.')
+        {
             self.position += 1;
+        }
+        if matches!(self.chars.get(self.position), Some('e' | 'E')) {
+            self.position += 1;
+            if matches!(self.chars.get(self.position), Some('+' | '-')) {
+                self.position += 1;
+            }
+            while self
+                .chars
+                .get(self.position)
+                .is_some_and(char::is_ascii_digit)
+            {
+                self.position += 1;
+            }
         }
         let text = self.chars[start..self.position].iter().collect::<String>();
         text.parse::<f64>()
@@ -2759,6 +3840,60 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn deleted_reference_is_a_value_error_not_a_syntax_error() {
+        assert!(matches!(
+            eval_one("=#REF!*2", &[]),
+            CalculatedValue::Error {
+                code: FormulaErrorCode::InvalidReference,
+                ..
+            }
+        ));
+        assert_eq!(
+            eval_one("=IFERROR(SUM(#ref!),42)", &[]),
+            CalculatedValue::Number(42.0)
+        );
+        assert_eq!(
+            eval_one("=IF(1,7,#REF!)", &[]),
+            CalculatedValue::Number(7.0)
+        );
+        assert_eq!(
+            eval_one(r##"="#REF!""##, &[]),
+            CalculatedValue::Text("#REF!".into())
+        );
+        let model = SpreadsheetModel {
+            sheets: vec![SheetModel {
+                id: "s".into(),
+                name: "数据".into(),
+                cells: ["=#REF!", "=IFERROR(A1,42)", "=A1*2"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| CellModel {
+                        column: i as u32,
+                        formula: Some(f.to_string()),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let values = calculate_with_errors(&model).unwrap().values;
+        let cell = |column| CellAddress {
+            sheet_id: "s".into(),
+            row: 0,
+            column,
+        };
+        assert_eq!(values[&cell(1)], CalculatedValue::Number(42.0));
+        assert!(matches!(
+            values[&cell(2)],
+            CalculatedValue::Error {
+                code: FormulaErrorCode::InvalidReference,
+                ..
+            }
+        ));
+    }
+
     fn eval_one(formula: &str, cells: &[(u32, u32, &str)]) -> CalculatedValue {
         let model = SpreadsheetModel {
             sheets: vec![SheetModel {
@@ -2818,6 +3953,47 @@ mod tests {
     }
 
     #[test]
+    fn function_names_with_digits_and_mixed_references_are_unambiguous() {
+        let cells = [(0, 0, "100")];
+        assert_eq!(
+            eval_one("=LOG10(A$1)+log10 ($A1)", &cells),
+            CalculatedValue::Number(4.0)
+        );
+        assert_eq!(
+            eval_one("=LOG10", &[(9, 8508, "123")]),
+            CalculatedValue::Number(123.0)
+        );
+    }
+
+    #[test]
+    fn substitute_counts_non_overlapping_unicode_occurrences() {
+        assert_eq!(
+            eval_one(r#"=SUBSTITUTE("甲乙甲","甲","丙",2)"#, &[]),
+            CalculatedValue::Text("甲乙丙".into())
+        );
+        assert_eq!(
+            eval_one(r#"=SUBSTITUTE("aaa","aa","b",2)"#, &[]),
+            CalculatedValue::Text("aaa".into())
+        );
+        assert_eq!(
+            eval_one(r#"=IFERROR(SUBSTITUTE("a","a","b",0),"越界")"#, &[]),
+            CalculatedValue::Text("越界".into())
+        );
+    }
+
+    #[test]
+    fn unix_time_includes_fractions_for_both_workbook_date_systems() {
+        assert_eq!(
+            serial_from_unix_seconds(43200.0, DateSystem::Excel1900),
+            25569.5
+        );
+        assert_eq!(
+            serial_from_unix_seconds(43200.0, DateSystem::Excel1904),
+            24107.5
+        );
+    }
+
+    #[test]
     fn math_functions_round_abs_int_mod_power_sqrt_ceiling_floor() {
         assert_eq!(
             eval_one("=ROUND(2.345, 2)", &[]),
@@ -2842,6 +4018,20 @@ mod tests {
         assert_eq!(eval_one("=SQRT(81)", &[]), CalculatedValue::Number(9.0));
         assert_eq!(eval_one("=CEILING(2.1)", &[]), CalculatedValue::Number(3.0));
         assert_eq!(eval_one("=FLOOR(2.9)", &[]), CalculatedValue::Number(2.0));
+    }
+
+    #[test]
+    fn boolean_literals_and_zero_argument_functions_are_typed() {
+        for (formula, expected) in [
+            ("=TRUE", true),
+            ("=true()", true),
+            ("=FALSE", false),
+            ("=False()", false),
+            ("=ISLOGICAL(FALSE)", true),
+            ("=ISERROR(TRUE(1))", true),
+        ] {
+            assert_eq!(eval_one(formula, &[]), CalculatedValue::Bool(expected));
+        }
     }
 
     #[test]
@@ -3127,6 +4317,29 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_operators_are_not_consumed_by_number_literals() {
+        for (expression, expected) in [
+            ("=2+2", 4.0),
+            ("=8-3-2", 3.0),
+            ("=1+2*3", 7.0),
+            ("=2.5-.5", 2.0),
+            ("=1e-3+2E+2-1", 199.001),
+            ("=SUM(1+2,7-4)", 6.0),
+            ("=1--2", 3.0),
+            ("=10-A1", 6.0),
+        ] {
+            assert_eq!(
+                eval_one(expression, &[(0, 0, "4")]),
+                CalculatedValue::Number(expected),
+                "{expression}"
+            );
+        }
+        for invalid in ["=2e+", "=2e--3", "=1.2.3"] {
+            assert!(calculate(&numeric_model(&[(0, 0, invalid)])).is_err());
+        }
+    }
+
+    #[test]
     fn target_evaluation_pulls_only_transitive_inputs() {
         // A1=1 (constant), B1 reads A1, C1 is an unrelated formula far away.
         let model = SpreadsheetModel {
@@ -3209,5 +4422,84 @@ mod tests {
         ));
         // Only the requested root is reported; the cycle partner stays unevaluated.
         assert_eq!(result.values.len(), 1);
+    }
+
+    #[test]
+    fn extended_tencent_docs_formula_catalog_evaluates_accurately() {
+        let cells = vec![
+            (0u32, 0u32, "华东"),
+            (0, 1, "A"),
+            (0, 2, "100"),
+            (1, 0, "华东"),
+            (1, 1, "B"),
+            (1, 2, "200"),
+            (2, 0, "华北"),
+            (2, 1, "A"),
+            (2, 2, "150"),
+        ];
+        assert_eq!(
+            eval_one("=COUNTIFS(A1:A3, \"华东\", B1:B3, \"A\")", &cells),
+            CalculatedValue::Number(1.0)
+        );
+        assert_eq!(
+            eval_one("=SUMIFS(C1:C3, A1:A3, \"华东\")", &cells),
+            CalculatedValue::Number(300.0)
+        );
+        assert_eq!(
+            eval_one("=AVERAGEIFS(C1:C3, A1:A3, \"华东\")", &cells),
+            CalculatedValue::Number(150.0)
+        );
+        assert_eq!(
+            eval_one("=SUMPRODUCT(C1:C3, C1:C3)", &cells),
+            CalculatedValue::Number(72500.0)
+        );
+        assert_eq!(
+            eval_one("=RANK(200, C1:C3)", &cells),
+            CalculatedValue::Number(1.0)
+        );
+        assert_eq!(
+            eval_one(
+                "=IFS(C1>150, \"高\", C1>=100, \"中\", TRUE, \"低\")",
+                &cells
+            ),
+            CalculatedValue::Text("中".into())
+        );
+        assert_eq!(
+            eval_one("=SWITCH(\"B\", \"A\", 1, \"B\", 2, 0)", &cells),
+            CalculatedValue::Number(2.0)
+        );
+        assert_eq!(
+            eval_one("=PROPER(\"hello world\")", &cells),
+            CalculatedValue::Text("Hello World".into())
+        );
+        assert_eq!(
+            eval_one("=REPT(\"★\", 3)", &cells),
+            CalculatedValue::Text("★★★".into())
+        );
+        assert_eq!(
+            eval_one("=DATEDIF(DATE(2026,1,1), DATE(2026,3,15), \"M\")", &cells),
+            CalculatedValue::Number(2.0)
+        );
+        assert_eq!(
+            eval_one("=NETWORKDAYS(DATE(2026,12,7), DATE(2026,12,13))", &cells),
+            CalculatedValue::Number(5.0)
+        );
+        assert_eq!(
+            eval_one("=MROUND(17, 5)", &cells),
+            CalculatedValue::Number(15.0)
+        );
+        assert_eq!(
+            eval_one("=ISNUMBER(C1)", &cells),
+            CalculatedValue::Bool(true)
+        );
+        assert_eq!(eval_one("=ISTEXT(A1)", &cells), CalculatedValue::Bool(true));
+        assert_eq!(
+            eval_one("=CHOOSE(2, \"一\", \"二\", \"三\")", &cells),
+            CalculatedValue::Text("二".into())
+        );
+        assert_eq!(
+            eval_one("=ROWS(A1:C3)*COLUMNS(A1:C3)", &cells),
+            CalculatedValue::Number(9.0)
+        );
     }
 }

@@ -1,3 +1,5 @@
+import { openArtifactEvents } from "../runtime/fileAccessUpdates.js";
+import { authFetch } from "../auth/index.js";
 import { trackOfflineEngineLoad } from "../offline/registerOfflineShell.js";
 import { loadWasmMindmapEngine } from "@open-office/mindmap-engine";
 import { useEffect, useMemo, useState } from "react";
@@ -6,18 +8,20 @@ import { OpenOfficeSdk } from "@open-office/sdk";
 import type { ArtifactKind } from "@open-office/schema/artifact";
 import { api } from "../api.js";
 import { OfflineArtifactSession } from "../runtime/offlineArtifactSession.js";
+import { independentCellTarget } from "../spreadsheet/spreadsheetConflictScopes.js";
 import { artifactCommandScopes } from "../runtime/offlineArtifactScopes.js";
 
-const sdk = new OpenOfficeSdk();
+const sdk = new OpenOfficeSdk({ fetcher: authFetch });
 
 /** Lifecycle only: all local domain edits execute in the canonical WASM engine. */
-export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind, actorId: string) {
+export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind, actorId: string, onlineOnly = false) {
   const session = useMemo(() => new OfflineArtifactSession({
-    artifactId, kind, actorId,
+    artifactId, kind, actorId, onlineOnly,
     adapter: { apply: async (snapshot, envelope) => (await applyArtifactCommands(snapshot, envelope.commands)).snapshot },
     scopes: artifactCommandScopes,
+    independentTarget: kind === "spreadsheet" ? independentCellTarget : undefined,
     transport: { readSnapshot: () => api.getArtifact(artifactId), submit: (_id, envelope) => sdk.submit(envelope), history: id => sdk.history(id) },
-  }), [artifactId, kind, actorId]);
+  }), [artifactId, kind, actorId, onlineOnly]);
   const [state, setState] = useState(() => session.readState());
   useEffect(() => {
     const unsubscribe = session.subscribe(() => setState(session.readState()));
@@ -40,8 +44,8 @@ export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind
   }, [session, kind]);
   useEffect(() => {
     // Mindmap already consumes this stream for projection hints and presence.
-    if (kind === "mindmap" || !state.committedSnapshot || typeof EventSource === "undefined") return;
-    const source = new EventSource(`/api/artifacts/${encodeURIComponent(artifactId)}/event-stream?sinceRevision=${state.committedSnapshot.artifact.revision}`);
+    if (kind === "mindmap" || !state.committedSnapshot) return;
+    const source = openArtifactEvents(artifactId, state.committedSnapshot.artifact.revision);
     source.addEventListener("revision", event => {
       try {
         const notice: unknown = JSON.parse((event as MessageEvent<string>).data);

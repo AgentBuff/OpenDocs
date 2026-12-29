@@ -84,6 +84,8 @@ test.describe("online Docs attachments and pagination", () => {
     const name = "附件原件.dat";
     const bytes = Buffer.from([0, 3, 13, 10, 127, 128, 254, 255]);
     await openDocument(page, fixture.artifactId);
+    await page.getByRole("button", { name: "工具栏切换" }).click();
+    await page.getByRole("menuitem", { name: "简约工具栏" }).click();
     await page.getByRole("button", { name: "插入内容" }).click();
     const chooser = page.waitForEvent("filechooser");
     await page.getByRole("menuitem", { name: "附件", exact: true }).click();
@@ -116,7 +118,7 @@ test.describe("online Docs attachments and pagination", () => {
     await expect(file).toBeVisible();
   });
 
-  test("paginates a single long paragraph by layout, honors a forced break and leaves the document untouched", async ({ page, request }) => {
+  test("paginates a single long paragraph by layout, honors a forced break and leaves the document untouched", async ({ page, request }, info) => {
     await configuredPreviewFixture(request, fixture.artifactId);
     const original = await snapshot(request, fixture.artifactId);
     await openDocument(page, fixture.artifactId);
@@ -132,6 +134,7 @@ test.describe("online Docs attachments and pagination", () => {
     await expect(paper.getByText("I", { exact: true })).toBeVisible();
     await expect(preview.getByRole("button", { name: "上一页" })).toBeDisabled();
     expect(await markerOffset(slice, "第一页开头")).not.toBeNull();
+    await paper.screenshot({ path: info.outputPath("first-page.png") });
     expect(await markerOffset(slice, "强制分页后的短段落")).toBeNull();
 
     const next = preview.getByRole("button", { name: "下一页" });
@@ -149,6 +152,7 @@ test.describe("online Docs attachments and pagination", () => {
     const offset = await markerOffset(slice, "强制分页后的短段落");
     expect(offset).not.toBeNull();
     expect(offset!).toBeLessThan(50);
+    await paper.screenshot({ path: info.outputPath("forced-page.png") });
     expect(await markerOffset(slice, "长段落结尾")).toBeNull();
     await preview.getByRole("button", { name: "上一页" }).click();
     expect(await markerOffset(slice, "长段落结尾")).not.toBeNull();

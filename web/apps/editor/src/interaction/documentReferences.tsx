@@ -1,3 +1,4 @@
+import { effectiveOutlineLevel } from "../runtime/tocSettings.js";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import type { DocumentModel, ReferenceDisplay } from "@open-office/schema/artifact";
 
@@ -10,14 +11,26 @@ export function resolveDocumentReference(model: DocumentModel, id: string, displ
   }
   const caption = model.references.captions.find(item => item.id === id);
   if (!caption || !blocks.has(caption.blockId) || !blocks.has(caption.targetBlockId)) return null;
-  const pending = [...model.root].reverse(); let number = 0;
+  const pending = [...model.root].reverse();
+  const chapters = Array<number>(caption.chapterLevel ?? 0).fill(0);
+  const matching = new Set(model.references.captions.filter(c => c.label === caption.label &&
+    c.chapterLevel === caption.chapterLevel && blocks.has(c.targetBlockId)).map(c => c.blockId));
+  let number = 0;
   while (pending.length) {
     const block = blocks.get(pending.pop()!); if (!block) return null;
-    number += model.references.captions.filter(item => item.blockId === block.id && item.label === caption.label && blocks.has(item.targetBlockId)).length;
+    const level = chapters.length ? effectiveOutlineLevel(block) : 0;
+    if (level && level <= chapters.length) {
+      chapters[level - 1]++;
+      chapters.fill(0, level);
+      number = 0;
+    }
+    if (matching.has(block.id)) number++;
     if (block.id === caption.blockId) break;
     pending.push(...[...block.children].reverse());
   }
-  return { blockId: caption.blockId, text: display === "number" ? String(number) : display === "text" ? blocks.get(caption.blockId)!.content?.text || `${caption.label} ${number}` : `${caption.label} ${number}` };
+  const sequence = chapters.length ? chapters.join(".") + (caption.chapterSeparator ?? "-") + number : String(number);
+  const label = caption.hideLabel ? sequence : caption.label + " " + sequence;
+  return { blockId: caption.blockId, text: display === "number" ? sequence : display === "text" ? blocks.get(caption.blockId)!.content?.text || label : label };
 }
 const ReferenceContext = createContext<Map<string, { text: string; target: string | null; kind: string }>>(new Map());
 export function DocumentReferenceView({ model, children }: { model: DocumentModel | null; children: ReactNode }) {

@@ -1,3 +1,4 @@
+import { continueAfterBlock } from "./blockContinuation.js";
 import type { KeyboardEvent } from "react";
 
 import type { DocumentBlock } from "@open-office/schema/artifact";
@@ -68,8 +69,13 @@ export function createObjectKeyboardBehavior(blockId: string, session: BlockSess
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     if (session.state.editingLocked || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     const target = event.target;
-    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-    if (event.key === "Delete" || event.key === "Backspace") {
+    // The capture-phase object router runs before a drawing handle can
+    // claim arrow keys. Preserve native activation for its toolbar too.
+    if (target instanceof Element && target.closest('button, input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (event.key === "ArrowDown" && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) continueAfterBlock(session, blockId, "down");
+    } else if (event.key === "Delete" || event.key === "Backspace") {
       // The root router has already required the explicit object selection.
       event.preventDefault();
       session.deleteBlock(blockId);

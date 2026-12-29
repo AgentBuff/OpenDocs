@@ -10,6 +10,7 @@ import { createDocumentEngine, loadWasmDocumentEngine } from "@open-office/docum
 import { CURRENT_SCHEMA_VERSION, type DocumentCommand, type SnapshotEnvelope } from "@open-office/schema/artifact";
 import { initSync } from "../../../packages/document-engine/wasm/oo_document_wasm.js";
 import { api, ApiRequestError } from "../src/api.js";
+import * as authFetchMod from "../src/auth/fetch.js";
 import { BlockEditor } from "../src/blockEditor.js";
 import { useBlockSession } from "../src/hooks/useBlockSession.js";
 import { Editor } from "../src/Editor.js";
@@ -27,9 +28,9 @@ function snapshot(text: string, revision: number): SnapshotEnvelope {
   } } } };
 }
 let stream: EventSourceStub;
-class EventSourceStub extends EventTarget {
+class EventSourceStub extends EventTarget implements authFetchMod.EventStreamHandle {
   close = vi.fn();
-  constructor() { super(); stream = this; }
+  constructor(readonly url: string) { super(); stream = this; }
   notify(revision: number) { this.dispatchEvent(new MessageEvent("revision", {data: JSON.stringify({kind:"revision", artifactId:"doc", revision, structureChanged:false, changedEntities:["p"]})})); }
 }
 let node: HTMLDivElement, root: Root;
@@ -39,7 +40,8 @@ function Editable() {
 }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("EventSource", EventSourceStub);
+  vi.spyOn(api, "documentProtection").mockResolvedValue({ version: 0, mode: "off" });
+  vi.spyOn(authFetchMod, "openAuthenticatedEventStream").mockImplementation((url) => new EventSourceStub(url));
   for (const key of ["sessionStorage", "localStorage"]) {
     const values = new Map<string,string>();
     vi.stubGlobal(key, { getItem: (name: string) => values.get(name) ?? null, setItem: (name: string, value: string) => values.set(name, value),
@@ -50,6 +52,16 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); node.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("online document entry points", () => {
+  it("surfaces an incompatible initial snapshot error cleanly in the editor", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(api, "getMeta").mockResolvedValue({ id: "doc", kind: "document", title: "联调", ownerId: "me",
+      size: 0, version: 1, starred: false, createdAt: "2025-01-01", updatedAt: "2025-01-01" });
+    vi.spyOn(api, "getArtifact").mockRejectedValue(new Error("不支持的 schema 版本：32"));
+    await act(async () => root.render(<ThemeRuntime storageKey={null}>
+      <Editor id="doc" title="联调" onBack={() => undefined} />
+    </ThemeRuntime>));
+    await vi.waitFor(() => expect(node.textContent).toContain("不支持的 schema 版本：32"));
+  });
   it("uploads a file through the editor, commits it, reopens it and traverses attachment history", async () => {
     const engine = (await createDocumentEngine(loadWasmDocumentEngine)).loadSnapshot(snapshot("正文", 1));
     const meta = {id:"doc", kind:"document" as const, title:"文稿", ownerId:"me", size:0,
@@ -107,6 +119,23 @@ describe("online document entry points", () => {
       await act(async () => root.render(null));
       engine.dispose();
     }
+  });
+
+  it.each(["readOnly", "controlsOnly"] as const)("blocks attachment uploads when protected in %s mode", async mode => {
+    vi.mocked(api.documentProtection).mockResolvedValue({ version: 1, mode });
+    vi.spyOn(api, "getArtifact").mockResolvedValue(snapshot("已保护", 1));
+    vi.spyOn(api, "getHistoryState").mockResolvedValue({ canUndo: true, canRedo: false });
+    vi.spyOn(api, "getMeta").mockResolvedValue({ id:"doc", kind:"document", title:"文稿", ownerId:"me", size:0,
+      version:1, starred:false, createdAt:"2025-01-01", updatedAt:"2025-01-01" });
+    const upload = vi.spyOn(api, "uploadAsset");
+    await act(async () => root.render(<ThemeRuntime storageKey={null}><Editor id="doc" title="文稿" onBack={() => undefined}/></ThemeRuntime>));
+    expect(node.querySelector(".block-row__content")?.getAttribute("contenteditable")).toBe("false");
+    const picker = node.querySelector<HTMLInputElement>('input[aria-label="上传附件"]')!;
+    await act(async () => {
+      Object.defineProperty(picker, "files", { value: [new File(["test"], "test.csv")] });
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it("releases a staged upload when its document closes before the upload finishes", async () => {
@@ -174,7 +203,8 @@ describe("online document entry points", () => {
   });
 
   it("renders a shared viewer without a writable editor, follows new revisions and removes the view after revocation", async () => {
-    const access = vi.spyOn(api, "documentAccess").mockResolvedValue({artifactId:"doc", title:"共享文档", kind:"document", role:"viewer"});
+    const access = vi.spyOn(api, "documentAccess").mockResolvedValue({artifactId:"doc", title:"共享文档", kind:"document", role:"viewer",
+        security:{ version:0, allowCopy:true, allowComments:false, watermark:false, caption:"", opacity:16, angle:-24, fontSize:16, color:"gray" }});
     const get = vi.spyOn(api,"getArtifact").mockResolvedValue(snapshot("可读 <草稿>", 2));
     const submit = vi.spyOn(api,"submitTransaction");
     await act(async () => root.render(<SharedDocument id="doc" onBack={() => undefined}/>));
@@ -195,7 +225,8 @@ describe("online document entry points", () => {
     window.history.replaceState(null, "", "?doc=doc");
     try {
       vi.spyOn(api, "getMeta").mockRejectedValue(new ApiRequestError(403,"权限不足"));
-      vi.spyOn(api, "documentAccess").mockResolvedValue({artifactId:"doc", title:"文稿", kind:"document", role:"viewer"});
+      vi.spyOn(api, "documentAccess").mockResolvedValue({artifactId:"doc", title:"文稿", kind:"document", role:"viewer",
+        security:{ version:0, allowCopy:true, allowComments:false, watermark:false, caption:"", opacity:16, angle:-24, fontSize:16, color:"gray" }});
       vi.spyOn(api, "getArtifact").mockResolvedValue(snapshot("阅读内容", 1));
       await act(async () => root.render(<App/>));
       expect(node.querySelector("article")?.textContent).toBe("阅读内容");
@@ -207,7 +238,7 @@ describe("online document entry points", () => {
     expect(documentShareUrl("a/b", "https://example.test/team?token=private#here")).toBe("https://example.test/team?doc=a%2Fb&shared=1");
     vi.spyOn(api,"documentCollaborators").mockResolvedValueOnce([{userId:"collaborator",role:"viewer"}]).mockResolvedValueOnce([]);
     const update = vi.spyOn(api,"setDocumentCollaborator").mockRejectedValueOnce(new ApiRequestError(403,"权限不足")).mockResolvedValueOnce(undefined);
-    await act(async () => root.render(<DocumentSharePanel id="doc" role="owner" onClose={() => undefined}/>));
+    await act(async () => root.render(<DocumentSharePanel id="doc" role="owner" revision={1} onClose={() => undefined}/>));
     await act(async () => node.querySelector<HTMLButtonElement>('[aria-label="移除 collaborator"]')!.click());
     expect(node.textContent).toContain("权限不足");
     expect(node.textContent).toContain("collaborator");

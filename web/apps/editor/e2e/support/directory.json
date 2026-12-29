@@ -1,0 +1,7 @@
+[
+  {"userId":"dev-user","displayName":"开发用户","organizationId":"demo","organizationName":"示例团队","departmentId":"product","departmentName":"产品部"},
+  {"userId":"design-01","displayName":"林安","organizationId":"demo","organizationName":"示例团队","departmentId":"design","departmentName":"设计部"},
+  {"userId":"design-02","displayName":"周晴","organizationId":"demo","organizationName":"示例团队","departmentId":"design","departmentName":"设计部"},
+  {"userId":"pm-01","transferApprover":true,"displayName":"林安","organizationId":"demo","organizationName":"示例团队","departmentId":"product","departmentName":"产品部"},
+  {"userId":"outside-01","displayName":"其他企业用户","organizationId":"external","organizationName":"其他企业","departmentId":"design","departmentName":"设计部"}
+]

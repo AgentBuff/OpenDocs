@@ -71,7 +71,8 @@ async function evaluate(cdp, expression) {
 async function waitFor(cdp, expression, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await evaluate(cdp, expression)) return;
+    // Return only the predicate result. DOM nodes cannot be serialized by value.
+    if (await evaluate(cdp, `Boolean(${expression})`)) return;
     await sleep(100);
   }
   throw new Error(`等待浏览器条件超时：${expression}`);

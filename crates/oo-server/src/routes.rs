@@ -5,7 +5,7 @@
 //! 也不得重新注册旧的 `/api/docs/**` 路由。
 //!
 //! **不要在本模块新增处理器。** 唯一真正注册的路由是 [`health`]；其余 `pub` 项
-//! （[`list_snapshots`]、[`get_snapshot`]、[`restore_snapshot`]、[`history_state`]、
+//! （[`list_snapshots`]、[`get_snapshot`]、[`history_state`]、
 //! [`submit_transaction`]、[`artifact_snapshot_key`]、[`download_content_disposition`]）
 //! 都是被 `artifact_routes` 复用的支撑函数，不是路由。
 //!
@@ -21,11 +21,11 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::artifact_routes::artifact_for;
 use crate::artifact_routes::{authorize, Role};
 use crate::auth::CurrentUser;
 use crate::db::{self, ArtifactKind, ArtifactMeta};
 use crate::error::AppError;
-use crate::request_context;
 use crate::transaction_kernel;
 use crate::AppState;
 use oo_document::{
@@ -62,7 +62,8 @@ async fn load_model_from_snapshot_key(
     snapshot_key: &str,
 ) -> Result<DocumentModel, AppError> {
     load_owned(state, user, id).await?;
-    let bytes = state.store.get(snapshot_key).await?;
+    let bytes =
+        crate::artifact_routes::registered_bytes(state, id, snapshot_key, "snapshot").await?;
     let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes)
         .map_err(|error| AppError::Internal(format!("历史 Artifact JSON 无效：{error}")))?;
     artifact
@@ -80,17 +81,20 @@ async fn load_model_from_snapshot_key(
 }
 
 /// 读取并校验指定版本的 Artifact。版本登记表是唯一的定位来源，不能由请求拼接对象键。
-async fn load_snapshot(
+pub(crate) async fn load_snapshot(
     state: &AppState,
     user: &CurrentUser,
     id: &str,
     version: i64,
 ) -> Result<SnapshotEnvelope, AppError> {
-    load_owned(state, user, id).await?;
+    let meta = load_owned(state, user, id).await?;
+    crate::spreadsheet_protection::require_full_view(state, user, &meta).await?;
     let snapshot = db::get_artifact_snapshot(&state.pool, id, version)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("文档 {id} 的版本 {version} 不存在")))?;
-    let bytes = state.store.get(&snapshot.snapshot_key).await?;
+    let bytes =
+        crate::artifact_routes::registered_bytes(state, id, &snapshot.snapshot_key, "snapshot")
+            .await?;
     let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes)
         .map_err(|error| AppError::Internal(format!("已保存的历史 Artifact JSON 无效：{error}")))?;
     artifact
@@ -113,17 +117,39 @@ pub struct SnapshotMeta {
     pub version: i64,
     pub created_at: DateTime<Utc>,
     pub current: bool,
+    pub name: Option<String>,
+    pub label_version: i64,
+    pub can_restore: bool,
+    pub can_copy: bool,
+    pub author_id: Option<String>,
+    pub action: RevisionAction,
+    pub restored_from: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RevisionAction {
+    Create,
+    Edit,
+    Undo,
+    Redo,
+    Restore,
+    Unknown,
 }
 
 /// 列出仍被保留的不可变 Artifact revisions。
 ///
-/// 历史版本不会覆盖当前指针；列表只返回版本号和时间，不泄露 BlobStore 的对象键。
+/// 历史版本不会覆盖当前指针；列表返回版本元数据，不泄露 BlobStore 的对象键。
 pub async fn list_snapshots(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<SnapshotMeta>>, AppError> {
     let current = load_owned(&state, &user, &id).await?;
+    let policy = crate::spreadsheet_protection::restrictions(&state, &user, &current).await?;
+    if policy.has_private() && policy.hidden() {
+        return Err(AppError::Forbidden);
+    }
     let snapshots = db::list_artifact_snapshots(&state.pool, &id)
         .await?
         .into_iter()
@@ -131,6 +157,24 @@ pub async fn list_snapshots(
             current: snapshot.version == current.version,
             version: snapshot.version,
             created_at: snapshot.created_at,
+            name: snapshot.name,
+            label_version: snapshot.label_version,
+            can_restore: current.owner_id == user.id && !policy.has_private(),
+            can_copy: current.owner_id == user.id,
+            action: match snapshot.origin.as_deref() {
+                None if snapshot.version == 1 => RevisionAction::Create,
+                None => RevisionAction::Unknown,
+                Some("undo") => RevisionAction::Undo,
+                Some("redo") => RevisionAction::Redo,
+                Some("import") if snapshot.restored_from.is_some() => RevisionAction::Restore,
+                Some(_) => RevisionAction::Edit,
+            },
+            // Initial creation has no transaction. Later unrecorded versions
+            // must never be attributed to the owner by default.
+            author_id: snapshot
+                .author_id
+                .or_else(|| (snapshot.version == 1).then(|| current.owner_id.clone())),
+            restored_from: snapshot.restored_from,
         })
         .collect();
     Ok(Json(snapshots))
@@ -151,7 +195,16 @@ pub async fn history_state(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<ArtifactHistoryState>, AppError> {
-    load_owned(&state, &user, &id).await?;
+    let meta = load_owned(&state, &user, &id).await?;
+    if crate::spreadsheet_protection::restrictions(&state, &user, &meta)
+        .await?
+        .protected()
+    {
+        return Ok(Json(ArtifactHistoryState {
+            can_undo: false,
+            can_redo: false,
+        }));
+    }
     let (can_undo, can_redo) = db::artifact_history_state(&state.pool, &id).await?;
     Ok(Json(ArtifactHistoryState { can_undo, can_redo }))
 }
@@ -166,175 +219,13 @@ pub async fn get_snapshot(
     Ok(Json(snapshot))
 }
 
-/// 将指定历史版本恢复为一个新的当前版本，而不是把文档指针回拨到旧版本。
-/// `If-Match` 保护恢复操作不会覆盖用户在查看历史期间产生的新编辑。
-/// `x-transaction-id` 是 system/import 写入的幂等键，响应使用 typed CommitResult。
-pub async fn restore_snapshot(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((id, version)): Path<(String, i64)>,
-    headers: HeaderMap,
-) -> Result<Json<TransactionCommit>, AppError> {
-    let transaction_id = transaction_id_header(&headers)?;
-    let expected_version = expected_version(&headers)?;
-    let current = load_owned(&state, &user, &id).await?;
-    // A lost response must be safely retryable even though the document has
-    // already advanced.  Resolve the transaction id before the If-Match check;
-    // a new transaction still remains protected by the revision guard below.
-    if db::get_artifact_transaction(&state.pool, &id, &transaction_id)
-        .await?
-        .is_some()
-    {
-        return Ok(Json(
-            empty_transaction_commit(&state, &id, &transaction_id, current).await?,
-        ));
-    }
-    if current.version != expected_version {
-        return Err(AppError::VersionConflict);
-    }
-    if version <= 0 {
-        return Err(AppError::BadRequest("snapshot 版本号必须为正数".into()));
-    }
-    if version == current.version {
-        return Ok(Json(
-            empty_transaction_commit(&state, &id, &transaction_id, current).await?,
-        ));
-    }
-    let snapshot = load_snapshot(&state, &user, &id, version).await?;
-    let model = match snapshot.artifact.payload {
-        ArtifactPayload::Document(model) => model,
-        _ => {
-            return Err(AppError::Internal(
-                "历史 snapshot 不是 Document Artifact".into(),
-            ))
-        }
-    };
-    let committed = save_artifact_transaction(
-        &state,
-        &user,
-        &id,
-        expected_version,
-        model,
-        &transaction_id,
-        "document.artifactRestored",
-    )
-    .await?;
-    Ok(Json(committed))
-}
-
-fn artifact_for(
-    id: &str,
-    revision: u64,
-    payload: ArtifactPayload,
-) -> Result<ArtifactEnvelope, AppError> {
-    let mut artifact = ArtifactEnvelope::new(id, payload);
-    artifact.revision = revision;
-    artifact
-        .validate()
-        .map_err(|error| AppError::BadRequest(format!("Artifact 无效：{error}")))?;
-    Ok(artifact)
-}
-
-/// Restore/import is a system write, but it still crosses the same typed
-/// transaction boundary as an editor command. The snapshot pointer,
-/// idempotency row, history entry and durable outbox event are committed by
-/// one SQLite transaction.
-async fn save_artifact_transaction(
-    state: &AppState,
-    user: &CurrentUser,
-    id: &str,
-    expected_version: i64,
-    model: DocumentModel,
-    transaction_id: &str,
-    event_type: &str,
-) -> Result<TransactionCommit, AppError> {
-    let _write_guard = state.write_lock.lock().await;
-    let meta = load_owned(state, user, id).await?;
-    if let Some(record) = db::get_artifact_transaction(&state.pool, id, transaction_id).await? {
-        let (can_undo, can_redo) = db::artifact_history_state(&state.pool, id).await?;
-        let revision = u64::try_from(record.version)
-            .map_err(|_| AppError::Internal("事务 revision 超出协议范围".into()))?;
-        return Ok(TransactionCommit {
-            result: CommitResult {
-                protocol_version: CURRENT_PROTOCOL_VERSION,
-                artifact_id: id.to_string(),
-                transaction_id: transaction_id.to_string(),
-                revision,
-                invalidation: document_invalidation(
-                    &record.changed_entities,
-                    &[],
-                    record.structure_changed,
-                ),
-                mutations: Vec::new(),
-                events: Vec::new(),
-            },
-            document: meta,
-            can_undo,
-            can_redo,
-        });
-    }
-    if meta.version != expected_version {
-        return Err(AppError::VersionConflict);
-    }
-    let referenced_assets = model.asset_references();
-    let (snapshot_key, next_version) =
-        prepare_artifact_save(state, user, id, expected_version, model).await?;
-    let blobs = db::get_artifact_blob_keys(&state.pool, id)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("文档 {id} 不存在")))?;
-    let before_snapshot_key = blobs.snapshot_key;
-    let revision = u64::try_from(next_version)
-        .map_err(|_| AppError::Internal("事务 revision 超出协议范围".into()))?;
-    let events = vec![DomainEventRecord {
-        event_id: crate::events::transaction_event_id(&id, &transaction_id, revision as u64, "0"),
-        type_id: event_type.into(),
-        payload: serde_json::json!({ "documentId": id, "revision": revision }),
-    }];
-    let changed_blocks: Vec<String> = Vec::new();
-    let committed = transaction_kernel::commit_candidate(
-        state,
-        &snapshot_key,
-        db::ArtifactTransactionCommit {
-            id,
-            expected_version,
-            snapshot_key: &snapshot_key,
-            transaction_id,
-            author_id: &user.id,
-            client_actor_id: &user.id,
-            changed_entities: &changed_blocks,
-            structure_changed: true,
-            origin: "import",
-            commands_json: "[]",
-            before_snapshot_key: &before_snapshot_key,
-            events: &events,
-        },
-        &referenced_assets,
-    )
-    .await?;
-    let (can_undo, can_redo) = db::artifact_history_state(&state.pool, id).await?;
-    Ok(TransactionCommit {
-        result: CommitResult {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
-            artifact_id: id.to_string(),
-            transaction_id: transaction_id.to_string(),
-            revision,
-            invalidation: document_invalidation(&[], &[], true),
-            mutations: Vec::new(),
-            events,
-        },
-        document: committed,
-        can_undo,
-        can_redo,
-    })
-}
-
 async fn prepare_artifact_save(
     state: &AppState,
     user: &CurrentUser,
     id: &str,
     expected_version: i64,
     model: DocumentModel,
-) -> Result<(String, i64), AppError> {
+) -> Result<(String, crate::store::BlobDigest), AppError> {
     model
         .validate()
         .map_err(|error| AppError::BadRequest(format!("Document schema 无效：{error}")))?;
@@ -355,8 +246,8 @@ async fn prepare_artifact_save(
     let bytes = serde_json::to_vec(&artifact)
         .map_err(|error| AppError::Internal(format!("序列化 Artifact 失败：{error}")))?;
     let snapshot_key = artifact_snapshot_key(id, next_version);
-    state.store.put(&snapshot_key, &bytes).await?;
-    Ok((snapshot_key, next_version))
+    let digest = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes).await?;
+    Ok((snapshot_key, digest))
 }
 
 #[derive(Serialize)]
@@ -367,30 +258,6 @@ pub struct TransactionCommit {
     pub document: ArtifactMeta,
     pub can_undo: bool,
     pub can_redo: bool,
-}
-
-async fn empty_transaction_commit(
-    state: &AppState,
-    artifact_id: &str,
-    transaction_id: &str,
-    document: ArtifactMeta,
-) -> Result<TransactionCommit, AppError> {
-    let (can_undo, can_redo) = db::artifact_history_state(&state.pool, artifact_id).await?;
-    Ok(TransactionCommit {
-        result: CommitResult {
-            protocol_version: CURRENT_PROTOCOL_VERSION,
-            artifact_id: artifact_id.to_string(),
-            transaction_id: transaction_id.to_string(),
-            revision: u64::try_from(document.version)
-                .map_err(|_| AppError::Internal("事务 revision 超出协议范围".into()))?,
-            invalidation: Invalidation::default(),
-            mutations: Vec::new(),
-            events: Vec::new(),
-        },
-        document,
-        can_undo,
-        can_redo,
-    })
 }
 
 /// Document engine 在通用 ArtifactCommandEnvelope 上的 HTTP 适配器。
@@ -415,7 +282,7 @@ pub(crate) async fn commit_document_commands(
     user: CurrentUser,
     id: String,
     prepared: transaction_kernel::PreparedTransaction,
-    accepted_review: Option<&str>,
+    accepted_review: Option<crate::review::Acceptance<'_>>,
 ) -> Result<Json<TransactionCommit>, AppError> {
     // Document transaction 使用独立日志做幂等。重试时即使文档已经进入更高 revision，
     // 也返回原提交摘要，不重复应用 block 操作。
@@ -441,8 +308,10 @@ pub(crate) async fn commit_document_commands(
     let transaction_id = prepared.transaction_id;
     let base_revision = prepared.expected_version;
 
+    let policy = crate::document_protection::for_user(&state, &user, &id).await?;
     let history = history_operation(&transaction)?;
     if let Some(history) = history {
+        policy.require_unprotected()?;
         return submit_history_transaction(
             &state,
             &user,
@@ -468,6 +337,7 @@ pub(crate) async fn commit_document_commands(
         .into_iter()
         .map(document_command_from_record)
         .collect::<Result<Vec<_>, _>>()?;
+    policy.authorize_commands(engine.model(), &commands)?;
     let result = engine
         .execute(DocumentCommandBatch {
             base_revision: transaction.base_revision,
@@ -475,7 +345,7 @@ pub(crate) async fn commit_document_commands(
         })
         .map_err(document_engine_error)?;
     let referenced_assets = engine.model().asset_references();
-    let (snapshot_key, _) =
+    let (snapshot_key, digest) =
         prepare_artifact_save(&state, &user, &id, base_revision, engine.model().clone()).await?;
     let blobs = db::get_artifact_blob_keys(&state.pool, &id)
         .await?
@@ -491,9 +361,9 @@ pub(crate) async fn commit_document_commands(
         &result.mutations,
         &user.id,
     )?;
-    let committed = transaction_kernel::commit_review_candidate(
+    let committed = transaction_kernel::commit_with_metadata(
         &state,
-        &snapshot_key,
+        digest,
         db::ArtifactTransactionCommit {
             id: &id,
             expected_version: base_revision,
@@ -509,7 +379,8 @@ pub(crate) async fn commit_document_commands(
             events: &events,
         },
         &referenced_assets,
-        accepted_review,
+        None,
+        accepted_review.map(|decision| (decision, engine.model())),
     )
     .await?;
     let revision = u64::try_from(committed.version)
@@ -613,7 +484,8 @@ async fn submit_history_transaction(
     };
     let model = load_model_from_snapshot_key(state, user, id, target_key).await?;
     let referenced_assets = model.asset_references();
-    let (snapshot_key, _) = prepare_artifact_save(state, user, id, base_revision, model).await?;
+    let (snapshot_key, digest) =
+        prepare_artifact_save(state, user, id, base_revision, model).await?;
     let commands_json = serde_json::to_string(&transaction.commands)
         .map_err(|error| AppError::Internal(format!("事务记录序列化失败：{error}")))?;
     let origin = match history.action {
@@ -625,8 +497,8 @@ async fn submit_history_transaction(
         .ok_or_else(|| AppError::Internal("事务 revision 超出服务端范围".into()))?;
     let events = vec![DomainEventRecord {
         event_id: crate::events::transaction_event_id(
-            &id,
-            &transaction_id,
+            id,
+            transaction_id,
             revision as u64,
             "history",
         ),
@@ -642,7 +514,7 @@ async fn submit_history_transaction(
     }];
     let committed = transaction_kernel::commit_history_candidate(
         state,
-        &snapshot_key,
+        digest,
         db::ArtifactHistoryCommit {
             id,
             expected_version: base_revision,
@@ -803,9 +675,9 @@ fn document_events(
             };
             Ok(DomainEventRecord {
                 event_id: crate::events::transaction_event_id(
-                    &id,
-                    &transaction_id,
-                    revision as u64,
+                    id,
+                    transaction_id,
+                    revision,
                     &index.to_string(),
                 ),
                 type_id: type_id.into(),
@@ -833,6 +705,8 @@ fn document_command_from_record(record: CommandRecord) -> Result<DocumentCommand
         DocumentCommand::ResetBlock { .. } => "document.resetBlock",
         DocumentCommand::MoveBlock { .. } => "document.moveBlock",
         DocumentCommand::SetPageSetup { .. } => "document.setPageSetup",
+        DocumentCommand::SetDefaultTabStop { .. } => "document.setDefaultTabStop",
+        DocumentCommand::SetPageAppearance { .. } => "document.setPageAppearance",
         DocumentCommand::UpsertBookmark { .. } => "document.upsertBookmark",
         DocumentCommand::DeleteBookmark { .. } => "document.deleteBookmark",
         DocumentCommand::UpsertCaption { .. } => "document.upsertCaption",
@@ -850,6 +724,7 @@ fn document_command_from_record(record: CommandRecord) -> Result<DocumentCommand
         DocumentCommand::ConvertToLink { .. } => "document.convertToLink",
         DocumentCommand::SetLinkTarget { .. } => "document.setLinkTarget",
         DocumentCommand::SetCodeConfig { .. } => "document.setCodeConfig",
+        DocumentCommand::SetExtensionData { .. } => "document.setExtensionData",
         DocumentCommand::SetImageConfig { .. } => "document.setImageConfig",
         DocumentCommand::ReplaceBlockText { .. } => "document.replaceBlockText",
         DocumentCommand::ReplaceAllText { .. } => "document.replaceAllText",
@@ -884,19 +759,6 @@ fn document_engine_error(error: DocumentEngineError) -> AppError {
 
 pub(crate) fn artifact_snapshot_key(document_id: &str, version: i64) -> String {
     format!("{document_id}/artifacts/{version}.json")
-}
-
-/// 采用 HTTP 标准的 If-Match 传递客户端所基于的文档 revision，例如 `If-Match: "7"`。
-fn expected_version(headers: &HeaderMap) -> Result<i64, AppError> {
-    i64::try_from(request_context::if_match(headers)?)
-        .map_err(|_| AppError::BadRequest("If-Match 版本号超出服务端范围".into()))
-}
-
-/// Restore is a typed system/import transaction.  Requiring the caller to
-/// supply its transaction id keeps retries idempotent instead of generating a
-/// fresh server-side id for every HTTP retry.
-fn transaction_id_header(headers: &HeaderMap) -> Result<String, AppError> {
-    request_context::transaction_id(headers)
 }
 
 pub(crate) fn download_content_disposition(title: &str, extension: &str) -> String {

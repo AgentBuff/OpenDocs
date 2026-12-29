@@ -2,6 +2,7 @@
 //! remain in the canonical grid and their hidden source is retained in the exchange part.
 use crate::{
     document::{read_paragraph, ImportLossCounters},
+    numbering::{NumberingCounters, NumberingTable},
     styles::StyleSheet,
     xml::{attr, attr_f32, end_local_name, local_name, skip_subtree},
     DocxError,
@@ -11,8 +12,13 @@ use quick_xml::{events::Event, Reader};
 use std::collections::HashMap;
 use std::fmt::Write;
 
+mod grid;
+use grid::Grid;
+
 #[derive(Default)]
 struct Cell {
+    parts: Vec<Grid>,
+    images: Vec<TableCellImage>,
     content: RichText,
     style: TableCellStyle,
     span: usize,
@@ -22,22 +28,50 @@ struct Row {
     height: Option<f32>,
     cells: Vec<Cell>,
 }
+pub struct TableContext<'a> {
+    pub media_relations: &'a HashMap<String, String>,
+    pub sheet: &'a StyleSheet,
+    pub numbering: &'a NumberingTable,
+    pub counters: &'a mut NumberingCounters,
+    pub seq: &'a mut usize,
+    pub losses: &'a mut ImportLossCounters,
+    pub links: &'a HashMap<String, String>,
+    pub metadata: bool,
+}
+
 pub fn read_table(
     reader: &mut Reader<&[u8]>,
-    sheet: &StyleSheet,
-    seq: &mut usize,
-    losses: &mut ImportLossCounters,
-    links: &HashMap<String, String>,
-    metadata: bool,
+    context: &mut TableContext<'_>,
 ) -> Result<DocumentBlock, DocxError> {
-    let id = format!("table-{}", *seq + 1);
+    let id = format!("table-{}", *context.seq + 1);
+    let table = read_grid(reader, context, 0)?.into_table(&id);
+    Ok(DocumentBlock {
+        id,
+        kind: DocumentBlockKind::Table,
+        presentation: Default::default(),
+        content: None,
+        children: vec![],
+        data: BlockData::Table(table),
+    })
+}
+
+fn read_grid(
+    reader: &mut Reader<&[u8]>,
+    context: &mut TableContext<'_>,
+    depth: usize,
+) -> Result<Grid, DocxError> {
     let mut widths = Vec::new();
     let mut rows = Vec::new();
+    let mut table_borders = TableBorderEdges::default();
+    let mut in_table_borders = false;
     loop {
         match reader.read_event()? {
             Event::Start(e) if local_name(&e) == b"tr" => {
-                rows.push(read_row(reader, sheet, seq, losses, links, metadata)?)
+                rows.push(read_row(reader, context, &table_borders, depth)?)
             }
+            Event::Start(e) if local_name(&e) == b"tblBorders" => in_table_borders = true,
+            Event::End(e) if end_local_name(&e) == b"tblBorders" => in_table_borders = false,
+            Event::Empty(e) if in_table_borders => apply_border_edge(&mut table_borders, &e),
             Event::Empty(e) if local_name(&e) == b"gridCol" => widths.push(
                 attr_f32(&e, "w")
                     .filter(|value| *value > 0.)
@@ -62,82 +96,14 @@ pub fn read_table(
     if count == 0 || rows.is_empty() || count > 1000 || rows.len().saturating_mul(count) > 100_000 {
         return Err(DocxError::ResourceLimit("表格为空或单元格过多".into()));
     }
-    let columns: Vec<_> = (0..count)
-        .map(|column| TableColumn {
-            id: format!("{id}-c{column}"),
-            width: widths.get(column).copied().flatten(),
-        })
-        .collect();
-    let mut canonical_rows = Vec::new();
-    let mut merged: Vec<(usize, usize, usize, usize)> = Vec::new();
-    let mut active: HashMap<(usize, usize), usize> = HashMap::new();
-    for (r, row) in rows.into_iter().enumerate() {
-        let mut cells: Vec<_> = (0..count)
-            .map(|c| TableCell {
-                id: format!("{id}-r{r}-c{c}"),
-                content: RichText::default(),
-                style: Default::default(),
-            })
-            .collect();
-        let mut column = 0;
-        let mut next = HashMap::new();
-        for raw in row.cells {
-            cells[column].content = raw.content;
-            cells[column].style = raw.style;
-            if raw.vertical == Some(false) {
-                let Some(&index) = active.get(&(column, raw.span)) else {
-                    return Err(DocxError::InvalidRelationship(
-                        "表格纵向合并没有起始单元格".into(),
-                    ));
-                };
-                merged[index].1 = r;
-                next.insert((column, raw.span), index);
-            } else if raw.span > 1 || raw.vertical == Some(true) {
-                let index = merged.len();
-                merged.push((r, r, column, column + raw.span - 1));
-                if raw.vertical == Some(true) {
-                    next.insert((column, raw.span), index);
-                }
-            }
-            column += raw.span;
-        }
-        active = next;
-        canonical_rows.push(TableRow {
-            id: format!("{id}-r{r}"),
-            height: row.height,
-            cells,
-        });
-    }
-    let merged_ranges = merged
-        .into_iter()
-        .filter(|(r0, r1, c0, c1)| r0 != r1 || c0 != c1)
-        .map(|(r0, r1, c0, c1)| TableRange {
-            start_row_id: canonical_rows[r0].id.clone(),
-            end_row_id: canonical_rows[r1].id.clone(),
-            start_column_id: columns[c0].id.clone(),
-            end_column_id: columns[c1].id.clone(),
-        })
-        .collect();
-    Ok(DocumentBlock {
-        id,
-        kind: DocumentBlockKind::Table,
-        presentation: Default::default(),
-        content: None,
-        children: vec![],
-        data: BlockData::Table(TableBlock {
-            columns,
-            rows: canonical_rows,
-            merged_ranges,
-        }),
-    })
+    widths.resize(count, None);
+    Grid::from_rows(widths, rows, depth)
 }
 fn read_row(
     reader: &mut Reader<&[u8]>,
-    sheet: &StyleSheet,
-    seq: &mut usize,
-    losses: &mut ImportLossCounters,
-    links: &HashMap<String, String>,
-    metadata: bool,
+    context: &mut TableContext<'_>,
+    table_borders: &TableBorderEdges,
+    depth: usize,
 ) -> Result<Row, DocxError> {
     let mut row = Row {
         height: None,
@@ -145,9 +111,10 @@ fn read_row(
     };
     loop {
         match reader.read_event()? {
-            Event::Start(e) if local_name(&e) == b"tc" => row
-                .cells
-                .push(read_cell(reader, sheet, seq, losses, links, metadata)?),
+            Event::Start(e) if local_name(&e) == b"tc" => {
+                row.cells
+                    .push(read_cell(reader, context, table_borders, depth)?)
+            }
             Event::Start(e) if local_name(&e) == b"trPr" => {}
             Event::Empty(e) if local_name(&e) == b"trHeight" => {
                 row.height = attr_f32(&e, "val")
@@ -164,25 +131,56 @@ fn read_row(
 }
 fn read_cell(
     reader: &mut Reader<&[u8]>,
-    sheet: &StyleSheet,
-    seq: &mut usize,
-    losses: &mut ImportLossCounters,
-    links: &HashMap<String, String>,
-    metadata: bool,
+    context: &mut TableContext<'_>,
+    table_borders: &TableBorderEdges,
+    depth: usize,
 ) -> Result<Cell, DocxError> {
     let mut cell = Cell {
         span: 1,
+        style: TableCellStyle {
+            borders: table_borders.clone(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut paragraphs = 0;
     loop {
         match reader.read_event()? {
             Event::Start(e) if local_name(&e) == b"p" => {
-                *seq += 1;
-                let (paragraph, images, default) =
-                    read_paragraph(reader, sheet, *seq, losses, links, metadata)?;
-                if !images.is_empty() {
-                    return Err(DocxError::UnsupportedBlock("image in table cell"));
+                *context.seq += 1;
+                let (paragraph, images, default, _, _) = read_paragraph(
+                    reader,
+                    context.sheet,
+                    context.numbering,
+                    context.counters,
+                    *context.seq,
+                    context.losses,
+                    context.links,
+                    context.metadata,
+                    true,
+                )?;
+                for drawing in images {
+                    let crate::shapes::Drawing::Image {
+                        relation,
+                        alt,
+                        width,
+                        height,
+                        ..
+                    } = drawing
+                    else {
+                        return Err(DocxError::UnsupportedBlock("shape in table cell"));
+                    };
+                    let asset_id = context
+                        .media_relations
+                        .get(&relation)
+                        .ok_or_else(|| DocxError::InvalidRelationship(relation.clone()))?
+                        .clone();
+                    cell.images.push(TableCellImage {
+                        asset_id,
+                        alt,
+                        width,
+                        height,
+                    });
                 }
                 if paragraphs == 0 {
                     cell.style.default_text_style =
@@ -210,7 +208,7 @@ fn read_cell(
                 paragraphs += 1;
             }
             Event::Empty(e) if local_name(&e) == b"p" => {
-                *seq += 1;
+                *context.seq += 1;
                 if paragraphs > 0 {
                     append_text(
                         &mut cell.content,
@@ -223,7 +221,14 @@ fn read_cell(
                 paragraphs += 1;
             }
             Event::Start(e) if local_name(&e) == b"tbl" => {
-                return Err(DocxError::UnsupportedBlock("nested table"))
+                if depth >= 8 {
+                    return Err(DocxError::ResourceLimit("嵌套表格超过 8 层".into()));
+                }
+                cell.flush_paragraphs();
+                paragraphs = 0;
+                let child = read_grid(reader, context, depth + 1)?;
+                cell.parts.push(child);
+                context.losses.flattened_tables += 1;
             }
             Event::Start(e)
                 if [b"tcPr".as_slice(), b"tcBorders"].contains(&local_name(&e).as_slice()) => {}
@@ -251,38 +256,9 @@ fn read_cell(
                             _ => None,
                         })
                 }
-                b"top" | b"right" | b"bottom" | b"left" | b"tl2br" | b"tr2bl" => {
-                    let value = attr(&e, "val").unwrap_or_default();
-                    let border = if value == "nil" || value == "none" {
-                        None
-                    } else {
-                        Some(TableBorder {
-                            style: match value.as_str() {
-                                "dashed" | "dashSmallGap" => TableBorderStyle::Dashed,
-                                "dotted" => TableBorderStyle::Dotted,
-                                "double" => TableBorderStyle::Double,
-                                _ => TableBorderStyle::Solid,
-                            },
-                            color: attr(&e, "color")
-                                .filter(|value| {
-                                    value.len() == 6
-                                        && value
-                                            .chars()
-                                            .all(|character| character.is_ascii_hexdigit())
-                                })
-                                .map(|value| format!("#{value}"))
-                                .unwrap_or_else(|| "#000000".into()),
-                            width: (attr_f32(&e, "sz").unwrap_or(6.) / 6.).clamp(0.01, 32.),
-                        })
-                    };
-                    match local_name(&e).as_slice() {
-                        b"top" => cell.style.borders.top = border,
-                        b"right" => cell.style.borders.right = border,
-                        b"bottom" => cell.style.borders.bottom = border,
-                        b"left" => cell.style.borders.left = border,
-                        b"tl2br" => cell.style.borders.diagonal_down = border,
-                        _ => cell.style.borders.diagonal_up = border,
-                    }
+                b"top" | b"right" | b"end" | b"bottom" | b"left" | b"start" | b"tl2br"
+                | b"tr2bl" => {
+                    apply_border_edge(&mut cell.style.borders, &e);
                 }
                 _ => {}
             },
@@ -291,7 +267,49 @@ fn read_cell(
             _ => {}
         }
     }
+    if !cell.parts.is_empty() {
+        cell.flush_paragraphs();
+    }
     Ok(cell)
+}
+
+fn apply_border_edge(borders: &mut TableBorderEdges, e: &quick_xml::events::BytesStart<'_>) {
+    let name = local_name(e);
+    if !matches!(
+        name.as_slice(),
+        b"top" | b"right" | b"end" | b"bottom" | b"left" | b"start" | b"tl2br" | b"tr2bl"
+    ) {
+        return;
+    }
+    let value = attr(e, "val").unwrap_or_default();
+    let border = if value == "nil" || value == "none" {
+        None
+    } else {
+        Some(TableBorder {
+            style: match value.as_str() {
+                "dashed" | "dashSmallGap" => TableBorderStyle::Dashed,
+                "dotted" => TableBorderStyle::Dotted,
+                "double" => TableBorderStyle::Double,
+                _ => TableBorderStyle::Solid,
+            },
+            color: attr(e, "color")
+                .filter(|value| {
+                    value.len() == 6 && value.chars().all(|character| character.is_ascii_hexdigit())
+                })
+                .map(|value| format!("#{value}"))
+                .unwrap_or_else(|| "#000000".into()),
+            width: (attr_f32(e, "sz").unwrap_or(6.) / 6.).clamp(0.01, 32.),
+        })
+    };
+    match name.as_slice() {
+        b"top" => borders.top = border,
+        b"right" | b"end" => borders.right = border,
+        b"bottom" => borders.bottom = border,
+        b"left" | b"start" => borders.left = border,
+        b"tl2br" => borders.diagonal_down = border,
+        b"tr2bl" => borders.diagonal_up = border,
+        _ => {}
+    }
 }
 fn append_text(target: &mut RichText, mut incoming: RichText) {
     let offset = target.text.chars().count();
@@ -348,7 +366,40 @@ pub fn coordinates(table: &TableBlock) -> Vec<(usize, usize, usize, usize)> {
         })
         .collect()
 }
-pub fn append_table(xml: &mut String, table: &TableBlock, bookmarks: (&str, &str)) {
+fn append_cell(xml: &mut String, cell: &TableCell, pictures: &mut crate::TablePictures<'_>) {
+    if cell.images.is_empty() {
+        crate::append_rich_text(xml, &cell.content);
+        return;
+    }
+    let chars: Vec<_> = cell.content.text.chars().collect();
+    let mut images = cell.images.iter();
+    let mut append = |slice: &[char], style: &InlineStyle| {
+        let mut parts = slice.split(|c| *c == '\u{fffc}');
+        crate::append_run(xml, parts.next().unwrap_or_default(), style);
+        for part in parts {
+            let image = images.next().expect("validated inline image anchor");
+            let rel = pictures.relations[image.asset_id.as_str()];
+            let (cx, cy) =
+                pictures.extent(&image.asset_id, image.width, image.height, (96., 96.), 1.);
+            crate::append_inline_picture(xml, rel, pictures.next_id, cx, cy, &image.alt);
+            pictures.next_id += 1;
+            crate::append_run(xml, part, style);
+        }
+    };
+    if cell.content.runs.is_empty() {
+        append(&chars, &InlineStyle::default());
+    }
+    for run in &cell.content.runs {
+        append(&chars[run.start..run.end], &run.style);
+    }
+}
+
+pub fn append_table(
+    xml: &mut String,
+    table: &TableBlock,
+    bookmarks: (&str, &str),
+    pictures: &mut crate::TablePictures<'_>,
+) {
     xml.push_str("<w:tbl><w:tblPr><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>");
     for column in &table.columns {
         let _ = write!(
@@ -441,8 +492,8 @@ pub fn append_table(xml: &mut String, table: &TableBlock, bookmarks: (&str, &str
             if r == 0 && c == 0 {
                 xml.push_str(bookmarks.0);
             }
-            if !merged.is_some_and(|(r0, _, _, _)| r > *r0) {
-                crate::append_rich_text(xml, &cell.content);
+            if merged.is_none_or(|(r0, _, _, _)| r <= *r0) {
+                append_cell(xml, cell, pictures);
             }
             if r == 0 && c == 0 {
                 xml.push_str(bookmarks.1);
@@ -453,8 +504,16 @@ pub fn append_table(xml: &mut String, table: &TableBlock, bookmarks: (&str, &str
     }
     xml.push_str("</w:tbl>");
 }
-pub fn restore_metadata(imported: &mut TableBlock, saved: &TableBlock) -> Result<(), DocxError> {
-    if imported.rows.len() != saved.rows.len()
+pub fn restore_metadata(
+    imported: &mut TableBlock,
+    saved: &TableBlock,
+    media_relations: &HashMap<String, String>,
+    expanded: bool,
+) -> Result<(), DocxError> {
+    // A nested grid may happen to have the same dimensions as its parent.
+    // Its hidden sources and input links must not be transferred by position.
+    if expanded
+        || imported.rows.len() != saved.rows.len()
         || imported.columns.len() != saved.columns.len()
         || coordinates(imported) != coordinates(saved)
     {
@@ -488,6 +547,12 @@ pub fn restore_metadata(imported: &mut TableBlock, saved: &TableBlock) -> Result
                 r >= *r0 && r <= *r1 && c >= *c0 && c <= *c1 && (r != *r0 || c != *c0)
             }) {
                 *cell = source.clone();
+                for image in &mut cell.images {
+                    image.asset_id = media_relations
+                        .get(&image.asset_id)
+                        .ok_or_else(|| DocxError::InvalidRelationship(image.asset_id.clone()))?
+                        .clone();
+                }
             } else if let Some(default) = &source.style.default_text_style {
                 if let Some(imported_default) = &mut cell.style.default_text_style {
                     imported_default.link = default.link.clone();

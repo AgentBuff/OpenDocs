@@ -169,6 +169,8 @@ test.describe("Spreadsheet range formatting", () => {
     await cell.dblclick();
     await page.locator("input.ss-grid__editor").fill("中文字体检查 Font 123");
     await page.locator("input.ss-grid__editor").press("Enter");
+    await expect(page.locator("input.ss-grid__editor")).toBeHidden();
+    await expect(cell).toHaveText("中文字体检查 Font 123");
     await cell.click();
     await page.getByRole("combobox", { name: "字体", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索字体" }).fill("思源宋体");
@@ -209,7 +211,7 @@ test.describe("Spreadsheet range formatting", () => {
     await editor.press("Enter");
     await expect(a1).toHaveText("Alignment");
     await a1.click();
-    await page.getByTitle("字体", { exact: true }).click();
+    await page.getByRole("combobox", { name: "字体", exact: true }).click();
     await page.getByRole("option", { name: "Lora", exact: true }).click();
     await expect(a1).toHaveCSS("font-family", "Lora, serif");
     await page.getByTitle("顶端对齐", { exact: true }).click();

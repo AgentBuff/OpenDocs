@@ -61,6 +61,7 @@ export const blockToolbarSections: ToolbarSection[] = [
       { id: "align-center", group: "paragraph", kind: "button", action: "alignCenter", label: "居中对齐", icon: "align-center" },
       { id: "align-right", group: "paragraph", kind: "button", action: "alignRight", label: "右对齐", icon: "align-right" },
       { id: "align-justify", group: "paragraph", kind: "button", action: "alignJustify", label: "两端对齐", icon: "align-justify" },
+      { id: "align-distribute", group: "paragraph", kind: "button", action: "alignDistribute", label: "分散对齐", icon: "align-distribute" },
       { id: "bullet-list", group: "paragraph", kind: "toggle", action: "bulletList", label: "项目符号", icon: "bullet-list" },
       { id: "ordered-list", group: "paragraph", kind: "toggle", action: "orderedList", label: "编号列表", icon: "ordered-list" },
       { id: "todo", group: "paragraph", kind: "toggle", action: "todo", label: "待办事项", icon: "todo" },

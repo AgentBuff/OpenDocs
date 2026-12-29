@@ -15,6 +15,11 @@ pub const SPREADSHEET_NAMESPACE: &str = "spreadsheet";
 pub enum SpreadsheetCapability {
     EditCell,
     EditFormula,
+    CellLink,
+    CellInternalLink,
+    Pivot,
+    Chart,
+    Media,
     FormatCells,
     FreezePane,
     Filter,
@@ -22,6 +27,7 @@ pub enum SpreadsheetCapability {
     ConditionalFormat,
     DataValidation,
     MergeCells,
+    ShiftCells,
     InsertRows,
     InsertColumns,
     DeleteRows,
@@ -37,6 +43,11 @@ impl SpreadsheetCapability {
         match self {
             Self::EditCell => "spreadsheet.editCell",
             Self::EditFormula => "spreadsheet.editFormula",
+            Self::CellLink => "spreadsheet.cellLink",
+            Self::CellInternalLink => "spreadsheet.cellInternalLink",
+            Self::Pivot => "spreadsheet.pivot",
+            Self::Chart => "spreadsheet.chart",
+            Self::Media => "spreadsheet.media",
             Self::FormatCells => "spreadsheet.formatCells",
             Self::FreezePane => "spreadsheet.freezePane",
             Self::Filter => "spreadsheet.filter",
@@ -44,6 +55,7 @@ impl SpreadsheetCapability {
             Self::ConditionalFormat => "spreadsheet.conditionalFormat",
             Self::DataValidation => "spreadsheet.dataValidation",
             Self::MergeCells => "spreadsheet.mergeCells",
+            Self::ShiftCells => "spreadsheet.shiftCells",
             Self::InsertRows => "spreadsheet.insertRows",
             Self::InsertColumns => "spreadsheet.insertColumns",
             Self::DeleteRows => "spreadsheet.deleteRows",
@@ -59,10 +71,16 @@ impl SpreadsheetCapability {
         match self {
             Self::EditCell => Some("spreadsheet.setCell"),
             Self::EditFormula => Some("spreadsheet.setCell"),
+            Self::CellLink => Some("spreadsheet.setCellLink"),
+            Self::CellInternalLink => Some("spreadsheet.setCellInternalLink"),
+            Self::Pivot => Some("spreadsheet.upsertPivot"),
+            Self::Chart => Some("spreadsheet.upsertChart"),
+            Self::Media => Some("spreadsheet.upsertMedia"),
             Self::FormatCells => Some("spreadsheet.setCellStyle"),
             Self::FreezePane | Self::Filter | Self::ConditionalFormat | Self::DataValidation => {
                 Some("spreadsheet.setSheetMetadata")
             }
+            Self::ShiftCells => Some("spreadsheet.shiftCells"),
             Self::InsertRows => Some("spreadsheet.insertRows"),
             Self::InsertColumns => Some("spreadsheet.insertColumns"),
             Self::DeleteRows => Some("spreadsheet.deleteRows"),
@@ -96,6 +114,11 @@ pub fn spreadsheet_capability_catalog() -> SpreadsheetCapabilityCatalog {
     let capabilities = [
         SpreadsheetCapability::EditCell,
         SpreadsheetCapability::EditFormula,
+        SpreadsheetCapability::CellLink,
+        SpreadsheetCapability::CellInternalLink,
+        SpreadsheetCapability::Pivot,
+        SpreadsheetCapability::Chart,
+        SpreadsheetCapability::Media,
         SpreadsheetCapability::FormatCells,
         SpreadsheetCapability::FreezePane,
         SpreadsheetCapability::Filter,
@@ -103,6 +126,7 @@ pub fn spreadsheet_capability_catalog() -> SpreadsheetCapabilityCatalog {
         SpreadsheetCapability::ConditionalFormat,
         SpreadsheetCapability::DataValidation,
         SpreadsheetCapability::MergeCells,
+        SpreadsheetCapability::ShiftCells,
         SpreadsheetCapability::InsertRows,
         SpreadsheetCapability::InsertColumns,
         SpreadsheetCapability::DeleteRows,
@@ -143,10 +167,19 @@ impl super::SpreadsheetCommand {
             Self::RenameSheet { .. } => "spreadsheet.renameSheet",
             Self::DeleteSheet { .. } => "spreadsheet.deleteSheet",
             Self::SetCell { .. } => "spreadsheet.setCell",
+            Self::SetCellLink { .. } => "spreadsheet.setCellLink",
+            Self::SetCellInternalLink { .. } => "spreadsheet.setCellInternalLink",
             Self::SetCellStyle { .. } => "spreadsheet.setCellStyle",
             Self::SetRowLayout { .. } => "spreadsheet.setRowLayout",
+            Self::UpsertPivot { .. } => "spreadsheet.upsertPivot",
+            Self::DetachPivot { .. } => "spreadsheet.detachPivot",
+            Self::UpsertChart { .. } => "spreadsheet.upsertChart",
+            Self::UpsertMedia { .. } => "spreadsheet.upsertMedia",
+            Self::DeleteChart { .. } => "spreadsheet.deleteChart",
+            Self::DeleteMedia { .. } => "spreadsheet.deleteMedia",
             Self::SetSheetMetadata { .. } => "spreadsheet.setSheetMetadata",
             Self::ClearCell { .. } => "spreadsheet.clearCell",
+            Self::ShiftCells { .. } => "spreadsheet.shiftCells",
             Self::InsertRows { .. } => "spreadsheet.insertRows",
             Self::DeleteRows { .. } => "spreadsheet.deleteRows",
             Self::InsertColumns { .. } => "spreadsheet.insertColumns",
@@ -186,7 +219,14 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
         | C::RenameSheet { .. }
         | C::DeleteSheet { .. }
         | C::SetRowLayout { .. }
+        | C::UpsertPivot { .. }
+        | C::DetachPivot { .. }
+        | C::UpsertChart { .. }
+        | C::UpsertMedia { .. }
+        | C::DeleteChart { .. }
+        | C::DeleteMedia { .. }
         | C::SetSheetMetadata { .. }
+        | C::ShiftCells { .. }
         | C::InsertRows { .. }
         | C::DeleteRows { .. }
         | C::InsertColumns { .. }
@@ -205,6 +245,8 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
         | C::UpsertDataValidation { .. }
         | C::DeleteDataValidation { .. } => "spreadsheet.sheet",
         C::SetCell { .. }
+        | C::SetCellLink { .. }
+        | C::SetCellInternalLink { .. }
         | C::SetCellStyle { .. }
         | C::ClearCell { .. }
         | C::FormatRange { .. }
@@ -243,11 +285,94 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             formula: None,
             attrs: Map::new(),
         },
+        C::SetCellLink {
+            sheet_id: String::new(),
+            tooltip: None,
+            row: 0,
+            column: 0,
+            href: None,
+            text: None,
+        },
+        C::SetCellInternalLink {
+            sheet_id: String::new(),
+            tooltip: None,
+            row: 0,
+            column: 0,
+            target: oo_schema::SheetLink {
+                sheet_id: String::new(),
+                range: Default::default(),
+            },
+            text: None,
+        },
         C::SetCellStyle {
             sheet_id: String::new(),
             row: 0,
             column: 0,
             style: None,
+        },
+        C::UpsertPivot {
+            sheet_id: String::new(),
+            pivot_id: String::new(),
+            source: oo_schema::SheetLink {
+                sheet_id: String::new(),
+                range: Default::default(),
+            },
+            fields: oo_schema::PivotFields {
+                row_field: 0,
+                column_field: None,
+                value_field: 1,
+                filter_field: None,
+                filter_value: None,
+                additional_filter_values: vec![],
+                row_subtotals: false,
+                column_subtotals: false,
+                aggregation: oo_schema::PivotAggregation::Sum,
+                row_sort: None,
+                column_sort: None,
+                row_label: None,
+                column_label: None,
+                value_label: None,
+                row_levels: vec![],
+                column_levels: vec![],
+                additional_values: vec![],
+            },
+            row: 0,
+            column: 0,
+        },
+        C::DetachPivot {
+            sheet_id: String::new(),
+            pivot_id: String::new(),
+        },
+        C::UpsertChart {
+            sheet_id: String::new(),
+            chart: oo_schema::SpreadsheetChart {
+                id: String::new(),
+                title: String::new(),
+                chart_type: oo_schema::SpreadsheetChartType::Column,
+                range: Default::default(),
+                series_in_rows: false,
+                show_legend: true,
+                frame: None,
+                show_data_labels: true,
+            },
+        },
+        C::DeleteChart {
+            sheet_id: String::new(),
+            chart_id: String::new(),
+        },
+        C::UpsertMedia {
+            sheet_id: String::new(),
+            media: oo_schema::SheetMedia {
+                id: String::new(),
+                relationship: oo_schema::SheetMediaKind::CellImage,
+                content_type: "image/png".into(),
+                target: String::new(),
+                anchor: Default::default(),
+            },
+        },
+        C::DeleteMedia {
+            sheet_id: String::new(),
+            media_id: String::new(),
         },
         C::SetSheetMetadata {
             sheet_id: String::new(),
@@ -257,6 +382,11 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             sheet_id: String::new(),
             row: 0,
             column: 0,
+        },
+        C::ShiftCells {
+            sheet_id: String::new(),
+            range: Default::default(),
+            direction: super::CellShift::Right,
         },
         C::InsertRows {
             sheet_id: String::new(),
@@ -299,6 +429,7 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             style: Default::default(),
         },
         C::ClearRange {
+            cut_id: None,
             sheet_id: String::new(),
             range: Default::default(),
             mode: Default::default(),
@@ -318,6 +449,7 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             column_count: 1,
             cells: Vec::new(),
             mode: Default::default(),
+            cut_id: None,
             source_origin: None,
         },
         C::FillRange {
@@ -445,8 +577,40 @@ mod tests {
                 serde_json::json!({"type": "setCell", "sheetId": "s", "row": 0, "column": 0, "value": 1, "formula": null, "attrs": {}}),
             ),
             (
+                "spreadsheet.setCellLink",
+                serde_json::json!({"type":"setCellLink","sheetId":"s","row":0,"column":0,"href":"https://example.org"}),
+            ),
+            (
+                "spreadsheet.setCellInternalLink",
+                serde_json::json!({"type":"setCellInternalLink","sheetId":"s","row":0,"column":0,"target":{"sheetId":"s","range":{"startRow":0,"startColumn":0,"endRow":0,"endColumn":0}}}),
+            ),
+            (
                 "spreadsheet.setCellStyle",
                 serde_json::json!({"type": "setCellStyle", "sheetId": "s", "row": 0, "column": 0, "style": null}),
+            ),
+            (
+                "spreadsheet.upsertPivot",
+                serde_json::json!({"type":"upsertPivot","sheetId":"s","pivotId":"p","source":{"sheetId":"s","range":{"startRow":0,"startColumn":0,"endRow":4,"endColumn":1}},"fields":{"rowField":0,"valueField":1,"aggregation":"sum"},"row":0,"column":4}),
+            ),
+            (
+                "spreadsheet.detachPivot",
+                serde_json::json!({"type":"detachPivot","sheetId":"s","pivotId":"p"}),
+            ),
+            (
+                "spreadsheet.upsertChart",
+                serde_json::json!({"type":"upsertChart","sheetId":"s","chart":{"id":"c","title":"趋势","type":"line","range":{"startRow":0,"startColumn":0,"endRow":4,"endColumn":1},"seriesInRows":false,"showLegend":true,"showDataLabels":false}}),
+            ),
+            (
+                "spreadsheet.deleteChart",
+                serde_json::json!({"type":"deleteChart","sheetId":"s","chartId":"c"}),
+            ),
+            (
+                "spreadsheet.upsertMedia",
+                serde_json::json!({"type":"upsertMedia","sheetId":"s","media":{"id":"m","target":"asset","relationship":"cellImage","contentType":"image/png","anchor":{"startRow":0,"endRow":0,"startColumn":1,"endColumn":1}}}),
+            ),
+            (
+                "spreadsheet.deleteMedia",
+                serde_json::json!({"type":"deleteMedia","sheetId":"s","mediaId":"m"}),
             ),
             (
                 "spreadsheet.setSheetMetadata",
@@ -455,6 +619,10 @@ mod tests {
             (
                 "spreadsheet.clearCell",
                 serde_json::json!({"type": "clearCell", "sheetId": "s", "row": 0, "column": 0}),
+            ),
+            (
+                "spreadsheet.shiftCells",
+                serde_json::json!({"type":"shiftCells","sheetId":"s","direction":"right","range":{"startRow":0,"startColumn":0,"endRow":0,"endColumn":1}}),
             ),
             (
                 "spreadsheet.insertRows",
@@ -567,10 +735,19 @@ mod tests {
                 C::RenameSheet { .. } => "spreadsheet.renameSheet",
                 C::DeleteSheet { .. } => "spreadsheet.deleteSheet",
                 C::SetCell { .. } => "spreadsheet.setCell",
+                C::SetCellLink { .. } => "spreadsheet.setCellLink",
+                C::SetCellInternalLink { .. } => "spreadsheet.setCellInternalLink",
                 C::SetCellStyle { .. } => "spreadsheet.setCellStyle",
                 C::SetRowLayout { .. } => "spreadsheet.setRowLayout",
+                C::UpsertPivot { .. } => "spreadsheet.upsertPivot",
+                C::DetachPivot { .. } => "spreadsheet.detachPivot",
+                C::UpsertChart { .. } => "spreadsheet.upsertChart",
+                C::UpsertMedia { .. } => "spreadsheet.upsertMedia",
+                C::DeleteChart { .. } => "spreadsheet.deleteChart",
+                C::DeleteMedia { .. } => "spreadsheet.deleteMedia",
                 C::SetSheetMetadata { .. } => "spreadsheet.setSheetMetadata",
                 C::ClearCell { .. } => "spreadsheet.clearCell",
+                C::ShiftCells { .. } => "spreadsheet.shiftCells",
                 C::InsertRows { .. } => "spreadsheet.insertRows",
                 C::DeleteRows { .. } => "spreadsheet.deleteRows",
                 C::InsertColumns { .. } => "spreadsheet.insertColumns",

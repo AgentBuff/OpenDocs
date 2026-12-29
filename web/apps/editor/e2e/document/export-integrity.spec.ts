@@ -11,6 +11,8 @@ test("DOCX export waits for the pending transaction and contains the last typed 
   let exportRequests = 0;
   try {
     await openDocument(page, fixture.artifactId);
+    await page.getByRole("button", { name: "工具栏切换" }).click();
+    await page.getByRole("menuitem", { name: "简约工具栏" }).click();
     await page.route(`**/api/artifacts/${fixture.artifactId}/transactions`, async (route) => {
       transactionWaiting = true;
       await gate;
@@ -51,6 +53,8 @@ test("a failed save blocks DOCX export and keeps the local draft", async ({ page
   let exported = false;
   try {
     await openDocument(page, fixture.artifactId);
+    await page.getByRole("button", { name: "工具栏切换" }).click();
+    await page.getByRole("menuitem", { name: "简约工具栏" }).click();
     await page.route(`**/api/artifacts/${fixture.artifactId}/transactions`, (route) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "rejected fixture transaction" }) }));
     await page.route(`**/api/artifacts/${fixture.artifactId}/export/docx`, (route) => { exported = true; return route.abort(); });
     await page.locator(".block-row__content").first().fill("preserve this draft");

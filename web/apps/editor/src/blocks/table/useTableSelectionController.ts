@@ -1,3 +1,4 @@
+import { continueAfterBlock } from "../behaviors/blockContinuation.js";
 import {
   useCallback,
   useEffect,
@@ -22,6 +23,13 @@ import {
   selectionIncludesCell,
   type TableSelection,
 } from "./model.js";
+
+// React portal events bubble through the table wrapper. Typing, Space,
+// paste and cut inside a popup must never replace a selected rectangle.
+function fromGrid(event: KeyboardEvent<HTMLDivElement> | ClipboardEvent<HTMLDivElement>) {
+  return event.target instanceof Element && event.currentTarget.contains(event.target)
+    && !event.target.closest(".block-table__selection-toolbar");
+}
 
 interface CellAddress {
   rowId: string;
@@ -223,7 +231,12 @@ export function useTableSelectionController({
   }, [commitSelection]);
 
   const onCellKeyDown = useCallback((event: KeyboardEvent<HTMLTableCellElement>, address: CellAddress) => {
-    if (!table) return;
+    if (!table || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && !session.state.editingLocked) {
+      event.preventDefault();
+      if (!event.repeat) continueAfterBlock(session, blockId);
+      return;
+    }
     if (event.key === "Tab") {
       const cells = Array.from(rootRef.current?.querySelectorAll<HTMLTableCellElement>("[data-table-cell-id]") ?? []);
       const index = cells.indexOf(event.currentTarget);
@@ -246,6 +259,34 @@ export function useTableSelectionController({
       commitSelection({ kind: "cell", rowId, cellId });
       focusCellText(next);
       return;
+    }
+    if (!event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      const direction = event.key === "ArrowUp" ? -1 : 1;
+      if (isCaretAtVerticalCellEdge(event.currentTarget, direction)) {
+        const rowIndex = table.rows.findIndex((row) => row.id === address.rowId);
+        const row = table.rows[rowIndex];
+        const cellIndex = row?.cells.findIndex((cell) => cell.id === address.cellId) ?? -1;
+        const nextRowIndex = rowIndex + direction;
+        if (direction === 1 && cellIndex >= 0 && nextRowIndex === table.rows.length && selectionRef.current?.kind === "cell" && !session.state.editingLocked) {
+          event.preventDefault();
+          if (!event.repeat) continueAfterBlock(session, blockId, "down");
+          return;
+        }
+        if (rowIndex >= 0 && cellIndex >= 0 && nextRowIndex >= 0 && nextRowIndex < table.rows.length) {
+          const nextRow = table.rows[nextRowIndex];
+          const nextCell = nextRow?.cells[Math.min(cellIndex, nextRow.cells.length - 1)];
+          const nextElement = nextCell
+            ? Array.from(rootRef.current?.querySelectorAll<HTMLTableCellElement>("[data-table-cell-id]") ?? [])
+              .find((element) => element.dataset.tableCellId === nextCell.id)
+            : null;
+          if (nextRow && nextCell && nextElement) {
+            event.preventDefault();
+            commitSelection({ kind: "cell", rowId: nextRow.id, cellId: nextCell.id });
+            focusCellText(nextElement);
+            return;
+          }
+        }
+      }
     }
     if (!event.shiftKey || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
     // A text-editing caret owns Shift+Arrow. Grid extension starts on an empty
@@ -300,8 +341,14 @@ export function useTableSelectionController({
   }, [blockId, commitSelection, firstSelectedCell, session]);
 
   const onGridKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (!fromGrid(event)) return;
     const current = selectionRef.current;
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !current || current.kind === "cell" || session.state.editingLocked) return;
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation();
+      commitSelection(null);
+      return;
+    }
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault(); event.stopPropagation();
       window.getSelection()?.removeAllRanges();
@@ -310,9 +357,10 @@ export function useTableSelectionController({
       event.preventDefault(); event.stopPropagation();
       replaceGrid(event.key);
     }
-  }, [blockId, replaceGrid, session]);
+  }, [blockId, commitSelection, replaceGrid, session]);
 
   const onGridCopy = useCallback((event: ClipboardEvent<HTMLDivElement>, cut = false) => {
+    if (!fromGrid(event)) return;
     const current = selectionRef.current;
     if (!table || !current || current.kind === "cell") return;
     event.preventDefault(); event.stopPropagation();
@@ -321,6 +369,7 @@ export function useTableSelectionController({
   }, [blockId, session, table]);
 
   const onGridPaste = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
+    if (!fromGrid(event)) return;
     const current = selectionRef.current;
     if (!current || session.state.editingLocked) return;
     // An unsupported clipboard payload is not an empty text replacement.
@@ -378,6 +427,26 @@ export function useTableSelectionController({
     onGridCopy,
     onGridPaste,
   };
+}
+
+function isCaretAtVerticalCellEdge(cell: HTMLTableCellElement, direction: -1 | 1): boolean {
+  const text = cell.textContent ?? "";
+  if (!text) return true;
+  const sel = window.getSelection();
+  if (!sel || !sel.isCollapsed || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!cell.contains(range.startContainer)) return false;
+  const caretRect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+  if (!caretRect || (caretRect.width === 0 && caretRect.height === 0)) {
+    return !text.includes("\n");
+  }
+  const cellRect = cell.getBoundingClientRect();
+  const computed = window.getComputedStyle(cell);
+  const padTop = Number.parseFloat(computed.paddingTop) || 8;
+  const padBottom = Number.parseFloat(computed.paddingBottom) || 8;
+  const lineAllowance = Math.max(caretRect.height * 0.75, 10);
+  if (direction < 0) return caretRect.top <= cellRect.top + padTop + lineAllowance;
+  return caretRect.bottom >= cellRect.bottom - padBottom - lineAllowance;
 }
 
 function focusCellText(element: HTMLTableCellElement) {

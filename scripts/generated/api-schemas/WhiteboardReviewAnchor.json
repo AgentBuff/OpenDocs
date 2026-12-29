@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "required": [
+    "version",
+    "revision",
+    "x",
+    "y"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "x": {
+      "type": "number",
+      "minimum": -10000000,
+      "maximum": 10000000
+    },
+    "y": {
+      "type": "number",
+      "minimum": -10000000,
+      "maximum": 10000000
+    }
+  },
+  "additionalProperties": false
+}

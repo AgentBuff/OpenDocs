@@ -1,9 +1,12 @@
 //! canonical Artifact/Transaction API 集成测试。
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::{bearer, TestOidcAuthority, DEFAULT_TEST_USER};
 use http_body_util::BodyExt;
 use oo_server::store::LocalFsStore;
 use oo_server::{build_router, db, AppState};
@@ -18,17 +21,20 @@ struct TestApp {
 }
 
 impl TestApp {
-    /// 默认显式信任 `X-OO-User`：ACL、presence 与审计测试需要参数化 Principal。
-    /// 生产默认是关闭的，覆盖那条路径的测试见
-    /// `user_header_is_refused_unless_explicitly_trusted`。
     async fn new() -> Self {
-        Self::with_user_header_trust(true).await
+        Self::with_database(false).await
     }
 
-    /// 用指定的 `X-OO-User` 信任开关装配应用，让两种部署配置都能被覆盖。
-    async fn with_user_header_trust(trust_user_header: bool) -> Self {
+    async fn with_database(on_disk: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("oo-api-{}", uuid::Uuid::new_v4()));
-        let pool = db::connect("sqlite::memory:").await.unwrap();
+        let pool = if on_disk {
+            std::fs::create_dir_all(&dir).unwrap();
+            db::connect_online(&format!("sqlite://{}/api.db", dir.display()), "wal")
+                .await
+                .unwrap()
+        } else {
+            db::connect("sqlite::memory:").await.unwrap()
+        };
         let store = Arc::new(LocalFsStore::new(&dir).await.unwrap());
         Self {
             router: build_router(AppState {
@@ -38,18 +44,42 @@ impl TestApp {
                 presence: Arc::new(tokio::sync::Mutex::new(
                     oo_server::presence::PresenceStore::default(),
                 )),
-                trust_user_header,
+                oidc: TestOidcAuthority::global().verifier(),
+                enforce_watermark: false,
+                require_directory_member: false,
+                directory_age: None,
             }),
             dir,
             pool,
         }
     }
 
-    async fn send(&self, request: Request<Body>) -> (StatusCode, Vec<u8>) {
+    /// Sends a request exactly as provided without injecting a default Bearer token.
+    async fn send_raw(&self, request: Request<Body>) -> (StatusCode, Vec<u8>) {
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, bytes.to_vec())
+    }
+
+    async fn json_raw(&self, request: Request<Body>) -> (StatusCode, Value) {
+        let (status, bytes) = self.send_raw(request).await;
+        let value = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!(
+                "响应不是 JSON：{error}；内容：{}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        (status, value)
+    }
+
+    async fn send(&self, mut request: Request<Body>) -> (StatusCode, Vec<u8>) {
+        if !request.headers().contains_key("authorization") {
+            request
+                .headers_mut()
+                .insert("authorization", bearer(DEFAULT_TEST_USER).parse().unwrap());
+        }
+        self.send_raw(request).await
     }
 
     async fn json(&self, request: Request<Body>) -> (StatusCode, Value) {
@@ -100,7 +130,10 @@ impl Drop for TestApp {
 }
 
 fn get(uri: &str) -> Request<Body> {
-    Request::get(uri).body(Body::empty()).unwrap()
+    Request::get(uri)
+        .header("authorization", bearer(DEFAULT_TEST_USER))
+        .body(Body::empty())
+        .unwrap()
 }
 
 fn transaction_request(id: &str, body: Value) -> Request<Body> {
@@ -200,15 +233,13 @@ async fn capabilities_expose_only_implemented_document_commands() {
             "preview",
             "preview",
         ),
-        (
-            "mindmap", "stable", "stable", "preview", "preview", "preview",
-        ),
+        ("mindmap", "stable", "stable", "stable", "stable", "preview"),
         (
             "whiteboard",
-            "preview",
+            "stable",
             "stable",
             "unsupported",
-            "unsupported",
+            "stable",
             "planned",
         ),
     ] {
@@ -372,6 +403,19 @@ async fn snapshot_history_can_be_read_and_restored_as_a_new_revision() {
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["events"][0]["typeId"], "document.blockUpdated");
 
+    let (status, bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/txt?version=1")))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(&original_text));
+    assert!(!text.contains("第二版"));
+    assert_eq!(
+        app.send(get(&format!("/api/artifacts/{id}/export/docx?version=99")))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let (status, history) = app
         .json(get(&format!("/api/artifacts/{id}/revisions")))
         .await;
@@ -443,6 +487,13 @@ async fn snapshot_history_can_be_read_and_restored_as_a_new_revision() {
         .await;
     assert_eq!(history.as_array().unwrap().len(), 3);
     assert_eq!(history[0]["version"], 3);
+    assert_eq!(history[0]["action"], "restore");
+    assert_eq!(history[0]["restoredFrom"], 1);
+    assert_eq!(history[0]["authorId"], "dev-user");
+    assert_eq!(history[1]["action"], "edit");
+    assert!(history[1]["restoredFrom"].is_null());
+    assert_eq!(history[2]["action"], "create");
+    assert_eq!(history[2]["authorId"], "dev-user");
 
     let (status, _) = app
         .json(
@@ -951,6 +1002,8 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "document.resetBlock",
         "document.moveBlock",
         "document.setPageSetup",
+        "document.setDefaultTabStop",
+        "document.setPageAppearance",
         "document.upsertSection",
         "document.deleteSection",
         "document.upsertNote",
@@ -968,6 +1021,7 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "document.convertToLink",
         "document.setLinkTarget",
         "document.setCodeConfig",
+        "document.setExtensionData",
         "document.setImageConfig",
         "document.replaceBlockText",
         "document.replaceAllText",
@@ -990,6 +1044,13 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "spreadsheet.renameSheet",
         "spreadsheet.deleteSheet",
         "spreadsheet.setSheetMetadata",
+        "spreadsheet.upsertMedia",
+        "spreadsheet.deleteMedia",
+        "spreadsheet.upsertPivot",
+        "spreadsheet.detachPivot",
+        "spreadsheet.upsertChart",
+        "spreadsheet.deleteChart",
+        "spreadsheet.shiftCells",
         "spreadsheet.insertRows",
         "spreadsheet.insertColumns",
         "spreadsheet.deleteRows",
@@ -1017,12 +1078,16 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "spreadsheet.history",
         "spreadsheet.setCell",
         "spreadsheet.setCellStyle",
+        "spreadsheet.setCellLink",
+        "spreadsheet.setCellInternalLink",
         "spreadsheet.clearCell",
     ];
     const WHITEBOARD_COMMANDS: &[&str] = &[
+        "whiteboard.insertTopic",
         "whiteboard.addElement",
         "whiteboard.updateElement",
         "whiteboard.deleteElement",
+        "whiteboard.reorderElement",
         "whiteboard.setCamera",
         "whiteboard.panCamera",
         "whiteboard.zoomCamera",
@@ -1534,6 +1599,12 @@ async fn domain_events_carry_the_authenticated_actor() {
         .unwrap();
     assert_eq!(audit.author_id, "dev-user");
     assert_eq!(audit.client_actor_id, "forged-client-session");
+    let (_, revisions) = app
+        .json(get(&format!("/api/artifacts/{id}/revisions")))
+        .await;
+    assert_eq!(revisions[0]["authorId"], "dev-user");
+    assert!(!revisions.to_string().contains("forged-client-session"));
+    assert!(!revisions.to_string().contains("tx-actor"));
     assert_eq!(audit.origin, "local");
 }
 
@@ -1604,6 +1675,358 @@ async fn whiteboard_transactions_follow_the_canonical_contract() {
         snapshot["artifact"]["payload"]["data"]["elements"][0]["id"],
         "el-1"
     );
+}
+
+#[tokio::test]
+async fn whiteboard_reorder_history_and_exports_work_end_to_end() {
+    let app = TestApp::new().await;
+    let (status, meta) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind": "whiteboard", "title": "架构白板"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = meta["id"].as_str().unwrap().to_string();
+
+    // Add frame, shape, sticky, and connector in one atomic transaction
+    let (status, commit1) = app
+        .json(transaction_request(
+            &id,
+            json!({
+                "protocolVersion": 1,
+                "transactionId": "wb-exp-1",
+                "intentId": "intent-wb-exp-1",
+                "artifactId": id,
+                "actorId": "dev-user",
+                "baseRevision": 1,
+                "origin": "local",
+                "commands": [
+                    {
+                        "commandId": "op-frame",
+                        "typeId": "whiteboard.addElement",
+                        "payload": {
+                            "type": "addElement",
+                            "index": 0,
+                            "element": {
+                                "id": "frame-1",
+                                "typeId": "whiteboard.frame",
+                                "transform": {"x": 40, "y": 40, "width": 720, "height": 420},
+                                "attrs": {"title": "核心模块", "fill": "#ffffff"}
+                            }
+                        }
+                    },
+                    {
+                        "commandId": "op-shape",
+                        "typeId": "whiteboard.addElement",
+                        "payload": {
+                            "type": "addElement",
+                            "index": 1,
+                            "element": {
+                                "id": "shape-1",
+                                "typeId": "whiteboard.shape",
+                                "transform": {"x": 80, "y": 110, "width": 180, "height": 90},
+                                "attrs": {"shape": "roundedRect", "text": "网关服务", "fill": "#dbeafe"}
+                            }
+                        }
+                    },
+                    {
+                        "commandId": "op-sticky",
+                        "typeId": "whiteboard.addElement",
+                        "payload": {
+                            "type": "addElement",
+                            "index": 2,
+                            "element": {
+                                "id": "sticky-1",
+                                "typeId": "whiteboard.sticky",
+                                "transform": {"x": 380, "y": 110, "width": 200, "height": 140},
+                                "attrs": {"text": "待评估限流策略", "fill": "#fef3c7"}
+                            }
+                        }
+                    },
+                    {
+                        "commandId": "op-conn",
+                        "typeId": "whiteboard.addElement",
+                        "payload": {
+                            "type": "addElement",
+                            "index": 3,
+                            "element": {
+                                "id": "conn-1",
+                                "typeId": "whiteboard.connector",
+                                "attrs": {
+                                    "fromElementId": "shape-1",
+                                    "toElementId": "sticky-1",
+                                    "routing": "curved",
+                                    "label": "触发"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "响应：{commit1}");
+    assert_eq!(commit1["revision"], 2);
+
+    // Reorder shape-1 to top (index 3)
+    let (status, commit2) = app
+        .json(transaction_request(
+            &id,
+            json!({
+                "protocolVersion": 1,
+                "transactionId": "wb-exp-2",
+                "intentId": "intent-wb-exp-2",
+                "artifactId": id,
+                "actorId": "dev-user",
+                "baseRevision": 2,
+                "origin": "local",
+                "commands": [
+                    {
+                        "commandId": "op-reorder",
+                        "typeId": "whiteboard.reorderElement",
+                        "payload": {
+                            "type": "reorderElement",
+                            "elementId": "shape-1",
+                            "index": 3
+                        }
+                    }
+                ]
+            }),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "响应：{commit2}");
+    assert_eq!(commit2["revision"], 3);
+
+    let (_, snap_after_reorder) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    let elems = snap_after_reorder["artifact"]["payload"]["data"]["elements"]
+        .as_array()
+        .unwrap();
+    assert_eq!(elems[3]["id"], "shape-1");
+
+    // Undo reorder via whiteboard.history
+    let (status, undo_commit) = app
+        .json(transaction_request(
+            &id,
+            json!({
+                "protocolVersion": 1,
+                "transactionId": "wb-exp-3",
+                "intentId": "intent-wb-exp-3",
+                "artifactId": id,
+                "actorId": "dev-user",
+                "baseRevision": 3,
+                "origin": "undo",
+                "commands": [
+                    {
+                        "commandId": "op-undo",
+                        "typeId": "whiteboard.history",
+                        "payload": {"action": "undo"}
+                    }
+                ]
+            }),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "响应：{undo_commit}");
+    let (_, snap_after_undo) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    assert_eq!(
+        snap_after_undo["artifact"]["payload"]["data"]["elements"][1]["id"],
+        "shape-1"
+    );
+
+    // Export JSON, SVG, HTML
+    let (json_status, json_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/json")))
+        .await;
+    assert_eq!(json_status, StatusCode::OK);
+    let exported_json: Value = serde_json::from_slice(&json_bytes).unwrap();
+    assert_eq!(exported_json["elements"].as_array().unwrap().len(), 4);
+    assert_eq!(exported_json["format"], "open-office.whiteboard");
+    let (status, created) = app.upload_bytes("copy.whiteboard.json", &json_bytes).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["kind"], "whiteboard");
+    assert_eq!(created["title"], "copy");
+    let copy = created["id"].as_str().unwrap();
+    let (_, restored) = app
+        .json(get(&format!("/api/artifacts/{copy}/snapshot")))
+        .await;
+    assert_eq!(
+        restored["artifact"]["payload"]["data"],
+        snap_after_undo["artifact"]["payload"]["data"]
+    );
+    let mut invalid = exported_json.clone();
+    invalid["version"] = json!(2);
+    let (status, _) = app
+        .upload_bytes(
+            "future.whiteboard.json",
+            &serde_json::to_vec(&invalid).unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    invalid["version"] = json!(1);
+    invalid["elements"][0]["attrs"]["assetId"] = json!("missing");
+    let (status, _) = app
+        .upload_bytes(
+            "broken.whiteboard.json",
+            &serde_json::to_vec(&invalid).unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let svg_resp = app
+        .router
+        .clone()
+        .oneshot(get(&format!("/api/artifacts/{id}/export/svg")))
+        .await
+        .unwrap();
+    assert_eq!(svg_resp.status(), StatusCode::OK);
+    assert!(svg_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("image/svg+xml"));
+    let svg_bytes = svg_resp.into_body().collect().await.unwrap().to_bytes();
+    let svg_body = String::from_utf8(svg_bytes.to_vec()).unwrap();
+    assert!(svg_body.contains("<svg"));
+    assert!(svg_body.contains("网关服务"));
+    assert!(svg_body.contains("待评估限流策略"));
+
+    let html_resp = app
+        .router
+        .clone()
+        .oneshot(get(&format!("/api/artifacts/{id}/export/html")))
+        .await
+        .unwrap();
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    assert!(html_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("text/html"));
+    let html_bytes = html_resp.into_body().collect().await.unwrap().to_bytes();
+    let html_body = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(html_body.contains("<!DOCTYPE html>"));
+    assert!(html_body.contains("架构白板"));
+    assert!(html_body.contains("<svg"));
+}
+
+#[tokio::test]
+async fn mindmap_exports_html_svg_md_pdf_and_json() {
+    let app = TestApp::new().await;
+    let (status, meta) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind": "mindmap", "title": "战略规划脑图"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = meta["id"].as_str().unwrap().to_string();
+
+    let (status, commit) = app
+        .json(transaction_request(
+            &id,
+            json!({
+                "protocolVersion": 1,
+                "transactionId": "mm-exp-1",
+                "intentId": "intent-mm-exp-1",
+                "artifactId": id,
+                "actorId": "dev-user",
+                "baseRevision": 1,
+                "origin": "local",
+                "commands": [
+                    {
+                        "commandId": "mm-root",
+                        "typeId": "mindmap.addNode",
+                        "payload": {
+                            "type": "addNode",
+                            "nodeId": "root",
+                            "parentId": null,
+                            "content": {"text": "核心战略", "runs": []},
+                            "attrs": {},
+                            "index": 0
+                        }
+                    },
+                    {
+                        "commandId": "mm-c1",
+                        "typeId": "mindmap.addNode",
+                        "payload": {
+                            "type": "addNode",
+                            "nodeId": "c1",
+                            "parentId": "root",
+                            "content": {"text": "产品创新", "runs": []},
+                            "attrs": {},
+                            "index": 0
+                        }
+                    },
+                    {
+                        "commandId": "mm-c2",
+                        "typeId": "mindmap.addNode",
+                        "payload": {
+                            "type": "addNode",
+                            "nodeId": "c2",
+                            "parentId": "root",
+                            "content": {"text": "增长引擎", "runs": []},
+                            "attrs": {},
+                            "index": 1
+                        }
+                    }
+                ]
+            }),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "响应：{commit}");
+
+    let html_resp = app
+        .router
+        .clone()
+        .oneshot(get(&format!("/api/artifacts/{id}/export/html")))
+        .await
+        .unwrap();
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    assert!(html_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("text/html"));
+    let html_body = String::from_utf8(
+        html_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(html_body.contains("<!DOCTYPE html>"));
+    assert!(html_body.contains("战略规划脑图"));
+    assert!(html_body.contains("产品创新"));
+    assert!(html_body.contains("<svg"));
+
+    for fmt in ["md", "svg", "json", "pdf"] {
+        let (st, bytes) = app
+            .send(get(&format!("/api/artifacts/{id}/export/{fmt}")))
+            .await;
+        assert_eq!(st, StatusCode::OK, "export/{fmt} 失败");
+        assert!(!bytes.is_empty(), "export/{fmt} 为空");
+    }
 }
 
 /// C3 minimal complete path for Spreadsheet: sheet creation plus a cell edit
@@ -1812,9 +2235,76 @@ async fn spreadsheet_history_is_server_authoritative() {
         .expect("redo 后单元格仍在");
     assert_eq!(cell["value"], 99, "redo 恢复为 ss-h2 写入的值");
 
-    // Undoing an exhausted stack fails loudly instead of silently no-oping.
-    let (_, history) = app.json(get(&format!("/api/artifacts/{id}/history"))).await;
-    assert_eq!(history["canUndo"], true);
+    for (version, expected) in [(2, 7.0), (3, 99.0)] {
+        let (status, bytes) = app
+            .send(get(&format!(
+                "/api/artifacts/{id}/export/xlsx?version={version}"
+            )))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let workbook = oo_xlsx::read_xlsx(&bytes).unwrap();
+        let cell = workbook
+            .sheets
+            .iter()
+            .flat_map(|sheet| &sheet.cells)
+            .find(|cell| cell.row == 1 && cell.column == 1)
+            .unwrap();
+        assert_eq!(cell.value.as_ref().and_then(Value::as_f64), Some(expected));
+    }
+
+    // Restore uses the original revision, then participates in the same
+    // undo stack as the semantic operations above.
+    let restore = |base: i64, tx: &str| {
+        Request::post(format!("/api/artifacts/{id}/revisions/2/restore"))
+            .header("if-match", format!("\"{base}\""))
+            .header("x-transaction-id", tx)
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(
+        app.send(restore(4, "stale-restore")).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, restored) = app.json(restore(5, "restore-sheet")).await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(restored["revision"], 6);
+    assert_eq!(
+        restored["events"][0]["typeId"],
+        "spreadsheet.artifactRestored"
+    );
+    assert_eq!(restored["events"][0]["payload"]["sourceRevision"], 2);
+    let read = || async {
+        app.json(get(&format!("/api/artifacts/{id}/snapshot")))
+            .await
+            .1
+    };
+    let target = app
+        .json(get(&format!("/api/artifacts/{id}/revisions/2")))
+        .await
+        .1;
+    assert_eq!(
+        read().await["artifact"]["payload"],
+        target["artifact"]["payload"]
+    );
+    for (base, action) in [(6, "undo"), (7, "undo"), (8, "redo"), (9, "redo")] {
+        let tx = format!("ss-{action}-{base}");
+        let (status, body) = app.json(transaction_request(&id, json!({
+            "protocolVersion": 1, "transactionId": tx, "intentId": format!("intent-{tx}"),
+            "artifactId": id, "actorId": "dev-user", "baseRevision": base, "origin": action,
+            "commands": [{"commandId": format!("command-{tx}"), "typeId": "spreadsheet.history", "payload": {"action": action}}]
+        }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let expected = if base % 2 == 0 { &snapshot } else { &target };
+        assert_eq!(
+            read().await["artifact"]["payload"],
+            expected["artifact"]["payload"]
+        );
+    }
+    let (_, replay) = app.json(restore(5, "restore-sheet")).await;
+    assert_eq!(replay["revision"], 6);
+    assert_eq!(replay["document"]["version"], 10);
+    assert!(replay["events"].as_array().unwrap().is_empty());
+    assert_eq!(read().await["artifact"]["revision"], 10);
 }
 
 /// M1-S：范围命令走 canonical 事务路径——一次范围格式化 = 一条
@@ -2162,7 +2652,7 @@ async fn docx_export_reports_semantic_losses() {
         .clone()
         .oneshot(
             Request::get(format!("/api/artifacts/{id}/export/docx"))
-                .header("authorization", "Bearer dev-token")
+                .header("authorization", bearer(DEFAULT_TEST_USER))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2211,7 +2701,7 @@ async fn docx_export_reports_semantic_losses() {
         .clone()
         .oneshot(
             Request::get(format!("/api/artifacts/{id}/export/docx"))
-                .header("authorization", "Bearer dev-token")
+                .header("authorization", bearer(DEFAULT_TEST_USER))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2222,53 +2712,151 @@ async fn docx_export_reports_semantic_losses() {
     assert_eq!(losses, "todoState:1");
 }
 
-/// `X-OO-User` 默认不被信任：带了就明确失败，而不是静默降级成 dev-user。
-/// 静默降级会让 ACL 演练得出错误结论，所以这里要求 400 且错误信息可操作。
+/// OIDC RS256 认证与租户隔离契约：
+/// - 公开端点（`/api/health`、`/api/capabilities`、`/api/auth/config`）无需认证；
+/// - 受保护路由必须提供有效的 RS256 Bearer JWT 且 `apps` 包含 `"office"`；
+/// - 伪造的 `X-OO-User` / `X-Studio-User` 请求头绝不生效；
+/// - 同用户切换租户（`tid`）严格隔离 Artifact 列表与访问权限。
 #[tokio::test]
-async fn user_header_is_refused_unless_explicitly_trusted() {
-    let app = TestApp::with_user_header_trust(false).await;
+async fn oidc_rs256_auth_entitlement_and_tenant_isolation_are_enforced() {
+    let app = TestApp::new().await;
+    let oidc = TestOidcAuthority::global();
 
-    let request = Request::builder()
-        .method("GET")
-        .uri("/api/artifacts")
-        .header("x-oo-user", "someone-else")
-        .body(Body::empty())
-        .unwrap();
-    let (status, body) = app.json(request).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["code"], "bad_request");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("OO_TRUST_USER_HEADER"),
-        "拒绝时必须指明如何显式开启：{body}"
-    );
-
-    // 不带该头时仍以开发用户正常工作，默认配置不是不可用，只是不接受身份声明。
-    let request = Request::builder()
-        .method("GET")
-        .uri("/api/artifacts")
-        .body(Body::empty())
-        .unwrap();
-    let (status, _) = app.json(request).await;
+    // 1. Public discovery & health endpoints work without Authorization header.
+    let (status, health) = app
+        .json_raw(Request::get("/api/health").body(Body::empty()).unwrap())
+        .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(health["status"], "ok");
+
+    let (status, cfg) = app
+        .json_raw(
+            Request::get("/api/auth/config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cfg["clientId"], "agentbuff-office");
+    assert_eq!(cfg["issuer"], "http://127.0.0.1:18000");
+
+    // 2. Protected routes reject unauthenticated requests even with legacy spoof headers.
+    for (header_name, header_val) in [("x-oo-user", "admin"), ("x-studio-user", "42")] {
+        let (status, body) = app
+            .json_raw(
+                Request::get("/api/artifacts")
+                    .header(header_name, header_val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{header_name}: {body}");
+        assert_eq!(body["code"], "unauthorized");
+    }
+
+    let (status, _) = app
+        .json_raw(Request::get("/api/auth/me").body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 3. Valid JWT missing "office" entitlement -> 403 Forbidden.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let no_office_token = oidc.bearer_with_claims(&json!({
+        "iss": "http://127.0.0.1:18000",
+        "sub": "user-no-office",
+        "preferred_username": "guest",
+        "name": "Guest",
+        "tid": "1",
+        "apps": ["studio", "kiln"],
+        "roles": ["member"],
+        "exp": now + 600,
+    }));
+    let (status, body) = app
+        .json_raw(
+            Request::get("/api/auth/me")
+                .header("authorization", &no_office_token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // 4. Valid JWT binds verified actor & ignores spoofed X-OO-User header.
+    let tenant_a_token = oidc.bearer_in_tenant("1001", "tenant-a");
+    let (status, me) = app
+        .json_raw(
+            Request::get("/api/auth/me")
+                .header("authorization", &tenant_a_token)
+                .header("x-oo-user", "spoofed-admin")
+                .header("x-studio-user", "999")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(me["userId"], "1001");
+    assert_eq!(me["tenantId"], "tenant-a");
+
+    // 5. Cross-tenant isolation for the same user (`sub = "1001"`).
+    let (status, created) = app
+        .json_raw(
+            Request::post("/api/artifacts")
+                .header("authorization", &tenant_a_token)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind": "document", "title": "Tenant A Secret"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+
+    let tenant_b_token = oidc.bearer_in_tenant("1001", "tenant-b");
+    let (status, list_b) = app
+        .json_raw(
+            Request::get("/api/artifacts")
+                .header("authorization", &tenant_b_token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        list_b["artifacts"].as_array().unwrap().is_empty(),
+        "Tenant B must not list Tenant A artifacts: {list_b}"
+    );
+    let (status, _) = app
+        .json_raw(
+            Request::get(format!("/api/artifacts/{id}/snapshot"))
+                .header("authorization", &tenant_b_token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "Tenant B must not read Tenant A artifact"
+    );
 }
 
-/// 开启开关后 `X-OO-User` 才决定 Principal，ACL 随之生效。
+/// 验证经过 RS256 验签的 JWT 主体决定 Principal，ACL 随之生效。
 #[tokio::test]
-async fn trusted_user_header_selects_the_principal() {
-    let app = TestApp::with_user_header_trust(true).await;
+async fn verified_jwt_principal_enforces_owner_access() {
+    let app = TestApp::new().await;
     let (_, meta) = app.upload_fixture("minimal.docx").await;
     let id = meta["id"].as_str().unwrap();
-    // upload_fixture 不带身份头，owner 因此是 dev-user。
     assert_eq!(meta["ownerId"], "dev-user", "{meta}");
 
     let snapshot_as = |user: &str| {
         Request::builder()
             .method("GET")
             .uri(format!("/api/artifacts/{id}/snapshot"))
-            .header("x-oo-user", user)
+            .header("authorization", bearer(user))
             .body(Body::empty())
             .unwrap()
     };
@@ -2276,13 +2864,12 @@ async fn trusted_user_header_selects_the_principal() {
     let (status, _) = app.json(snapshot_as("stranger-1")).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "陌生人不应读到该文档");
 
-    // 同一个请求换成 owner 就通过，证明头确实被采纳而不是被忽略。
     let (status, _) = app.json(snapshot_as("dev-user")).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 /// C4 授权矩阵：owner 全权；editor 可读+可提交事务、不可管理协作者与元数据；
-/// viewer 只读；陌生人一律 403。Principal 由 X-OO-User 头参数化（dev 约定）。
+/// viewer 只读；陌生人一律 403。Principal 由 RS256 JWT `sub` 决定。
 #[tokio::test]
 async fn collaborator_roles_enforce_the_full_matrix() {
     let app = TestApp::new().await;
@@ -2292,7 +2879,7 @@ async fn collaborator_roles_enforce_the_full_matrix() {
         let builder = Request::builder()
             .method(method)
             .uri(uri)
-            .header("x-oo-user", user);
+            .header("authorization", bearer(user));
         match body {
             Some(body) => builder
                 .header("content-type", "application/json")
@@ -2334,6 +2921,41 @@ async fn collaborator_roles_enforce_the_full_matrix() {
         assert_eq!(body["artifactId"], id);
         assert_eq!(body["role"], role);
         assert!(body.get("collaborators").is_none());
+    }
+    for (user, role) in [
+        ("dev-user", "owner"),
+        ("viewer-1", "viewer"),
+        ("editor-1", "editor"),
+        ("other", ""),
+    ] {
+        let (status, body) = app
+            .json(request_with_user(
+                user,
+                "GET",
+                "/api/artifacts?scope=linkable".into(),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        if role.is_empty() {
+            assert_eq!(body, json!({"targets":[]}));
+        } else {
+            assert_eq!(
+                body,
+                json!({"targets":[{"artifactId":id,"kind":"document","title":meta["title"],"role":role}]})
+            );
+        }
+        if role != "owner" {
+            let (_, own) = app
+                .json(request_with_user(
+                    user,
+                    "GET",
+                    "/api/artifacts".into(),
+                    None,
+                ))
+                .await;
+            assert_eq!(own, json!({"artifacts":[]}));
+        }
     }
     // Invalid role rejected.
     let bad_role = app
@@ -2456,7 +3078,7 @@ async fn collaborator_roles_enforce_the_full_matrix() {
             .method("POST")
             .uri(format!("/api/artifacts/{id}/transactions"))
             .header("content-type", "application/json")
-            .header("x-oo-user", user)
+            .header("authorization", bearer(user))
             .header("if-match", "\"1\"")
             .header(
                 "x-transaction-id",
@@ -3225,3 +3847,917 @@ async fn cross_paragraph_reviews_preserve_snapshot_and_reject_changed_references
         "末字"
     );
 }
+
+#[tokio::test]
+async fn document_extension_data_and_multi_format_export() {
+    let app = TestApp::new().await;
+    let (_, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind": "document", "title": "公式与导出"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let (_, snapshot) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    let first_id = snapshot["artifact"]["payload"]["data"]["root"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let commit_tx = |rev: u64, tx_id: &str, commands: Vec<Value>| {
+        Request::post(format!("/api/artifacts/{id}/transactions"))
+            .header("content-type", "application/json")
+            .header("if-match", format!("\"{rev}\""))
+            .header("x-transaction-id", tx_id)
+            .body(Body::from(
+                json!({
+                    "protocolVersion": 1,
+                    "transactionId": tx_id,
+                    "intentId": tx_id,
+                    "artifactId": id,
+                    "actorId": "tester",
+                    "baseRevision": rev,
+                    "origin": "local",
+                    "commands": commands,
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+
+    let (status, body) = app
+        .json(commit_tx(
+            1,
+            "tx-ext-1",
+            vec![
+                json!({
+                    "commandId": "c1",
+                    "typeId": "document.convertBlock",
+                    "payload": { "type": "convertBlock", "blockId": first_id, "kind": { "type": "heading", "level": 1 } }
+                }),
+                json!({
+                    "commandId": "c2",
+                    "typeId": "document.replaceBlockText",
+                    "payload": { "type": "replaceBlockText", "blockId": first_id, "content": { "text": "季度复盘", "runs": [] } }
+                }),
+                json!({
+                    "commandId": "c3",
+                    "typeId": "document.insertBlock",
+                    "payload": {
+                        "type": "insertBlock",
+                        "parentId": null,
+                        "index": 1,
+                        "block": {
+                            "id": "formula-ext-1",
+                            "kind": { "type": "extension", "typeId": "oo.formula" },
+                            "presentation": { "align": "left" },
+                            "content": null,
+                            "children": [],
+                            "data": { "type": "extension", "data": { "typeId": "oo.formula", "raw": { "latex": "a^2 + b^2 = c^2" } } }
+                        }
+                    }
+                }),
+            ],
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = app
+        .json(commit_tx(
+            2,
+            "tx-ext-2",
+            vec![json!({
+                "commandId": "c4",
+                "typeId": "document.setExtensionData",
+                "payload": {
+                    "type": "setExtensionData",
+                    "blockId": "formula-ext-1",
+                    "data": { "typeId": "oo.formula", "raw": { "latex": "E = mc^2" } }
+                }
+            })],
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (md_status, md_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/md")))
+        .await;
+    assert_eq!(md_status, StatusCode::OK);
+    let md = String::from_utf8(md_bytes.to_vec()).unwrap();
+    assert!(md.contains("# 季度复盘"), "{md}");
+    assert!(md.contains("E = mc^2"), "{md}");
+
+    let (html_status, html_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/html")))
+        .await;
+    assert_eq!(html_status, StatusCode::OK);
+    let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(html.contains("季度复盘</h1>"), "{html}");
+    assert!(html.contains("E = mc^2"), "{html}");
+
+    let (txt_status, txt_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/txt")))
+        .await;
+    assert_eq!(txt_status, StatusCode::OK);
+    let txt = String::from_utf8(txt_bytes.to_vec()).unwrap();
+    assert!(txt.contains("季度复盘"), "{txt}");
+    assert!(txt.contains("E = mc^2"), "{txt}");
+
+    let (docx_status, docx_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/docx")))
+        .await;
+    assert_eq!(docx_status, StatusCode::OK);
+    assert!(!docx_bytes.is_empty());
+}
+
+#[tokio::test]
+async fn spreadsheet_export_and_extended_formulas() {
+    let app = TestApp::new().await;
+    let (_, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind": "spreadsheet", "title": "销售统计表"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let (_, snapshot) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    let sheet_id = snapshot["artifact"]["payload"]["data"]["sheets"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = app
+        .json(
+            Request::post(format!("/api/artifacts/{id}/transactions"))
+                .header("content-type", "application/json")
+                .header("if-match", "\"1\"")
+                .header("x-transaction-id", "tx-ss-export-1")
+                .body(Body::from(
+                    json!({
+                        "protocolVersion": 1,
+                        "transactionId": "tx-ss-export-1",
+                        "intentId": "tx-ss-export-1",
+                        "artifactId": id,
+                        "actorId": "tester",
+                        "baseRevision": 1,
+                        "origin": "local",
+                        "commands": [
+                            { "commandId": "c1", "typeId": "spreadsheet.setCell", "payload": { "type": "setCell", "sheetId": sheet_id, "row": 0, "column": 0, "value": "华东", "formula": null, "attrs": {} } },
+                            { "commandId": "c2", "typeId": "spreadsheet.setCell", "payload": { "type": "setCell", "sheetId": sheet_id, "row": 0, "column": 1, "value": 120, "formula": null, "attrs": {} } },
+                            { "commandId": "c3", "typeId": "spreadsheet.setCell", "payload": { "type": "setCell", "sheetId": sheet_id, "row": 1, "column": 0, "value": "华东", "formula": null, "attrs": {} } },
+                            { "commandId": "c4", "typeId": "spreadsheet.setCell", "payload": { "type": "setCell", "sheetId": sheet_id, "row": 1, "column": 1, "value": 180, "formula": null, "attrs": {} } },
+                            { "commandId": "c5", "typeId": "spreadsheet.setCell", "payload": { "type": "setCell", "sheetId": sheet_id, "row": 2, "column": 0, "value": "华东合计", "formula": null, "attrs": {} } },
+                            { "commandId": "c6", "typeId": "spreadsheet.setCell", "payload": { "type": "setCell", "sheetId": sheet_id, "row": 2, "column": 1, "value": null, "formula": "=SUMIFS(B1:B2,A1:A2,\"华东\")", "attrs": {} } }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (csv_status, csv_bytes) = app
+        .send(get(&format!(
+            "/api/artifacts/{id}/export/csv?sheetId={sheet_id}"
+        )))
+        .await;
+    assert_eq!(csv_status, StatusCode::OK);
+    let csv = String::from_utf8(csv_bytes.to_vec()).unwrap();
+    assert!(csv.contains("华东合计,300"), "{csv}");
+
+    let (tsv_status, tsv_bytes) = app
+        .send(get(&format!(
+            "/api/artifacts/{id}/export/tsv?sheetId={sheet_id}"
+        )))
+        .await;
+    assert_eq!(tsv_status, StatusCode::OK);
+    let tsv = String::from_utf8(tsv_bytes.to_vec()).unwrap();
+    assert!(tsv.contains("华东合计\t300"), "{tsv}");
+
+    let (html_status, html_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/html")))
+        .await;
+    assert_eq!(html_status, StatusCode::OK);
+    let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(html.contains("<title>销售统计表</title>"), "{html}");
+    assert!(html.contains("<td>300</td>"), "{html}");
+
+    let (xlsx_status, xlsx_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/xlsx")))
+        .await;
+    assert_eq!(xlsx_status, StatusCode::OK);
+    assert!(!xlsx_bytes.is_empty());
+}
+
+#[tokio::test]
+async fn presentation_export_html_and_markdown() {
+    let app = TestApp::new().await;
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "kind": "presentation", "title": "年度总结PPT" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    // A zero-slide export cannot be reopened. Check the exact revision used by Studio.
+    let (status, _) = app
+        .send(get(&format!("/api/artifacts/{id}/export/pptx?version=1")))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let title_node = json!({
+        "id": "title-1",
+        "parentId": null,
+        "orderKey": "a",
+        "name": "主标题",
+        "altText": null,
+        "layoutPlaceholderId": null,
+        "transform": { "x": 900000, "y": 1800000, "width": 10000000, "height": 1200000, "rotation": 0 },
+        "visible": true,
+        "locked": false,
+        "opacity": 1,
+        "kind": {
+            "type": "text",
+            "data": {
+                "frame": {
+                    "body": {
+                        "text": "2026 产品发布路演",
+                        "runs": [],
+                        "paragraphs": [{ "start": 0, "end": 11, "alignment": "center", "list": null, "indentLevel": 0 }]
+                    },
+                    "verticalAlign": "middle",
+                    "padding": { "top": 48000, "right": 48000, "bottom": 48000, "left": 48000 },
+                    "autoFit": "shrinkText"
+                }
+            }
+        }
+    });
+    let tx_payload = json!({
+        "protocolVersion": 1,
+        "transactionId": "tx-ppt-export-1",
+        "intentId": "tx-ppt-export-1",
+        "artifactId": id,
+        "actorId": "tester",
+        "baseRevision": 1,
+        "origin": "local",
+        "commands": [
+            {
+                "commandId": "s1",
+                "typeId": "presentation.createSlide",
+                "payload": {
+                    "type": "createSlide",
+                    "slide": { "id": "slide-1", "orderKey": "a", "name": "封面页" },
+                    "index": 0
+                }
+            },
+            {
+                "commandId": "n1",
+                "typeId": "presentation.insertNode",
+                "payload": {
+                    "type": "insertNode",
+                    "slideId": "slide-1",
+                    "index": 0,
+                    "node": title_node
+                }
+            },
+            {
+                "commandId": "note1",
+                "typeId": "presentation.setSlideNotes",
+                "payload": {
+                    "type": "setSlideNotes",
+                    "slideId": "slide-1",
+                    "notes": "开场致词 2 分钟"
+                }
+            }
+        ]
+    });
+
+    let (tx_status, tx_body) = app
+        .json(
+            Request::post(format!("/api/artifacts/{id}/transactions"))
+                .header("content-type", "application/json")
+                .header("if-match", "\"1\"")
+                .header("x-transaction-id", "tx-ppt-export-1")
+                .body(Body::from(tx_payload.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(tx_status, StatusCode::OK, "{tx_body}");
+
+    let (html_status, html_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/html")))
+        .await;
+    assert_eq!(html_status, StatusCode::OK);
+    let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(html.contains("<title>年度总结PPT</title>"), "{html}");
+    assert!(html.contains("2026 产品发布路演"), "{html}");
+    assert!(html.contains("开场致词 2 分钟"), "{html}");
+
+    let (md_status, md_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/md")))
+        .await;
+    assert_eq!(md_status, StatusCode::OK);
+    let md = String::from_utf8(md_bytes.to_vec()).unwrap();
+    assert!(md.contains("# 年度总结PPT"), "{md}");
+    assert!(md.contains("2026 产品发布路演"), "{md}");
+    assert!(md.contains("开场致词 2 分钟"), "{md}");
+
+    let (pptx_status, pptx_bytes) = app
+        .send(get(&format!("/api/artifacts/{id}/export/pptx")))
+        .await;
+    assert_eq!(pptx_status, StatusCode::OK);
+    assert!(pptx_bytes.starts_with(b"PK\x03\x04"));
+
+    // Apply a solid slide background and confirm PPTX export succeeds with HTTP 200 and x-pptx-losses.
+    let bg_tx = json!({
+        "protocolVersion": 1,
+        "transactionId": "tx-ppt-export-bg",
+        "intentId": "tx-ppt-export-bg",
+        "artifactId": id,
+        "actorId": "tester",
+        "baseRevision": 2,
+        "origin": "local",
+        "commands": [
+            {
+                "commandId": "bg1",
+                "typeId": "presentation.setSlideBackground",
+                "payload": {
+                    "type": "setSlideBackground",
+                    "slideId": "slide-1",
+                    "background": { "type": "solid", "value": { "type": "rgba", "value": { "r": 244, "g": 251, "b": 248, "a": 255 } } }
+                }
+            },
+            {
+                "commandId": "note2",
+                "typeId": "presentation.setSlideNotes",
+                "payload": {"type": "setSlideNotes", "slideId": "slide-1", "notes": "改为现场演示"}
+            }
+        ]
+    });
+    let (bg_status, _) = app
+        .json(
+            Request::post(format!("/api/artifacts/{id}/transactions"))
+                .header("content-type", "application/json")
+                .header("if-match", "\"2\"")
+                .header("x-transaction-id", "tx-ppt-export-bg")
+                .body(Body::from(bg_tx.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(bg_status, StatusCode::OK);
+
+    let response = app
+        .router
+        .clone()
+        .oneshot(get(&format!("/api/artifacts/{id}/export/pptx")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response
+        .headers()
+        .get("x-pptx-losses")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("slideBackground:1")));
+    let themed_pptx = axum::body::to_bytes(response.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(themed_pptx.starts_with(b"PK\x03\x04"));
+    for (version, expected) in [(2, "开场致词 2 分钟"), (3, "改为现场演示")] {
+        let (status, bytes) = app
+            .send(get(&format!(
+                "/api/artifacts/{id}/export/pptx?version={version}"
+            )))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let roundtrip = oo_pptx::parse_pptx_with_report(&bytes).unwrap();
+        assert_eq!(roundtrip.deck.slides[0].notes.as_deref(), Some(expected));
+    }
+}
+
+/// 构造最小合法的 OLE2/CFBF + MS-DOC 二进制样本供 HTTP API 集成测试。
+fn synthetic_ole2_word_doc(text_utf16: &str, encrypted: bool) -> Vec<u8> {
+    const CFBF_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    const ENDOFCHAIN: u32 = 0xFFFF_FFFE;
+    const FREESECT: u32 = 0xFFFF_FFFF;
+    const FATSECT: u32 = 0xFFFF_FFFD;
+
+    let utf16_bytes: Vec<u8> = text_utf16
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
+    let char_count = text_utf16.encode_utf16().count() as u32;
+    let text_offset = 0x400usize;
+    let word_len = (text_offset + utf16_bytes.len()).max(4096);
+    let mut word_stream = vec![0u8; word_len];
+    word_stream[0..2].copy_from_slice(&0xA5ECu16.to_le_bytes());
+    let mut flags: u16 = 0x0200;
+    if encrypted {
+        flags |= 0x0100;
+    }
+    word_stream[10..12].copy_from_slice(&flags.to_le_bytes());
+    word_stream[0x18..0x1C].copy_from_slice(&(text_offset as u32).to_le_bytes());
+    word_stream[0x1C..0x20]
+        .copy_from_slice(&((text_offset + utf16_bytes.len()) as u32).to_le_bytes());
+    word_stream[32..34].copy_from_slice(&14u16.to_le_bytes());
+    word_stream[62..64].copy_from_slice(&22u16.to_le_bytes());
+    word_stream[76..80].copy_from_slice(&char_count.to_le_bytes());
+    word_stream[152..154].copy_from_slice(&93u16.to_le_bytes());
+
+    let mut clx = Vec::new();
+    clx.push(0x02);
+    clx.extend_from_slice(&16u32.to_le_bytes());
+    clx.extend_from_slice(&0u32.to_le_bytes());
+    clx.extend_from_slice(&char_count.to_le_bytes());
+    clx.extend_from_slice(&0u16.to_le_bytes());
+    clx.extend_from_slice(&(text_offset as u32).to_le_bytes());
+    clx.extend_from_slice(&0u16.to_le_bytes());
+    let clx_off = 154 + 33 * 8;
+    word_stream[clx_off..clx_off + 4].copy_from_slice(&0u32.to_le_bytes());
+    word_stream[clx_off + 4..clx_off + 8].copy_from_slice(&(clx.len() as u32).to_le_bytes());
+    word_stream[text_offset..text_offset + utf16_bytes.len()].copy_from_slice(&utf16_bytes);
+
+    let mut table_stream = vec![0u8; 4096];
+    table_stream[..clx.len()].copy_from_slice(&clx);
+
+    let w_secs = word_stream.len().div_ceil(512);
+    let t_secs = table_stream.len().div_ceil(512);
+    let mut file = vec![0u8; (1 + 2 + w_secs + t_secs) * 512];
+    file[0..8].copy_from_slice(&CFBF_MAGIC);
+    file[24..26].copy_from_slice(&0x003Eu16.to_le_bytes());
+    file[26..28].copy_from_slice(&0x0003u16.to_le_bytes());
+    file[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes());
+    file[30..32].copy_from_slice(&9u16.to_le_bytes());
+    file[32..34].copy_from_slice(&6u16.to_le_bytes());
+    file[44..48].copy_from_slice(&1u32.to_le_bytes());
+    file[48..52].copy_from_slice(&1u32.to_le_bytes());
+    file[56..60].copy_from_slice(&4096u32.to_le_bytes());
+    file[60..64].copy_from_slice(&ENDOFCHAIN.to_le_bytes());
+    file[68..72].copy_from_slice(&ENDOFCHAIN.to_le_bytes());
+    file[76..80].copy_from_slice(&0u32.to_le_bytes());
+    for i in 1..109 {
+        file[76 + i * 4..80 + i * 4].copy_from_slice(&FREESECT.to_le_bytes());
+    }
+    let fat_base = 512;
+    for i in 0..128 {
+        file[fat_base + i * 4..fat_base + (i + 1) * 4].copy_from_slice(&FREESECT.to_le_bytes());
+    }
+    let set_fat = |buf: &mut [u8], idx: usize, val: u32| {
+        buf[fat_base + idx * 4..fat_base + (idx + 1) * 4].copy_from_slice(&val.to_le_bytes());
+    };
+    set_fat(&mut file, 0, FATSECT);
+    set_fat(&mut file, 1, ENDOFCHAIN);
+    for i in 0..w_secs {
+        set_fat(
+            &mut file,
+            2 + i,
+            if i + 1 < w_secs {
+                (2 + i + 1) as u32
+            } else {
+                ENDOFCHAIN
+            },
+        );
+    }
+    let t_start = 2 + w_secs;
+    for i in 0..t_secs {
+        set_fat(
+            &mut file,
+            t_start + i,
+            if i + 1 < t_secs {
+                (t_start + i + 1) as u32
+            } else {
+                ENDOFCHAIN
+            },
+        );
+    }
+    let write_dir =
+        |buf: &mut [u8], slot: usize, name: &str, obj_type: u8, start: u32, size: u32| {
+            let base = 1024 + slot * 128;
+            let mut u16s: Vec<u16> = name.encode_utf16().collect();
+            u16s.push(0);
+            for (k, unit) in u16s.iter().enumerate() {
+                buf[base + k * 2..base + k * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            buf[base + 64..base + 66].copy_from_slice(&((u16s.len() * 2) as u16).to_le_bytes());
+            buf[base + 66] = obj_type;
+            buf[base + 116..base + 120].copy_from_slice(&start.to_le_bytes());
+            buf[base + 120..base + 124].copy_from_slice(&size.to_le_bytes());
+        };
+    write_dir(&mut file, 0, "Root Entry", 5, ENDOFCHAIN, 0);
+    write_dir(&mut file, 1, "WordDocument", 2, 2, word_stream.len() as u32);
+    write_dir(
+        &mut file,
+        2,
+        "1Table",
+        2,
+        t_start as u32,
+        table_stream.len() as u32,
+    );
+    file[3 * 512..3 * 512 + word_stream.len()].copy_from_slice(&word_stream);
+    file[(1 + t_start) * 512..(1 + t_start) * 512 + table_stream.len()]
+        .copy_from_slice(&table_stream);
+    file
+}
+
+#[tokio::test]
+async fn imports_legacy_doc_preserves_msword_source_and_rejects_encrypted_doc() {
+    let app = TestApp::new().await;
+
+    // 1. 标准 OLE2 二进制 .doc（含中文段落与表格）导入
+    let doc_bytes = synthetic_ole2_word_doc(
+        "年度规划报告\r指标\x07数值\x07\x07增长率\x0735%\x07\x07",
+        false,
+    );
+    let (status, created) = app.upload_bytes("年度规划报告.doc", &doc_bytes).await;
+    assert_eq!(status, StatusCode::CREATED, "created={created}");
+    assert_eq!(created["kind"], "document");
+    assert_eq!(created["title"], "年度规划报告");
+    let id = created["id"].as_str().expect("id");
+
+    let (snap_status, snap) = app
+        .json(get(&format!("/api/artifacts/{id}/snapshot")))
+        .await;
+    assert_eq!(snap_status, StatusCode::OK);
+    let snap_text = snap.to_string();
+    assert!(snap_text.contains("年度规划报告"), "snap={snap_text}");
+    assert!(snap_text.contains("增长率"), "snap={snap_text}");
+
+    // 原始 .doc 源字节与 application/msword MIME 完整保留
+    let source_res = app
+        .router
+        .clone()
+        .oneshot(get(&format!("/api/artifacts/{id}/source")))
+        .await
+        .unwrap();
+    assert_eq!(source_res.status(), StatusCode::OK);
+    assert_eq!(
+        source_res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/msword")
+    );
+    let downloaded = axum::body::to_bytes(source_res.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(downloaded.as_ref(), doc_bytes.as_slice());
+
+    // 2. 加密 .doc 明确拒绝并返回 encrypted_document
+    let enc_bytes = synthetic_ole2_word_doc("机密内容\r", true);
+    let (enc_status, enc_body) = app.upload_bytes("机密.doc", &enc_bytes).await;
+    assert_eq!(enc_status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(enc_body["code"], "encrypted_document");
+    assert!(
+        enc_body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("加密"),
+        "body={enc_body}"
+    );
+
+    // 3. 伪装成 .doc 的 HTML 文档导入
+    let html_doc =
+        r#"<html><body><h1>会议纪要</h1><p>已确认下季度路线图。</p></body></html>"#.as_bytes();
+    let (html_status, html_created) = app.upload_bytes("会议纪要.doc", html_doc).await;
+    assert_eq!(
+        html_status,
+        StatusCode::CREATED,
+        "html_created={html_created}"
+    );
+    let html_id = html_created["id"].as_str().expect("html id");
+    let (_, html_snap) = app
+        .json(get(&format!("/api/artifacts/{html_id}/snapshot")))
+        .await;
+    assert!(html_snap.to_string().contains("会议纪要"));
+    assert!(html_snap.to_string().contains("已确认下季度路线图"));
+}
+
+#[tokio::test]
+async fn revision_names_are_guarded_metadata_and_do_not_change_history() {
+    let app = TestApp::new().await;
+    let (_, meta) = app.upload_fixture("minimal.docx").await;
+    let id = meta["id"].as_str().unwrap();
+    let uri = format!("/api/artifacts/{id}");
+    let (_, original) = app.json(get(&format!("{uri}/snapshot"))).await;
+    for role in ["editor", "viewer"] {
+        let grant = Request::put(format!("{uri}/collaborators/{role}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"role":role}).to_string()))
+            .unwrap();
+        assert_eq!(app.send(grant).await.0, StatusCode::NO_CONTENT);
+    }
+    let mut export = get(&format!("{uri}/export/docx?version=1"));
+    export
+        .headers_mut()
+        .insert("authorization", bearer("viewer").parse().unwrap());
+    assert_eq!(app.send(export).await.0, StatusCode::FORBIDDEN);
+    for actor in ["viewer", "editor", "other"] {
+        let denied = Request::post(format!("{uri}/revisions/1/copy"))
+            .header("authorization", bearer(actor))
+            .header("x-transaction-id", "unauthorized-copy")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.send(denied).await.0, StatusCode::FORBIDDEN);
+    }
+    let label = |actor: &str, version: i64, expected: i64, name: Value| {
+        Request::put(format!("{uri}/revisions/{version}/label"))
+            .header("authorization", bearer(actor))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"name":name,"expectedLabelVersion":expected}).to_string(),
+            ))
+            .unwrap()
+    };
+    for user in ["viewer", "other"] {
+        assert_eq!(
+            app.send(label(user, 1, 0, json!("私改"))).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    for invalid in [json!("   "), json!("a\nb"), json!("长".repeat(81))] {
+        assert_eq!(
+            app.send(label("dev-user", 1, 0, invalid)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        app.send(label("dev-user", 9, 0, json!("缺失"))).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.send(label("editor", 1, 0, json!("  校对稿 "))).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(label("dev-user", 1, 0, json!("过期"))).await.0,
+        StatusCode::CONFLICT
+    );
+    let list = app.json(get(&format!("{uri}/revisions"))).await.1;
+    assert_eq!(list[0]["name"], "校对稿");
+    assert_eq!(list[0]["labelVersion"], 1);
+    assert_eq!(list[0]["canRestore"], true);
+    let mut editor_list = get(&format!("{uri}/revisions"));
+    editor_list
+        .headers_mut()
+        .insert("authorization", bearer("editor").parse().unwrap());
+    assert_eq!(app.json(editor_list).await.1[0]["canRestore"], false);
+    let restore = Request::post(format!("{uri}/revisions/1/restore"))
+        .header("authorization", bearer("editor"))
+        .header("if-match", "\"1\"")
+        .header("x-transaction-id", "forbidden")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.send(restore).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        app.send(label("dev-user", 1, 1, json!("终稿"))).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let missing = Request::put(format!("{uri}/revisions/1/label"))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"expectedLabelVersion":2}"#))
+        .unwrap();
+    assert!(app.send(missing).await.0.is_client_error());
+    assert_eq!(
+        app.send(label("dev-user", 1, 2, Value::Null)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(label("editor", 1, 0, json!("过期"))).await.0,
+        StatusCode::CONFLICT
+    );
+    let list = app.json(get(&format!("{uri}/revisions"))).await.1;
+    assert!(list[0]["name"].is_null());
+    assert_eq!(list[0]["labelVersion"], 3);
+    assert_eq!(app.json(get(&format!("{uri}/snapshot"))).await.1, original);
+    assert_eq!(
+        db::artifact_history_state(&app.pool, id).await.unwrap(),
+        (false, false)
+    );
+    assert_eq!(
+        app.send(Request::delete(&uri).body(Body::empty()).unwrap())
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM artifact_revision_labels")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn whiteboard_threads_are_revision_safe_role_checked_and_outside_the_scene() {
+    let app = TestApp::new().await;
+    let call = |user: &str, method: &str, path: &str, body: Value| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/api/artifacts{path}"))
+            .header("authorization", bearer(user))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let (_, meta) = app
+        .json(call("dev-user", "POST", "", json!({"kind":"whiteboard"})))
+        .await;
+    let id = meta["id"].as_str().unwrap();
+    for (user, role) in [("alice", "editor"), ("guest", "viewer")] {
+        assert_eq!(
+            app.send(call(
+                "dev-user",
+                "PUT",
+                &format!("/{id}/collaborators/{user}"),
+                json!({"role":role})
+            ))
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let path = format!("/{id}/reviews");
+    let snapshot = format!("/api/artifacts/{id}/snapshot");
+    let original = app.json(get(&snapshot)).await.1;
+    let create = json!({"threadId":"board-thread","messageId":"board-first","anchor":{"version":1,"revision":1,"x":-12.5,"y":74.125},"body":"调整这里"});
+    let post = |user, body| call(user, "POST", &path, body);
+    assert_eq!(
+        app.send(post("guest", create.clone())).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.send(call("outsider", "GET", &path, Value::Null))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for anchor in [
+        json!({"version":1,"revision":1,"x":1e11,"y":0}),
+        json!({"version":2,"revision":1,"ranges":[]}),
+    ] {
+        let mut invalid = create.clone();
+        invalid["anchor"] = anchor;
+        assert_eq!(
+            app.send(post("alice", invalid)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let (status, page) = app.json(post("alice", create.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{page}");
+    assert_eq!(page["viewer"], json!({"userId":"alice","canComment":true}));
+    let thread = format!("{path}/board-thread");
+    let reply = |user, message_id| {
+        call(
+            user,
+            "POST",
+            &format!("{thread}/messages"),
+            json!({"messageId":message_id,"body":"已确认"}),
+        )
+    };
+    assert_eq!(
+        app.send(reply("guest", "no")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.send(reply("dev-user", "ok")).await.0,
+        StatusCode::CREATED
+    );
+    let update = |user, state, version| {
+        call(
+            user,
+            "PATCH",
+            &thread,
+            json!({"state":state,"expectedStateVersion":version}),
+        )
+    };
+    assert_eq!(
+        app.send(update("guest", "resolved", 0)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.send(update("dev-user", "resolved", 0)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(reply("dev-user", "ok")).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.send(reply("alice", "late")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.send(update("alice", "open", 0)).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.send(update("alice", "open", 1)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(app.json(get(&snapshot)).await.1, original);
+    let tx = transaction_request(
+        id,
+        json!({"protocolVersion":1,"transactionId":"change","intentId":"change","artifactId":id,
+        "actorId":"dev-user","baseRevision":1,"origin":"local","commands":[{"commandId":"add","typeId":"whiteboard.addElement",
+        "payload":{"type":"addElement","element":{"id":"first","typeId":"rect"},"index":0}}]}),
+    );
+    assert_eq!(app.send(tx).await.0, StatusCode::OK);
+    assert_eq!(
+        app.send(post("alice", create.clone())).await.0,
+        StatusCode::CREATED
+    );
+    let mut stale = create;
+    stale["threadId"] = json!("different");
+    assert_eq!(app.send(post("alice", stale)).await.0, StatusCode::CONFLICT);
+    let (_, page) = app.json(call("guest", "GET", &path, Value::Null)).await;
+    assert_eq!(page["viewer"]["canComment"], false);
+    assert_eq!(page["threads"].as_array().unwrap().len(), 1);
+    let row = &page["threads"][0];
+    assert_eq!(
+        row["anchor"],
+        json!({"version":1,"revision":2,"x":-12.5,"y":74.125})
+    );
+    assert_eq!(row["stateVersion"], 2);
+    assert_eq!(row["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(row["messages"][0]["authorId"], "alice");
+    assert_eq!(row["messages"][1]["authorId"], "dev-user");
+    assert_eq!(
+        app.send(call(
+            "dev-user",
+            "DELETE",
+            &format!("/{id}/collaborators/alice"),
+            Value::Null
+        ))
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.send(reply("alice", "revoked")).await.0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[path = "api/storage_concurrency.rs"]
+mod storage_concurrency;
+
+#[path = "api/document_protection.rs"]
+mod document_protection;
+
+#[path = "api/artifact_views.rs"]
+mod artifact_views;
+
+#[path = "api/tenant_directories.rs"]
+mod tenant_directories;
+
+#[path = "api/artifact_folders.rs"]
+mod artifact_folders;
+
+#[path = "api/artifact_notifications.rs"]
+mod artifact_notifications;
+#[path = "api/artifact_search.rs"]
+mod artifact_search;
+#[path = "api/artifact_security.rs"]
+mod artifact_security;
+#[path = "api/artifact_spaces.rs"]
+mod artifact_spaces;
+#[path = "api/organization.rs"]
+mod organization;
+#[path = "api/ownership.rs"]
+mod ownership;
+#[path = "api/scene_reviews.rs"]
+mod scene_reviews;
+
+#[path = "api/presentation_locks.rs"]
+mod presentation_locks;
+
+#[path = "api/spreadsheet_privacy.rs"]
+mod spreadsheet_privacy;
+
+#[path = "api/collection_form.rs"]
+mod collection_form;
+
+#[path = "api/smart_automation.rs"]
+mod smart_automation;
+
+#[path = "api/cloud_files.rs"]
+mod cloud_files;

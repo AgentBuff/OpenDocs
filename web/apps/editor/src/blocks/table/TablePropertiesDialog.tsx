@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Portal } from "@open-office/ui";
+import { Portal, Select } from "@open-office/ui";
 import type { TableBlock, TableBorder, TableBorderPreset } from "@open-office/schema/artifact";
 import { useManagedOverlay } from "../../interaction/OverlayCoordinator.js";
 import type { TableSelection } from "./model.js";
@@ -38,16 +38,16 @@ export function TablePropertiesDialog({ blockId, table, selection, onClose, onAp
             <label>列宽（px）<input type="number" min="1" step="1" placeholder="保持原值" value={patch.columnWidth ?? ""} onChange={event => setPatch(current => ({ ...current, columnWidth: event.target.value ? Number(event.target.value) : undefined }))} /></label>
           </div></fieldset>
           <fieldset><legend>单元格</legend><div className="paragraph-settings__grid">
-            <label>水平对齐<select value={patch.horizontalAlign ?? ""} onChange={event => setPatch(current => ({ ...current, horizontalAlign: event.target.value as TablePropertiesPatch["horizontalAlign"] || undefined }))}><option value="">保持原值</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label>
-            <label>垂直对齐<select value={patch.verticalAlign ?? ""} onChange={event => setPatch(current => ({ ...current, verticalAlign: event.target.value as TablePropertiesPatch["verticalAlign"] || undefined }))}><option value="">保持原值</option><option value="top">顶端</option><option value="middle">居中</option><option value="bottom">底端</option></select></label>
+            <label>水平对齐<Select aria-label="水平对齐" value={patch.horizontalAlign ?? ""} onChange={event => setPatch(current => ({ ...current, horizontalAlign: event.target.value as TablePropertiesPatch["horizontalAlign"] || undefined }))}><option value="">保持原值</option><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></Select></label>
+            <label>垂直对齐<Select aria-label="垂直对齐" value={patch.verticalAlign ?? ""} onChange={event => setPatch(current => ({ ...current, verticalAlign: event.target.value as TablePropertiesPatch["verticalAlign"] || undefined }))}><option value="">保持原值</option><option value="top">顶端</option><option value="middle">居中</option><option value="bottom">底端</option></Select></label>
             <label>背景颜色<input type="color" value={patch.fillColor ?? "#ffffff"} onChange={event => setPatch(current => ({ ...current, fillColor: event.target.value }))} /></label>
             <button type="button" onClick={() => setPatch(current => ({ ...current, fillColor: null }))}>清除背景</button>
           </div></fieldset>
           <fieldset><legend>边框</legend><div className="paragraph-settings__grid">
-            <label>边框范围<select value={patch.borderPreset ?? ""} onChange={event => setPatch(current => ({ ...current, borderPreset: event.target.value as TableBorderPreset || undefined }))}>
+            <label>边框范围<Select aria-label="边框范围" value={patch.borderPreset ?? ""} onChange={event => setPatch(current => ({ ...current, borderPreset: event.target.value as TableBorderPreset || undefined }))}>
               <option value="">保持原值</option><option value="none">无边框</option><option value="all">全部边框</option><option value="outer">外侧边框</option><option value="inner">内部边框</option><option value="innerHorizontal">内部横线</option><option value="innerVertical">内部竖线</option><option value="top">上边框</option><option value="bottom">下边框</option><option value="left">左边框</option><option value="right">右边框</option><option value="diagonalDown">右下斜线</option><option value="diagonalUp">右上斜线</option>
-            </select></label>
-            <label>线型<select value={border.style} onChange={event => setBorder(current => ({ ...current, style: event.target.value as TableBorder["style"] }))}><option value="solid">实线</option><option value="dashed">虚线</option><option value="dotted">点线</option><option value="double">双线</option></select></label>
+            </Select></label>
+            <label>线型<Select aria-label="线型" value={border.style} onChange={event => setBorder(current => ({ ...current, style: event.target.value as TableBorder["style"] }))}><option value="solid">实线</option><option value="dashed">虚线</option><option value="dotted">点线</option><option value="double">双线</option></Select></label>
             <label>线宽（px）<input type="number" min="0.25" max="12" step="0.25" value={border.width} onChange={event => setBorder(current => ({ ...current, width: Number(event.target.value) }))} /></label>
             <label>边框颜色<input type="color" value={border.color} onChange={event => setBorder(current => ({ ...current, color: event.target.value }))} /></label>
           </div></fieldset>

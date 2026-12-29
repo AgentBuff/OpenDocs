@@ -1,0 +1,61 @@
+.revision-inline {
+  margin: 5px 0 10px;
+  padding: 6px 9px 10px;
+  border: 1px solid var(--oo-color-border-soft);
+  border-radius: 8px;
+}
+.revision-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--oo-color-text-secondary);
+  margin-bottom: 6px;
+}
+.revision-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  color: var(--oo-color-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.revision-preview p { margin: 4px 0; white-space: pre-wrap; }
+.revision-preview select {
+  width: 100%;
+  background: var(--oo-color-surface);
+  border: 1px solid var(--oo-color-border);
+  color: inherit;
+  border-radius: 6px;
+  padding: 5px;
+  font: inherit;
+}
+.revision-preview .presentation-playback__slide {
+  width: 100%;
+  box-shadow: none;
+  outline: 1px solid var(--oo-color-border);
+  cursor: default;
+}
+.revision-preview > svg, .revision-map { width: 100%; height: auto; background: var(--oo-color-paper, var(--oo-color-surface)); }
+.revision-board { position: relative; overflow: hidden; background: var(--oo-color-paper, var(--oo-color-surface)); }
+.revision-board .wb-comment-card__resolve { display: none; }
+.revision-grid { overflow: auto; max-height: 230px; color: var(--oo-color-text); background: var(--oo-color-paper, var(--oo-color-surface)); }
+.revision-grid table { border-spacing: 0; width: 100%; font-size: inherit; }
+.revision-grid :is(td, th) { border: 1px solid var(--oo-color-border); min-width: 64px; padding: 4px; white-space: pre; }
+.revision-grid th { background: var(--oo-color-surface-soft); font-weight: 500; position: sticky; top: 0; }
+.revision-grid tr > th:first-child { left: 0; min-width: 24px; }
+.revision-grid thead th { z-index: 1; }
+.revision-dialog {
+  width: min(900px, 88vw);
+  max-height: 85vh;
+  box-sizing: border-box;
+  padding: 18px;
+  background: var(--oo-color-surface-raised);
+  color: var(--oo-color-text);
+  border: 1px solid var(--oo-color-border);
+  border-radius: 14px;
+  box-shadow: var(--oo-shadow-popover);
+}
+.revision-dialog::backdrop { background: var(--oo-color-overlay); }
+.revision-dialog .revision-grid { max-height: 60vh; }
+.revision-dialog .revision-preview { font-size: 14px; }

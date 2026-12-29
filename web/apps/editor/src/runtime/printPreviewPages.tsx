@@ -1,12 +1,18 @@
+import { projectedConnections, snapshotConnections } from "../blocks/shapes/connectionLayer.js";
+import { watermarkBackground } from "./pageAppearance.js";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { DocumentPrintSection } from "@open-office/document-engine";
-import type { DocumentHeaderFooter, HeaderFooterContent, PageNumberFormat } from "@open-office/schema/artifact";
+import { formatPreviewPageNumber, resolveBand } from "./sectionBands.js";
+export { formatPreviewPageNumber } from "./sectionBands.js";
+import type { PageNumberFormat } from "@open-office/schema/artifact";
 import { richTextToDom } from "../blocks/richText.js";
 import { DEFAULT_PAGE_SETUP } from "../chrome/PageSetupPanel.js";
 import "../chrome/print-preview-pages.css";
 
 export interface PreviewPage {
   flow: HTMLElement;
+  /** Exact content for a multi-column sheet, measured at the final column widths. */
+  columnBody?: HTMLElement;
   section: DocumentPrintSection;
   start: number;
   end: number;
@@ -26,27 +32,6 @@ export function paperMetrics(section: DocumentPrintSection) {
   };
 }
 
-export function formatPreviewPageNumber(number: number, format: PageNumberFormat): string {
-  if (format === "decimal") return String(number);
-  let value = "";
-  if (format === "upperLetter" || format === "lowerLetter") {
-    // Word uses A..Z, AA..ZZ, AAA..ZZZ.
-    value = String.fromCharCode(65 + (number - 1) % 26).repeat(Math.ceil(number / 26));
-  } else {
-    if (number >= 4000) return String(number);
-    for (const [amount, glyph] of [[1000,"M"],[900,"CM"],[500,"D"],[400,"CD"],[100,"C"],[90,"XC"],[50,"L"],[40,"XL"],[10,"X"],[9,"IX"],[5,"V"],[4,"IV"],[1,"I"]] as const) {
-      while (number >= amount) { value += glyph; number -= amount; }
-    }
-  }
-  return format === "lowerLetter" || format === "lowerRoman" ? value.toLowerCase() : value;
-}
-
-function bandContent(variants: DocumentHeaderFooter, page: PreviewPage): HeaderFooterContent {
-  if (page.first && variants.firstPage) return variants.firstPage;
-  if (page.number % 2 === 0 && variants.evenPages) return variants.evenPages;
-  return variants.default;
-}
-
 function makePaper(page: PreviewPage, index: number, total: number, body: HTMLElement, scale = 1) {
   const paper = paperMetrics(page.section);
   const sheet = document.createElement("article");
@@ -56,6 +41,15 @@ function makePaper(page: PreviewPage, index: number, total: number, body: HTMLEl
     width: `${paper.width}px`, height: `${paper.height}px`, transform: `scale(${scale})`,
     paddingLeft: `${paper.left}px`, paddingTop: `${paper.top}px`,
   });
+  const appearance = page.section.appearance;
+  if (appearance) {
+    sheet.style.backgroundColor = appearance.shading;
+    if (appearance.shading.toUpperCase() === "#1E2430") sheet.style.color = "#E5E7EB";
+    if (appearance.watermark) {
+      sheet.style.backgroundImage = watermarkBackground(appearance.watermark);
+      sheet.dataset.watermarkText = appearance.watermark.text;
+    }
+  }
   const slice = document.createElement("div");
   slice.className = "document-preview__slice";
   slice.style.width = `${paper.bodyWidth}px`;
@@ -73,7 +67,7 @@ function makePaper(page: PreviewPage, index: number, total: number, body: HTMLEl
       [kind === "header" ? "top" : "bottom"]: "0",
       height: `${kind === "header" ? paper.top : paper.bottom}px`,
     });
-    for (const segment of bandContent(variants, page).segments) {
+    for (const segment of resolveBand(page.section, variants, page.first, page.number).segments) {
       if (segment.type === "text") band.append(richTextToDom(segment.content));
       else band.append(segment.type === "pageNumber" ? number : String(total));
     }
@@ -83,18 +77,64 @@ function makePaper(page: PreviewPage, index: number, total: number, body: HTMLEl
   return sheet;
 }
 
+// The number slot is reserved before layout. Resolve destinations from the
+// actual fragments after pagination, including sections with restarted numbers.
+export function resolveTocPages(pages: readonly PreviewPage[]) {
+  const groups = new Map<HTMLElement, PreviewPage[]>();
+  const offsets = new Map<HTMLElement, number>();
+  for (const [i, page] of pages.entries()) {
+    const body = page.columnBody ?? page.flow;
+    if (!groups.has(body)) { groups.set(body, []); offsets.set(body, i); }
+    groups.get(body)!.push(page);
+  }
+  const entries = [...groups.keys()].flatMap(body => Array.from(body.querySelectorAll<HTMLElement>("[data-toc-target]")));
+  if (!entries.length) return;
+  const destinations = new Map<string, number>();
+  for (const [body, group] of groups) {
+    const origin = body.getBoundingClientRect().top;
+    for (const heading of body.querySelectorAll<HTMLElement>('[data-outline-level][data-block-id]')) {
+      const id = heading.dataset.blockId!;
+      if (destinations.has(id)) continue;
+      const local = group.length === 1 ? 0 : firstIntersectingPage(group, heading.getBoundingClientRect().top - origin);
+      if (local < group.length) destinations.set(id, offsets.get(body)! + local);
+    }
+  }
+  for (const link of entries) {
+    const index = destinations.get(link.dataset.tocTarget!);
+    const number = link.querySelector<HTMLElement>("[data-toc-number]");
+    if (index === undefined) {
+      delete link.dataset.tocPage;
+      if (number) number.textContent = "–";
+      continue;
+    }
+    link.dataset.tocPage = String(index);
+    if (number) number.textContent = formatPreviewPageNumber(pages[index].number, pages[index].format);
+  }
+}
+
 export function PreviewPaper({ page, index, total, scale }: { page: PreviewPage; index: number; total: number; scale: number }) {
   const host = useRef<HTMLDivElement>(null);
   const cached = useRef<{ flow: HTMLElement; translated: HTMLElement } | null>(null);
   useLayoutEffect(() => {
-    if (cached.current?.flow !== page.flow) {
+    const flow = page.columnBody ?? page.flow;
+    if (cached.current?.flow !== flow || flow.querySelector("[data-toc-target]")) {
       const translated = document.createElement("div");
-      translated.append(page.flow.cloneNode(true));
-      cached.current = { flow: page.flow, translated };
+      translated.append(flow.cloneNode(true));
+      cached.current = { flow, translated };
     }
     const translated = cached.current.translated;
     translated.style.transform = `translateY(-${page.start}px)`;
-    host.current?.replaceChildren(makePaper(page, index, total, translated, scale));
+    const paper = makePaper(page, index, total, translated, scale);
+    host.current?.replaceChildren(paper);
+    const slice = paper.querySelector(".document-preview__slice")!.getBoundingClientRect();
+    for (const link of paper.querySelectorAll<HTMLElement>("[data-toc-page]")) {
+      const rect = link.getBoundingClientRect();
+      const visible = rect.bottom > slice.top && rect.top < slice.bottom;
+      link.tabIndex = visible ? 0 : -1;
+      link.setAttribute("role", "link");
+      link.setAttribute("aria-hidden", String(!visible));
+    }
+    return projectedConnections(translated);
   }, [page, index, total, scale]);
   return <div ref={host} />;
 }
@@ -312,6 +352,24 @@ export function buildPrintablePreview(pages: readonly PreviewPage[]) {
     const pageName = `ooPreviewSection${index}`;
     const setup = sectionPages[0].section.pageSetup ?? DEFAULT_PAGE_SETUP;
     styles.append(`@page ${pageName}{size:${setup.width}pt ${setup.height}pt;margin:0}\n`);
+    if (sectionPages[0].columnBody) {
+      const fontFamily = getComputedStyle(flow).fontFamily;
+      for (const page of sectionPages) {
+        const body = page.columnBody!.cloneNode(true) as HTMLElement;
+        body.style.fontFamily = fontFamily;
+        if (body.querySelector("[data-frame-edges]") && flow.parentElement) {
+          flow.parentElement.append(body);
+          try {
+            const links = snapshotConnections(body);
+            if (links) body.append(links);
+          } finally { body.remove(); }
+        }
+        const paper = makePaper(page, index++, pages.length, body);
+        paper.style.page = pageName;
+        output.append(paper);
+      }
+      continue;
+    }
     const bodies = sectionPages.map(() => {
       const body = flow.cloneNode(false) as HTMLElement;
       body.style.position = "relative";
@@ -336,24 +394,40 @@ export function buildPrintablePreview(pages: readonly PreviewPage[]) {
     } finally {
       probe.remove();
     }
+    const links = snapshotConnections(flow);
     for (const [i, page] of sectionPages.entries()) {
+      if (links) {
+        const overlay = links.cloneNode(true) as SVGSVGElement;
+        overlay.style.top = -page.start+"px";
+        bodies[i].append(overlay);
+      }
       const paper = makePaper(page, index++, pages.length, bodies[i]);
       paper.style.page = pageName;
       output.append(paper);
     }
   }
+  const anchored = new Set<string>();
+  for (const heading of output.querySelectorAll<HTMLElement>('[data-outline-level][data-block-id]')) {
+    const id = heading.dataset.blockId!;
+    if (!anchored.has(id)) heading.id = "toc-heading-" + id;
+    anchored.add(id);
+  }
+  // The measurement flow strips all links. Only synthesize internal destinations
+  // for headings actually present on the printed sheets.
+  for (const link of output.querySelectorAll<HTMLAnchorElement>("a[data-toc-target]")) {
+    const id = link.dataset.tocTarget!;
+    if (anchored.has(id)) link.href = "#toc-heading-" + encodeURIComponent(id);
+  }
   output.prepend(styles);
   return output;
 }
 
-export function usePreviewPrint(pages: readonly PreviewPage[]) {
-  const pagesRef = useRef(pages);
+export function usePreviewPrint(pagesRef: { readonly current: readonly PreviewPage[] }) {
   const active = useRef(false);
   const life = useRef(0);
   const [printing, setPrinting] = useState(false);
   const [printError, setPrintError] = useState("");
   const output = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => { pagesRef.current = pages; }, [pages]);
   useLayoutEffect(() => {
     life.current++;
     const cleanup = () => {
@@ -379,8 +453,8 @@ export function usePreviewPrint(pages: readonly PreviewPage[]) {
       window.removeEventListener("afterprint", cleanup);
       cleanup();
     };
-  }, []);
-  const print = useCallback(async () => {
+  }, [pagesRef]);
+  const print = useCallback(async (ofd?: { id: string; title: string }) => {
     if (active.current || !pagesRef.current.length) return;
     const current = life.current;
     active.current = true;
@@ -400,21 +474,34 @@ export function usePreviewPrint(pages: readonly PreviewPage[]) {
       } while (life.current === current && pagesRef.current !== before && pagesRef.current.length);
       if (life.current === current && pagesRef.current.length) {
         const printable = buildPrintablePreview(pagesRef.current);
+        if (ofd) {
+          // Measure the unscaled print projection outside the viewport.
+          printable.removeAttribute("id");
+          printable.className = "document-ofd-measure";
+          printable.inert = true;
+          Object.assign(printable.style, { display: "block", position: "fixed", left: "-30000px", top: "0", pointerEvents: "none" });
+        }
         output.current?.remove();
         output.current = printable;
         document.body.append(printable);
         await Promise.all([document.fonts?.ready, ...Array.from(printable.querySelectorAll("img"), image => image.decode())]);
-        if (life.current === current) window.print();
+        if (life.current !== current) return;
+        if (ofd) {
+          const { downloadOfd } = await import("./documentOfd.js");
+          if (life.current === current) await downloadOfd(printable, ofd.id, ofd.title);
+          printable.remove();
+          if (output.current === printable) output.current = null;
+        } else window.print();
       }
-    } catch {
+    } catch (error) {
       if (life.current === current) {
         output.current?.remove();
         output.current = null;
-        setPrintError("打印准备失败，请检查页面和图片后重试。");
+        setPrintError(ofd && error instanceof Error ? "OFD 导出失败，请检查页面。" + error.message : "打印准备失败，请检查页面和图片后重试。");
       }
     } finally {
       if (life.current === current) { active.current = false; setPrinting(false); }
     }
-  }, []);
+  }, [pagesRef]);
   return { print, printing, printError };
 }

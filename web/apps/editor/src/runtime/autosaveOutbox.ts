@@ -1,3 +1,4 @@
+import { getCurrentActorId } from "../auth/index.js";
 import type {
   ArtifactCommandEnvelope,
   DocumentCommand,
@@ -241,7 +242,7 @@ export class AutosaveOutbox {
 }
 
 function createAutosaveTransaction(
-  { artifactId, baseRevision, sequence, commands, coalesceKey = null, actorId = "dev-user" }: EnqueueTransactionInput,
+  { artifactId, baseRevision, sequence, commands, coalesceKey = null, actorId = getCurrentActorId() }: EnqueueTransactionInput,
   pendingCount: number,
 ): AutosaveTransaction {
   const transactionId = randomId();

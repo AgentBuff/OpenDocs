@@ -95,6 +95,9 @@ export function buildParagraphBreakCommands({
     indentStart: exitList ? 0 : first.presentation.indentStart,
     pageBreakBefore: false,
   };
+  // Starting a fresh paragraph after an outline entry returns to body
+  // text. Splitting in the middle keeps the suffix's original depth.
+  if (!suffix.text.length) delete presentation.outlineLevel;
   const next: DocumentBlock = {
     id: nextBlockId,
     kind: continuationKind === "todo" ? { type: "todo" } : first.kind.type === "heading" && suffix.text.length > 0 ? first.kind : { type: "paragraph" },

@@ -39,11 +39,20 @@ export interface SpreadsheetCapabilityDescriptor {
 export const SPREADSHEET_CAPABILITY_MATRIX: readonly SpreadsheetCapabilityDescriptor[] = [
   { typeId: "spreadsheet.setCell", scope: "cell", selectionRequirement: "cell", label: "设置单元格", undoable: true },
   { typeId: "spreadsheet.clearCell", scope: "range", selectionRequirement: "range", label: "清空单元格", undoable: true, toolbarGroup: "clipboard" },
+  { typeId: "spreadsheet.setCellLink", scope: "cell", selectionRequirement: "cell", label: "链接", undoable: true },
+  { typeId: "spreadsheet.setCellInternalLink", scope: "cell", selectionRequirement: "cell", label: "单元格 / 工作表", undoable: true },
   { typeId: "spreadsheet.setCellStyle", scope: "cell", selectionRequirement: "cell", label: "单元格格式", undoable: true, toolbarGroup: "font" },
+  { typeId: "spreadsheet.upsertMedia", scope: "sheet", selectionRequirement: "cell", label: "插入或调整图片与附件", undoable: true },
+  { typeId: "spreadsheet.deleteMedia", scope: "sheet", selectionRequirement: "none", label: "删除图片或附件", undoable: true },
+  { typeId: "spreadsheet.upsertPivot", scope: "sheet", selectionRequirement: "none", label: "创建或更新数据透视表", undoable: true },
+  { typeId: "spreadsheet.detachPivot", scope: "sheet", selectionRequirement: "none", label: "透视表转换为普通区域", undoable: true },
+  { typeId: "spreadsheet.upsertChart", scope: "sheet", selectionRequirement: "none", label: "插入或编辑图表", undoable: true },
+  { typeId: "spreadsheet.deleteChart", scope: "sheet", selectionRequirement: "none", label: "删除图表", undoable: true },
   { typeId: "spreadsheet.setSheetMetadata", scope: "sheet", selectionRequirement: "none", label: "工作表元数据", undoable: true },
   { typeId: "spreadsheet.createSheet", scope: "sheet", selectionRequirement: "none", label: "新建工作表", undoable: true, toolbarGroup: "structure" },
   { typeId: "spreadsheet.renameSheet", scope: "sheet", selectionRequirement: "none", label: "重命名工作表", undoable: true, toolbarGroup: "structure" },
   { typeId: "spreadsheet.deleteSheet", scope: "sheet", selectionRequirement: "none", label: "删除工作表", undoable: true, toolbarGroup: "structure" },
+  { typeId: "spreadsheet.shiftCells", scope: "sheet", selectionRequirement: "range", label: "插入或删除单元格", undoable: true, toolbarGroup: "structure" },
   { typeId: "spreadsheet.insertRows", scope: "sheet", selectionRequirement: "cell", label: "插入行", undoable: true, toolbarGroup: "structure" },
   { typeId: "spreadsheet.deleteRows", scope: "sheet", selectionRequirement: "cell", label: "删除行", undoable: true, toolbarGroup: "structure" },
   { typeId: "spreadsheet.insertColumns", scope: "sheet", selectionRequirement: "cell", label: "插入列", undoable: true, toolbarGroup: "structure" },
@@ -86,7 +95,7 @@ export const SPREADSHEET_TOOLBAR_GROUPS: ReadonlyArray<{
 /** Ribbon 顶层标签页（顺序即渲染顺序）。 */
 /** 腾讯文档式顶层 Ribbon。标签可先呈现为产品导航；只有已接入引擎的
  * 命令才会在功能区中变为可操作状态。 */
-export type RibbonTabId = "home" | "insert" | "data" | "formula" | "collaborate" | "view" | "efficiency" | "membership";
+export type RibbonTabId = "home" | "insert" | "data" | "formula" | "collaborate" | "view" | "efficiency" | "quickActions";
 
 export const RIBBON_TABS: ReadonlyArray<{ id: RibbonTabId; label: string }> = [
   { id: "home", label: "开始" },
@@ -96,7 +105,7 @@ export const RIBBON_TABS: ReadonlyArray<{ id: RibbonTabId; label: string }> = [
   { id: "collaborate", label: "协作" },
   { id: "view", label: "视图" },
   { id: "efficiency", label: "效率工具" },
-  { id: "membership", label: "会员专享" },
+  { id: "quickActions", label: "常用工具" },
 ];
 
 /** Ribbon 布局契约：每个标签页内分组的渲染顺序，逐项对齐 Excel/WPS 官方布局。
@@ -105,7 +114,7 @@ export const RIBBON_TABS: ReadonlyArray<{ id: RibbonTabId; label: string }> = [
  *   含排序筛选与查找替换；行列增删也通过插入页的行列菜单提供。
  * - data（数据）：排序和筛选在左（Excel 数据 tab 的第一组也是排序和筛选）。
  * - view（视图）：冻结窗格归入"窗口"组（Excel 视图 → 窗口 → 冻结窗格）。
- * - insert（插入）：行列菜单接入结构命令；表格/图表/图片等尚待实现。
+ * - insert（插入）：行列菜单、图表、图片与附件使用独立的工作表命令。
  */
 export const RIBBON_LAYOUT: Readonly<
   Record<"home" | "data" | "view", ReadonlyArray<string>>

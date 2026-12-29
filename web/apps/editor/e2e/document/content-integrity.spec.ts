@@ -10,24 +10,43 @@ test.describe("Document visible content and clipboard integrity", () => {
   for (const kind of ["todo", "link"] as const) {
     test(`${kind} text and inline marks remain visible after reload`, async ({ page, request }) => {
       await openDocument(page, fixture.artifactId);
-      const editor = page.locator(".block-row__content").first();
-      await editor.click();
-      await page.keyboard.type("retained content");
-      await editor.press("Home");
-      await editor.press("Shift+End");
+      const first = page.locator(".block-row__content").first();
+      const editor = kind === "link" ? page.locator(".block-row--link .block-row__content") : first;
+      await first.click();
+      if (kind === "link") {
+        await page.keyboard.type("previous paragraph");
+        await blockMenuTrigger(page, "打开块菜单").click();
+        await page.getByRole("menuitem", { name: "链接块", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "插入链接块" });
+        await dialog.getByRole("textbox", { name: "显示标题" }).fill("retained content");
+        await dialog.getByRole("textbox", { name: "链接地址" }).fill("https://example.com");
+        await dialog.getByRole("button", { name: "确定" }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(editor).toHaveText("retained content");
+        await waitForPersistedText(request, fixture.artifactId, "retained content");
+        // Select the title itself, not the link controls or the empty area to its right.
+        await editor.getByText("retained content", { exact: true }).click({ clickCount: 3 });
+      } else {
+        await page.keyboard.type("retained content");
+        await editor.press("Home");
+        await editor.press("Shift+End");
+      }
+      await expect(editor).toBeFocused();
+      await expect.poll(() => editor.evaluate(node => {
+        const selection = window.getSelection();
+        return selection && node.contains(selection.anchorNode) && node.contains(selection.focusNode)
+          ? selection.toString() : "";
+      })).toBe("retained content");
       await page.keyboard.press("ControlOrMeta+b");
       await expect(editor.locator("strong")).toHaveText("retained content");
       if (kind === "todo") await page.getByRole("button", { name: "待办事项", exact: true }).click();
-      else {
-        await page.getByRole("button", { name: "插入内容", exact: true }).click();
-        page.once("dialog", (dialog) => dialog.accept("https://example.com"));
-        await page.getByRole("menuitem", { name: "链接块", exact: true }).click();
-      }
       await waitForPersistedText(request, fixture.artifactId, "retained content");
       await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
       await page.reload();
       await expect(page.locator(`.block-row--${kind} .block-row__content`)).toHaveText("retained content");
       await expect(page.locator(`.block-row--${kind} strong`)).toHaveText("retained content");
+      if (kind === "link") await expect(first).toHaveText("previous paragraph");
+      if (kind === "link") await expect(page.locator(".block-link-controls a")).toHaveAttribute("href", /^https:\/\/example\.com\/?$/);
     });
   }
 

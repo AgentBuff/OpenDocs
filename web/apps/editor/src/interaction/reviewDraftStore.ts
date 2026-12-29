@@ -1,5 +1,5 @@
 import { claimStoredDraftOwner } from "../runtime/browserDraftLease.js";
-import { parseDocumentReviewAnchor, type CreateDocumentReview, type DocumentReviewAnchor, type DocumentSuggestion, type DocumentReviewThread } from "@open-office/schema/api";
+import { parseDocumentSuggestion, parseDocumentReviewAnchor, type CreateDocumentReview, type DocumentReviewAnchor, type DocumentSuggestion, type DocumentReviewThread } from "@open-office/schema/api";
 
 type QueuedAction = { id: string; threadId: string; error?: string };
 
@@ -71,9 +71,9 @@ export function parseReviewDraft(value: unknown): ReviewDraft {
       || typeof item.request.messageId !== "string" || typeof item.request.body !== "string"
       || !Array.isArray(item.request.mentions) || item.request.mentions.some(mention => typeof mention !== "string")) throw new Error("待发送批注无效");
     const suggestion = item.request.suggestion;
-    if (suggestion !== undefined && (!suggestion || typeof suggestion.originalText !== "string"
-      || typeof suggestion.replacement !== "string")) throw new Error("待发送建议无效");
-    pending = { attempted: item.attempted, request: { ...item.request, anchor: parseDocumentReviewAnchor(item.request.anchor) } };
+    const requestAnchor = parseDocumentReviewAnchor(item.request.anchor);
+    if (suggestion !== undefined) parseDocumentSuggestion(suggestion, requestAnchor);
+    pending = { attempted: item.attempted, request: { ...item.request, anchor: requestAnchor } };
   }
   // Drafts saved before thread actions were supported have neither field.
   const replies = row.replies === undefined ? {} : row.replies;

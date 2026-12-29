@@ -523,6 +523,511 @@ pub fn migrate_artifact_v11_to_v12(
             }
         }
     }
+    raw["schemaVersion"] = Value::Number(12.into());
+    migrate_artifact_v12_to_v13(raw)
+}
+
+/// V13 adds optional inline metrics. Absence preserves the v12 defaults
+/// (solid underline, normal spacing and 100% width), including empty cells.
+pub fn migrate_artifact_v12_to_v13(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 12 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = Value::Number(13.into());
+    migrate_artifact_v13_to_v14(raw)
+}
+
+/// List markers are optional. Older lists use their existing default symbol or decimal numbering.
+pub fn migrate_artifact_v13_to_v14(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 13 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = Value::Number(14.into());
+    migrate_artifact_v14_to_v15(raw)
+}
+
+/// v14 had a single highlight field. Leave it intact. No independent shading existed.
+pub fn migrate_artifact_v14_to_v15(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 14 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 15.into();
+    migrate_artifact_v15_to_v16(raw)
+}
+
+/// v15 pivots have one primary row, optional column and a single value.
+/// Their materialized cells and source coordinates remain unchanged.
+pub fn migrate_artifact_v15_to_v16(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 15 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 16.into();
+    migrate_artifact_v16_to_v17(raw)
+}
+
+/// Existing multilevel pivots retain their original shape and single filter.
+pub fn migrate_artifact_v16_to_v17(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 16 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 17.into();
+    migrate_artifact_v17_to_v18(raw)
+}
+
+/// Appearance was local to a single editor window before v18. No historical
+/// value can be inferred from document contents or security watermarks.
+pub fn migrate_artifact_v17_to_v18(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 17 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 18.into();
+    migrate_artifact_v18_to_v19(raw)
+}
+
+/// v18 had only plain text footers. Never infer a field from a name or digits.
+pub fn migrate_artifact_v18_to_v19(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 18 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw.pointer("/payload/kind").and_then(Value::as_str) == Some("presentation") {
+        for slide in raw
+            .pointer_mut("/payload/data/slides")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for node in slide
+                .get_mut("nodes")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if node.pointer("/kind/type").and_then(Value::as_str) == Some("text")
+                    && node.pointer("/kind/data/slideNumber").is_some()
+                {
+                    return Err(ArtifactMigrationError::InvalidEnvelope);
+                }
+            }
+        }
+    }
+    raw["schemaVersion"] = 19.into();
+    migrate_artifact_v19_to_v20(raw)
+}
+
+/// Links must be explicit. Never turn URL-looking text into an active target.
+pub fn migrate_artifact_v19_to_v20(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 19 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    let has_link = |body: &Value| {
+        body["runs"]
+            .as_array()
+            .is_some_and(|runs| runs.iter().any(|r| r["style"].get("link").is_some()))
+    };
+    if raw.pointer("/payload/kind").and_then(Value::as_str) == Some("presentation") {
+        for node in raw["payload"]["data"]["slides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["nodes"].as_array().into_iter().flatten())
+        {
+            let kind = &node["kind"];
+            let data = &kind["data"];
+            let future_field = match kind["type"].as_str() {
+                Some("text") => has_link(&data["frame"]["body"]),
+                Some("table") => data["cells"]
+                    .as_array()
+                    .is_some_and(|cells| cells.iter().any(|c| has_link(&c["content"]))),
+                Some("embed") => data.get("tooltip").is_some(),
+                _ => false,
+            };
+            if future_field {
+                return Err(ArtifactMigrationError::InvalidEnvelope);
+            }
+        }
+    }
+    raw["schemaVersion"] = 20.into();
+    migrate_artifact_v20_to_v21(raw)
+}
+
+/// v21 expands the underline vocabulary and the negative spacing range.
+/// Preserve the original CSS pixels, including values off the new 0.1 pt grid.
+pub fn migrate_artifact_v20_to_v21(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 20 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 21.into();
+    migrate_artifact_v21_to_v22(raw)
+}
+
+/// Existing lists keep their single-marker semantics. Only new commands
+/// can opt a paragraph into a shared multi-level definition.
+pub fn migrate_artifact_v21_to_v22(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 21 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw["payload"]["kind"] == "document"
+        && raw["payload"]["data"]["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|b| b["presentation"]["list"].get("levels").is_some())
+    {
+        return Err(ArtifactMigrationError::InvalidEnvelope);
+    }
+    raw["schemaVersion"] = 22.into();
+    migrate_artifact_v22_to_v23(raw)
+}
+
+/// Existing numeric line heights remain multipliers. Reject fields that
+/// could not have appeared in a validated v22 document.
+pub fn migrate_artifact_v22_to_v23(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 22 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw["payload"]["kind"] == "document"
+        && raw["payload"]["data"]["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|b| {
+                let p = &b["presentation"];
+                p.get("lineHeight").is_some_and(|v| !v.is_number())
+                    || [
+                        "keepNext",
+                        "widowControl",
+                        "contextualSpacing",
+                        "kinsoku",
+                        "wrapLatin",
+                        "autoSpaceLatin",
+                        "autoSpaceDigits",
+                    ]
+                    .iter()
+                    .any(|key| p.get(*key).is_some())
+            })
+    {
+        return Err(ArtifactMigrationError::InvalidEnvelope);
+    }
+    raw["schemaVersion"] = 23.into();
+    migrate_artifact_v23_to_v24(raw)
+}
+
+/// An omitted override inherits the existing block kind, including headings.
+pub fn migrate_artifact_v23_to_v24(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 23 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw["payload"]["kind"] == "document"
+        && raw["payload"]["data"]["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|b| b["presentation"].get("outlineLevel").is_some())
+    {
+        return Err(ArtifactMigrationError::InvalidEnvelope);
+    }
+    raw["schemaVersion"] = 24.into();
+    migrate_artifact_v24_to_v25(raw)
+}
+
+/// Positive whole levels keep their 24px width. Existing gaps remain physical pixels.
+pub fn migrate_artifact_v24_to_v25(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 24 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw["payload"]["kind"] == "document" {
+        for b in raw["payload"]["data"]["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let p = &b["presentation"];
+            if p.get("indentStart").is_some_and(|n| {
+                !n.as_f64()
+                    .is_some_and(|v| v.fract() == 0. && (0.0..=20.).contains(&v))
+            }) || ["indentEnd", "spacingBefore", "spacingAfter"]
+                .iter()
+                .any(|k| {
+                    p.get(k)
+                        .is_some_and(|n| !n.as_f64().is_some_and(|v| v >= 0.))
+                })
+            {
+                return Err(ArtifactMigrationError::InvalidEnvelope);
+            }
+        }
+    }
+    raw["schemaVersion"] = 25.into();
+    migrate_artifact_v25_to_v26(raw)
+}
+
+/// Existing text keeps the inherited baseline. Do not materialize an override.
+pub fn migrate_artifact_v25_to_v26(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 25 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw["payload"]["kind"] == "document"
+        && raw["payload"]["data"]["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|b| b["presentation"].get("textAlignment").is_some())
+    {
+        return Err(ArtifactMigrationError::InvalidEnvelope);
+    }
+    raw["schemaVersion"] = 26.into();
+    migrate_artifact_v26_to_v27(raw)
+}
+
+/// v26 carries no case effects, duplicate strike or independently colored lines.
+pub fn migrate_artifact_v26_to_v27(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 26 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 27.into();
+    migrate_artifact_v27_to_v28(raw)
+}
+
+/// Old runs keep a single family for all scripts, without a guessed Western override.
+pub fn migrate_artifact_v27_to_v28(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 27 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 28.into();
+    migrate_artifact_v28_to_v29(raw)
+}
+
+/// Missing grids stay disabled. Unspecified paragraph and character overrides inherit.
+pub fn migrate_artifact_v28_to_v29(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 28 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 29.into();
+    migrate_artifact_v29_to_v30(raw)
+}
+
+/// Existing tabs remain text. Do not infer custom stops from their previous visual widths.
+pub fn migrate_artifact_v29_to_v30(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 29 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 30.into();
+    migrate_artifact_v30_to_v31(raw)
+}
+
+/// Do not interpret existing parenthesized text as phonetic annotations.
+pub fn migrate_artifact_v30_to_v31(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 30 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 31.into();
+    migrate_artifact_v31_to_v32(raw)
+}
+
+/// Existing circled Unicode characters are text, not formatting.
+pub fn migrate_artifact_v31_to_v32(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 31 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 32.into();
+    migrate_artifact_v32_to_v33(raw)
+}
+
+/// Existing list breaks restart numbering. Never infer a continuation from text.
+pub fn migrate_artifact_v32_to_v33(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 32 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    raw["schemaVersion"] = 33.into();
+    migrate_artifact_v33_to_v34(raw)
+}
+
+/// Never turn old cell text or untrusted metadata into asset references.
+pub fn migrate_artifact_v33_to_v34(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 33 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if let Some(blocks) = raw
+        .pointer("/payload/data/blocks")
+        .and_then(Value::as_array)
+    {
+        for block in blocks {
+            if block.pointer("/data/type").and_then(Value::as_str) != Some("table") {
+                continue;
+            }
+            if block
+                .pointer("/data/data/rows")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .flat_map(|row| row.get("cells").and_then(Value::as_array))
+                .flatten()
+                .any(|cell| cell.get("images").is_some())
+            {
+                return Err(ArtifactMigrationError::InvalidEnvelope);
+            }
+        }
+    }
+    raw["schemaVersion"] = 34.into();
+    migrate_artifact_v34_to_v35(raw)
+}
+
+/// Prior snapshots always used block flow. Refuse pre-seeded wrapping
+/// instructions rather than changing the layout during an upgrade.
+pub fn migrate_artifact_v34_to_v35(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 34 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw.pointer("/payload/kind").and_then(Value::as_str) == Some("document")
+        && raw
+            .pointer("/payload/data/blocks")
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| {
+                blocks.iter().any(|b| {
+                    b.pointer("/data/type").and_then(Value::as_str) == Some("image")
+                        && b.pointer("/data/data/placement/wrapSide").is_some()
+                })
+            })
+    {
+        return Err(ArtifactMigrationError::InvalidEnvelope);
+    }
     raw["schemaVersion"] = Value::Number(CURRENT_SCHEMA_VERSION.into());
     let artifact: ArtifactEnvelope = serde_json::from_value(raw)?;
     artifact.validate()?;
@@ -1044,6 +1549,231 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_blank_alignment_and_spacing_are_not_applied_to_existing_documents() {
+        use crate::{DocumentModel, ParagraphSpacing};
+        let blank = DocumentModel::blank();
+        blank.validate().unwrap();
+        let p = &blank.blocks[0].presentation;
+        assert_eq!(p.align, crate::BlockAlignment::Justify);
+        assert!(!p.word_break);
+        assert_eq!(
+            DocumentModel::empty().blocks[0].presentation.align,
+            crate::BlockAlignment::Left
+        );
+        assert_eq!(
+            (p.spacing_before, p.spacing_after),
+            (ParagraphSpacing::Pixels(4.), ParagraphSpacing::Pixels(4.))
+        );
+        let old = ArtifactEnvelope::new(
+            "old",
+            crate::ArtifactPayload::Document(DocumentModel::empty()),
+        );
+        let mut raw = serde_json::to_value(&old).unwrap();
+        raw["schemaVersion"] = 24.into();
+        assert_eq!(migrate_artifact_v24_to_v25(raw).unwrap(), old);
+    }
+
+    #[test]
+    fn v34_does_not_infer_wrapping_or_trust_future_image_fields() {
+        let mut doc = crate::DocumentModel::blank();
+        let image = &mut doc.blocks[0];
+        image.kind = crate::DocumentBlockKind::Image;
+        image.content = None;
+        image.data = serde_json::from_value(serde_json::json!({
+            "type":"image","data":{"assetId":"fixture","placement":{"offsetX":42,"offsetY":12}}
+        }))
+        .unwrap();
+        let current = ArtifactEnvelope::new("prior", crate::ArtifactPayload::Document(doc));
+        let mut raw = serde_json::to_value(&current).unwrap();
+        assert!(migrate_artifact_v34_to_v35(raw.clone()).is_err());
+        raw["schemaVersion"] = 34.into();
+        assert_eq!(migrate_artifact_v34_to_v35(raw.clone()).unwrap(), current);
+        raw["payload"]["data"]["blocks"][0]["data"]["data"]["placement"]["wrapSide"] =
+            "left".into();
+        assert!(matches!(
+            migrate_artifact_v34_to_v35(raw),
+            Err(ArtifactMigrationError::InvalidEnvelope)
+        ));
+    }
+
+    #[test]
+    fn v26_preserves_simple_marks_and_case_sensitive_text() {
+        let mut doc = crate::DocumentModel::blank();
+        doc.blocks[0].content = Some(crate::RichText {
+            text: "Aa".into(),
+            runs: vec![crate::InlineRun {
+                start: 0,
+                end: 2,
+                style: crate::InlineStyle {
+                    strikethrough: true,
+                    underline: true,
+                    ..Default::default()
+                },
+            }],
+        });
+        let expected = ArtifactEnvelope::new("prior", crate::ArtifactPayload::Document(doc));
+        let mut raw = serde_json::to_value(&expected).unwrap();
+        assert!(migrate_artifact_v33_to_v34(raw.clone()).is_err());
+        raw["schemaVersion"] = 33.into();
+        assert_eq!(migrate_artifact_v33_to_v34(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v32_to_v33(raw.clone()).is_err());
+        raw["schemaVersion"] = 32.into();
+        assert_eq!(migrate_artifact_v32_to_v33(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v31_to_v32(raw.clone()).is_err());
+        raw["schemaVersion"] = 31.into();
+        assert_eq!(migrate_artifact_v31_to_v32(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v30_to_v31(raw.clone()).is_err());
+        raw["schemaVersion"] = 30.into();
+        assert_eq!(migrate_artifact_v30_to_v31(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v29_to_v30(raw.clone()).is_err());
+        raw["schemaVersion"] = 29.into();
+        assert_eq!(migrate_artifact_v29_to_v30(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v28_to_v29(raw.clone()).is_err());
+        raw["schemaVersion"] = 28.into();
+        assert_eq!(migrate_artifact_v28_to_v29(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v27_to_v28(raw.clone()).is_err());
+        raw["schemaVersion"] = 27.into();
+        assert_eq!(migrate_artifact_v27_to_v28(raw.clone()).unwrap(), expected);
+        assert!(migrate_artifact_v26_to_v27(raw.clone()).is_err());
+        raw["schemaVersion"] = 26.into();
+        assert_eq!(migrate_artifact_v26_to_v27(raw).unwrap(), expected);
+    }
+
+    #[test]
+    fn v25_preserves_gaps_without_introducing_a_line_alignment_override() {
+        let mut doc = crate::DocumentModel::blank();
+        doc.blocks[0].presentation.indent_start = -0.5;
+        doc.blocks[0].presentation.spacing_before =
+            crate::ParagraphSpacing::Relative(crate::SpacingRule::Auto);
+        let expected = ArtifactEnvelope::new("prior", crate::ArtifactPayload::Document(doc));
+        let mut raw = serde_json::to_value(&expected).unwrap();
+        assert!(migrate_artifact_v25_to_v26(raw.clone()).is_err());
+        raw["schemaVersion"] = 25.into();
+        assert_eq!(migrate_artifact_v25_to_v26(raw.clone()).unwrap(), expected);
+        raw["payload"]["data"]["blocks"][0]["presentation"]["textAlignment"] = "top".into();
+        assert!(migrate_artifact_v25_to_v26(raw).is_err());
+    }
+
+    #[test]
+    fn v24_keeps_existing_units_and_rejects_new_measurements() {
+        let mut doc = crate::DocumentModel::empty();
+        doc.blocks[0].presentation.indent_start = 2.;
+        doc.blocks[0].presentation.spacing_after = crate::ParagraphSpacing::Pixels(10.);
+        let expected = ArtifactEnvelope::new("prior", crate::ArtifactPayload::Document(doc));
+        let mut raw = serde_json::to_value(&expected).unwrap();
+        raw["schemaVersion"] = 24.into();
+        raw["payload"]["data"]["blocks"][0]["presentation"]["indentStart"] = 2.into();
+        assert_eq!(migrate_artifact_v24_to_v25(raw.clone()).unwrap(), expected);
+        for (name, v) in [
+            ("indentStart", serde_json::json!(1.5)),
+            ("indentEnd", (-1).into()),
+            ("spacingAfter", "auto".into()),
+            ("spacingBefore", serde_json::json!({"lineHundredths":50})),
+        ] {
+            let mut bad = raw.clone();
+            bad["payload"]["data"]["blocks"][0]["presentation"][name] = v;
+            assert!(migrate_artifact_v24_to_v25(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn v23_keeps_heading_inheritance_and_rejects_new_keys() {
+        let mut doc = crate::DocumentModel::empty();
+        doc.blocks[0].kind = crate::DocumentBlockKind::Heading { level: 8 };
+        doc.blocks[0].presentation.keep_next = Some(true);
+        let expected = ArtifactEnvelope::new("prior", crate::ArtifactPayload::Document(doc));
+        let mut raw = serde_json::to_value(&expected).unwrap();
+        assert!(migrate_artifact_v23_to_v24(raw.clone()).is_err());
+        raw["schemaVersion"] = 23.into();
+        assert_eq!(migrate_artifact_v23_to_v24(raw.clone()).unwrap(), expected);
+        raw["payload"]["data"]["blocks"][0]["presentation"]["outlineLevel"] = 0.into();
+        assert!(migrate_artifact_v23_to_v24(raw).is_err());
+    }
+
+    #[test]
+    fn v20_preserves_off_grid_spacing_and_existing_underline_styles() {
+        let mut doc = crate::DocumentModel::empty();
+        doc.blocks[0].content = Some(crate::RichText {
+            text: "字".into(),
+            runs: vec![crate::InlineRun {
+                start: 0,
+                end: 1,
+                style: crate::InlineStyle {
+                    underline: true,
+                    underline_style: Some(crate::UnderlineStyle::Wavy),
+                    letter_spacing: Some(-0.5),
+                    char_scale: Some(85),
+                    ..Default::default()
+                },
+            }],
+        });
+        let mut expected = ArtifactEnvelope::new("prior", crate::ArtifactPayload::Document(doc));
+        expected.revision = 17;
+        let mut raw = serde_json::to_value(&expected).unwrap();
+        assert!(migrate_artifact_v20_to_v21(raw.clone()).is_err());
+        raw["schemaVersion"] = 20.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(raw.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v20_to_v21(raw).unwrap(), expected);
+    }
+
+    #[test]
+    fn v19_text_does_not_gain_web_links() {
+        let deck: crate::presentation_v5::Deck = serde_json::from_str(include_str!(
+            "../../../fixtures/presentation/v5/minimal-deck.json"
+        ))
+        .unwrap();
+        let mut raw = serde_json::to_value(ArtifactEnvelope::new(
+            "ppt",
+            crate::ArtifactPayload::Presentation(deck),
+        ))
+        .unwrap();
+        raw["schemaVersion"] = 19.into();
+        let body =
+            &mut raw["payload"]["data"]["slides"][0]["nodes"][0]["kind"]["data"]["frame"]["body"];
+        *body = serde_json::to_value(crate::presentation_v5::PresentationRichText::plain(
+            "https://example.org/",
+        ))
+        .unwrap();
+        let migrated = migrate_artifact_v19_to_v20(raw.clone()).unwrap();
+        let mut expected = raw.clone();
+        expected["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
+        assert_eq!(serde_json::to_value(migrated).unwrap(), expected);
+        raw["payload"]["data"]["slides"][0]["nodes"][0]["kind"]["data"]["frame"]["body"]["runs"] = serde_json::json!([{"start":0,"end":20,"style":{"link":{"url":"https://example.org/"}}}]);
+        assert!(migrate_artifact_v19_to_v20(raw).is_err());
+    }
+
+    #[test]
+    fn v18_footer_text_is_never_promoted_to_a_field() {
+        let deck: crate::presentation_v5::Deck = serde_json::from_str(include_str!(
+            "../../../fixtures/presentation/v5/minimal-deck.json"
+        ))
+        .unwrap();
+        let mut raw = serde_json::to_value(ArtifactEnvelope::new(
+            "ppt",
+            crate::ArtifactPayload::Presentation(deck),
+        ))
+        .unwrap();
+        raw["schemaVersion"] = 18.into();
+        raw["revision"] = 42.into();
+        let node = &mut raw["payload"]["data"]["slides"][0]["nodes"][0];
+        node["name"] = "页脚".into();
+        node["kind"]["data"]["frame"]["body"] = serde_json::to_value(
+            crate::presentation_v5::PresentationRichText::plain("第 1 页"),
+        )
+        .unwrap();
+        let migrated = migrate_artifact_v18_to_v19(raw.clone()).unwrap();
+        let mut expected = raw.clone();
+        expected["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
+        assert_eq!(serde_json::to_value(migrated).unwrap(), expected);
+        raw["payload"]["data"]["slides"][0]["nodes"][0]["kind"]["data"]["slideNumber"] =
+            serde_json::json!({"start":2,"end":3});
+        assert!(migrate_artifact_v18_to_v19(raw).is_err());
+    }
+
+    #[test]
     fn v11_ordinary_snapshots_upgrade_without_changing_domain_data_or_revision() {
         let mut artifact = ArtifactEnvelope::new(
             "prior",
@@ -1056,7 +1786,45 @@ mod tests {
             .unwrap()
             .validate()
             .is_err());
-        assert_eq!(migrate_artifact_v11_to_v12(old).unwrap(), artifact);
+        assert_eq!(migrate_artifact_v11_to_v12(old.clone()).unwrap(), artifact);
+        assert!(migrate_artifact_v12_to_v13(old.clone()).is_err());
+        old["schemaVersion"] = 12.into();
+        assert_eq!(migrate_artifact_v12_to_v13(old.clone()).unwrap(), artifact);
+        assert!(migrate_artifact_v13_to_v14(old.clone()).is_err());
+        old["schemaVersion"] = 13.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(old.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v13_to_v14(old.clone()).unwrap(), artifact);
+        assert!(migrate_artifact_v14_to_v15(old.clone()).is_err());
+        old["schemaVersion"] = 14.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(old.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v14_to_v15(old.clone()).unwrap(), artifact);
+        assert!(migrate_artifact_v15_to_v16(old.clone()).is_err());
+        old["schemaVersion"] = 15.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(old.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v15_to_v16(old.clone()).unwrap(), artifact);
+        assert!(migrate_artifact_v16_to_v17(old.clone()).is_err());
+        old["schemaVersion"] = 16.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(old.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v16_to_v17(old.clone()).unwrap(), artifact);
+        assert!(migrate_artifact_v17_to_v18(old.clone()).is_err());
+        old["schemaVersion"] = 17.into();
+        assert!(serde_json::from_value::<ArtifactEnvelope>(old.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        assert_eq!(migrate_artifact_v17_to_v18(old).unwrap(), artifact);
     }
 
     #[test]
@@ -1241,7 +2009,10 @@ mod tests {
             document.blocks[0].presentation.list.as_ref().unwrap().level,
             2
         );
-        assert_eq!(document.blocks[0].presentation.line_height, 1.5);
+        assert_eq!(
+            document.blocks[0].presentation.line_height,
+            crate::LineHeight::Multiple(1.5)
+        );
         let crate::BlockData::Extension(extension) = &document.blocks[1].data else {
             panic!("expected extension")
         };

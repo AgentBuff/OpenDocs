@@ -1,3 +1,5 @@
+import { downloadDraft } from "../support/offlineDraft.js";
+import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 import {
@@ -130,6 +132,72 @@ test.describe("Document exclusive history, conflicts, and durable autosave", () 
     await waitForPersistedText(request, fixture.artifactId, "输入法恢复草稿");
   });
 
+  for (const exhausted of [false, true]) {
+    test(exhausted ? "服务繁忙重试耗尽后可手动保存同一笔草稿" : "服务繁忙时继续编辑，按顺序重试，刷新后无重复内容", async ({ page, request }) => {
+      const id = fixture.artifactId;
+      await openDocument(page, id);
+      const body = page.locator(paragraph).first();
+      const status = page.locator(".editor__status");
+      const draft = page.getByRole("button", { name: "下载本地草稿" });
+      const attempts: { transactionId: string; baseRevision: number }[] = [];
+      let release!: () => void;
+      const barrier = new Promise<void>((resolve) => { release = resolve; });
+      const failures = exhausted ? 5 : 1;
+      await page.route("**/transactions", async (route) => {
+        attempts.push(route.request().postDataJSON());
+        if (attempts.length <= failures) {
+          return route.fulfill({
+            status: 503,
+            json: { error: "文档服务繁忙，请稍后重试", code: "database_busy", requestId: crypto.randomUUID(), retryable: true },
+          });
+        }
+        if (!exhausted) await barrier;
+        return route.continue();
+      });
+      const first = "第一项已核对";
+      const final = exhausted ? first : first + "，第二项也完成了";
+      try {
+        await body.fill(first);
+        if (exhausted) {
+          await expect(status).toHaveText("服务繁忙，点击重试保存", { timeout: 15000 });
+          expect(attempts).toHaveLength(failures);
+        } else {
+          await expect.poll(() => attempts.length).toBe(2);
+          await expect(status).toHaveText("服务繁忙，正在重试保存…");
+          await body.fill(final);
+        }
+        await expect(body).toHaveText(final);
+        await expect(draft).toBeVisible();
+        if (exhausted) {
+          const alert = page.getByRole("alert").filter({ hasText: "已停止重试" });
+          await expect(alert).toBeVisible();
+          const headerButton = (await draft.boundingBox())!;
+          expect((await alert.boundingBox())!.y).toBeGreaterThan(headerButton.y + headerButton.height);
+        }
+        await downloadDraft(page, id, "document", final);
+        checkedControl("文档", "离线同步", "下载本地草稿");
+        expect(await readArtifactRevision(request, id)).toBe(fixture.revision);
+        if (exhausted) {
+          expect(attempts).toHaveLength(failures);
+          await expect(status).toHaveText("服务繁忙，点击重试保存");
+          await status.click();
+        }
+      } finally { release(); }
+      await expect(status).toHaveText("所有更改已保存");
+      await expect(draft).toHaveCount(0);
+      expect(attempts).toHaveLength(exhausted ? 6 : 3);
+      if (exhausted) checkedControl("文档", "顶栏", "保存");
+      for (const retry of attempts.slice(1, failures + 1)) expect(retry).toEqual(attempts[0]);
+      if (!exhausted) {
+        expect(attempts[2]!.transactionId).not.toBe(attempts[0]!.transactionId);
+        expect(attempts[2]!.baseRevision).toBe(fixture.revision + 1);
+      }
+      expect(await readArtifactRevision(request, id)).toBe(fixture.revision + (exhausted ? 1 : 2));
+      await page.reload();
+      await expect(body).toHaveText(final);
+    });
+  }
+
   test("retries an already committed transaction after its response is lost without applying it twice", async ({ page, request }) => {
     let initial = await snapshot(request, fixture.artifactId);
     await submit(request, fixture.artifactId, initial.revision, [{ type: "insertQuote", blockId: "later-remote", index: 1, content: richText("OTHER_ORIGINAL") }]);
@@ -260,7 +328,8 @@ test.describe("Document exclusive history, conflicts, and durable autosave", () 
       }, failure);
       await openDocument(page, fixture.artifactId);
       await page.locator(paragraph).first().fill(`ONLINE_WITH_${failure}`);
-      await expect(page.locator(".alert")).toContainText("草稿");
+      const warning = failure === "quota" ? "浏览器无法保存本地恢复草稿" : "无法读取浏览器恢复草稿";
+      await expect(page.getByRole("status").filter({ hasText: warning })).toBeVisible();
       await waitForPersistedText(request, fixture.artifactId, `ONLINE_WITH_${failure}`);
       await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
       await expect(page.locator(paragraph).first()).toContainText(`ONLINE_WITH_${failure}`);

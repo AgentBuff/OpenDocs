@@ -13,6 +13,7 @@ export type IconName =
   | "align-right"
   | "align-top"
   | "align-justify"
+  | "align-distribute"
   | "bold"
   | "block-handle"
   | "bring-forward"

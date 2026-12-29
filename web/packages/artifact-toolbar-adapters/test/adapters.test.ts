@@ -4,6 +4,8 @@ import {
   createPresentationToolbarAdapter,
   createSpreadsheetToolbarAdapter,
   createWhiteboardToolbarAdapter,
+  SPREADSHEET_TOOLBAR_CAPABILITY_IDS,
+  type SpreadsheetToolbarCapabilityId,
   type SpreadsheetToolbarDescriptor,
 } from "../src/index.js";
 
@@ -21,18 +23,19 @@ describe("artifact toolbar adapters", () => {
   });
 
   it("resolves only capabilities advertised by the artifact registry", () => {
-    const descriptors: readonly SpreadsheetToolbarDescriptor<"freeze" | "format">[] = [
-      { id: "freeze", capability: "spreadsheet.freeze", group: "view", kind: "button", action: "freeze", label: "冻结窗格" },
-      { id: "format", capability: "spreadsheet.format", group: "format", kind: "button", action: "format", label: "单元格格式" },
-    ];
+    const descriptors = [
+      { id: "freeze", capability: "spreadsheet.freezePane", group: "view", kind: "button", action: "freeze", label: "冻结窗格" },
+      { id: "format", capability: "spreadsheet.formatCells", group: "format", kind: "button", action: "format", label: "单元格格式" },
+      { id: "shift", capability: "spreadsheet.shiftCells", group: "structure", kind: "button", action: "shift", label: "插入单元格" },
+    ] satisfies (SpreadsheetToolbarDescriptor<"freeze" | "format" | "shift"> & { capability: SpreadsheetToolbarCapabilityId })[];
     const adapter = createSpreadsheetToolbarAdapter(descriptors);
     const resolved = adapter.resolve({
       artifactId: "sheet-1",
       revision: 3,
-      availableCapabilities: new Set(["spreadsheet.freeze"]),
+      availableCapabilities: new Set(SPREADSHEET_TOOLBAR_CAPABILITY_IDS.filter(id => id !== "spreadsheet.formatCells")),
       selection: { kind: "cell", sheetId: "s1", row: 2, column: 3 },
     });
-    expect(resolved.map((item) => item.id)).toEqual(["freeze"]);
+    expect(resolved.map((item) => item.id)).toEqual(["freeze", "shift"]);
   });
 
   it("rejects a descriptor from another artifact namespace", () => {

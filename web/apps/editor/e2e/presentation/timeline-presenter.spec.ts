@@ -29,7 +29,7 @@ test.describe("Presentation timeline and presenter mode", () => {
     await page.getByRole("button", { name: "文本框", exact: true }).first().click();
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "打开幻灯片属性" }).click();
+    await page.locator(".presentation-studio__stage").click({ position: { x: 10, y: 10 } });
 
     const notes = page.getByLabel("演讲者备注");
     await notes.dispatchEvent("compositionstart");
@@ -52,9 +52,18 @@ test.describe("Presentation timeline and presenter mode", () => {
     await timelineEntries.last().dispatchEvent("drop", { dataTransfer: transfer });
     await page.getByLabel("拖动第 1 个动画").dispatchEvent("dragend", { dataTransfer: transfer });
     await expect.poll(() => transactionRequests.some((commands) => commands.includes("presentation.moveAnimation"))).toBe(true);
-    await page.getByLabel("页面切换效果").selectOption("fade");
+    await page.getByLabel("页面切换效果").click();
+    await page.getByRole("option", { name: "淡入淡出", exact: true }).click();
     await page.getByLabel("页面切换时长").fill("400");
+    // The previous "已同步" label can still be visible while a new transaction
+    // is being queued. Measure playback from the acknowledged transition.
+    const saved = page.waitForResponse(response => {
+      const post = response.request();
+      return post.method() === "POST" && post.url().endsWith("/transactions")
+        && post.postDataJSON().commands.some((command: { typeId: string }) => command.typeId === "presentation.setSlideTransition");
+    });
     await page.getByRole("button", { name: "应用切换" }).click();
+    expect((await saved).ok()).toBeTruthy();
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
     const revisionBeforePlayback = await readArtifactRevision(request, artifactId);
     const transactionCountBeforePlayback = transactionRequests.length;
@@ -91,7 +100,7 @@ test.describe("Presentation timeline and presenter mode", () => {
     await expect.poll(() => audience.isClosed()).toBe(true);
     await page.reload();
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "打开幻灯片属性" }).click();
+    await page.locator(".presentation-studio__stage").click({ position: { x: 10, y: 10 } });
     await expect(page.getByLabel("演讲者备注")).toHaveValue("  中文😀演讲提示  ");
     await expect(page.getByLabel("2 个动画", { exact: true })).toBeVisible();
   });
@@ -100,6 +109,8 @@ test.describe("Presentation timeline and presenter mode", () => {
     await page.goto(`/?doc=${artifactId}`);
     await page.getByRole("button", { name: "创建首张幻灯片" }).click();
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
+    // The initial synced badge can still be mounted while the first page is being committed.
+    await expect.poll(() => readArtifactRevision(request, artifactId)).toBe(2);
     const revision = await readArtifactRevision(request, artifactId);
     await page.evaluate(() => Object.defineProperty(window, "open", { configurable: true, value: () => null }));
     await page.getByRole("tab", { name: "放映" }).click();
@@ -115,9 +126,10 @@ test.describe("Presentation timeline and presenter mode", () => {
     await page.getByRole("button", { name: "创建首张幻灯片" }).click();
     await page.getByRole("button", { name: "文本框", exact: true }).first().click();
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "打开幻灯片属性" }).click();
+    await page.locator(".presentation-studio__stage").click({ position: { x: 10, y: 10 } });
     await page.getByRole("button", { name: "添加动画" }).click();
-    await page.getByLabel("页面切换效果").selectOption("wipe");
+    await page.getByLabel("页面切换效果").click();
+    await page.getByRole("option", { name: "擦除", exact: true }).click();
     await page.getByRole("button", { name: "应用切换" }).click();
     await expect(page.locator(".presentation-studio__status")).toContainText("已同步");
     await page.getByRole("button", { name: "播放演示" }).click();

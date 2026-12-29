@@ -5,6 +5,8 @@
  * 每个图标的尺寸和描边粗细可以和界面对齐。
  */
 
+import { useId } from "react";
+
 interface IconProps {
   className?: string;
 }
@@ -35,19 +37,37 @@ export const StarIcon = ({ filled, className }: IconProps & { filled: boolean })
   </svg>
 );
 
-/** Theme switch affordance: sun in dark mode, moon in light mode. */
-export const ThemeIcon = ({ dark, className }: IconProps & { dark: boolean }) => (
-  <svg {...base} className={className} aria-hidden="true">
-    {dark ? (
-      <>
-        <circle cx="8" cy="8" r="3.1" />
-        <path d="M8 1.5v1.2M8 13.3v1.2M1.5 8h1.2M13.3 8h1.2M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9" />
-      </>
-    ) : (
-      <path d="M13.5 10.1A5.8 5.8 0 0 1 5.9 2.5 5.8 5.8 0 1 0 13.5 10.1Z" />
-    )}
-  </svg>
-);
+/** Theme switch affordance: Sun (office-light), Moon (office-dark), Cloud (office-soft), or legacy dark toggle. */
+export const ThemeIcon = ({
+  dark,
+  theme,
+  className,
+}: IconProps & { dark?: boolean; theme?: "office-light" | "office-dark" | "office-soft" }) => {
+  const kind: "sun" | "moon" | "cloud" = theme
+    ? theme === "office-dark"
+      ? "moon"
+      : theme === "office-soft"
+        ? "cloud"
+        : "sun"
+    : dark
+      ? "sun"
+      : "moon";
+
+  return (
+    <svg {...base} className={className} aria-hidden="true">
+      {kind === "sun" ? (
+        <>
+          <circle cx="8" cy="8" r="3.1" />
+          <path d="M8 1.5v1.2M8 13.3v1.2M1.5 8h1.2M13.3 8h1.2M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9" />
+        </>
+      ) : kind === "cloud" ? (
+        <path d="M4.5 12.2H11.4a2.5 2.5 0 0 0 .4-4.96 3.7 3.7 0 0 0-7.05-.74 2.9 2.9 0 0 0-.25 5.7Z" />
+      ) : (
+        <path d="M13.5 10.1A5.8 5.8 0 0 1 5.9 2.5 5.8 5.8 0 1 0 13.5 10.1Z" />
+      )}
+    </svg>
+  );
+};
 
 export const UploadIcon = ({ className }: IconProps) => (
   <svg {...base} className={className} aria-hidden="true">
@@ -383,10 +403,15 @@ export const CloseIcon = ({ className }: IconProps) => (
   </svg>
 );
 
-export const PanelRightIcon = ({ className }: IconProps) => (
+export const ToolboxIcon = ({ className }: IconProps) => (
   <svg {...base} className={className} aria-hidden="true">
-    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-    <path d="M10 2.5v11" />
+    <path d="M14.3 4.3 11.7 7 9 4.3l2.7-2.6a4.2 4.2 0 0 0-5 5.4l-4.8 4.8a1.6 1.6 0 0 0 2.2 2.2l4.8-4.8a4.2 4.2 0 0 0 5.4-5Z" />
+  </svg>
+);
+
+export const SignOutIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M7 2H3.5A1.5 1.5 0 0 0 2 3.5v9A1.5 1.5 0 0 0 3.5 14H7M6 8h8m-3-3 3 3-3 3" />
   </svg>
 );
 
@@ -394,5 +419,179 @@ export const ClockIcon = ({ className }: IconProps) => (
   <svg {...base} className={className} aria-hidden="true">
     <circle cx="8" cy="8" r="5.5" />
     <path d="M8 5v3l2 1.3" />
+  </svg>
+);
+
+export const BrandMark = ({ className }: IconProps) => {
+  const gradientId = useId();
+  return (
+    <svg className={className} viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradientId} x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" style={{ stopColor: "var(--oo-color-brand-plate-start, #18181b)" }} />
+          <stop offset="100%" style={{ stopColor: "var(--oo-color-brand-plate-end, #27272a)" }} />
+        </linearGradient>
+      </defs>
+      <rect
+        className="oo-brand-plate"
+        x="1.5"
+        y="1.5"
+        width="37"
+        height="37"
+        rx="10"
+        fill={`url(#${gradientId})`}
+      />
+      <rect
+        x="2"
+        y="2"
+        width="36"
+        height="36"
+        rx="9.5"
+        stroke="#FFFFFF"
+        strokeOpacity="0.14"
+        strokeWidth="1"
+      />
+      <path
+        d="M7.4 29L12.8 11H16.0L19.0 21.0H15.8L14.4 16.0L10.6 29H7.4Z"
+        style={{ fill: "var(--oo-color-brand-plate-fg, #ffffff)" }}
+      />
+      <path
+        className="oo-brand-spark"
+        d="M12.3 23.2H19.6L20.4 26.0H11.5L12.3 23.2Z"
+        style={{ fill: "var(--oo-color-brand-plate-spark, #a1a1aa)" }}
+      />
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M21.8 11H27.6C30.4 11 32.1 12.6 32.1 15.1C32.1 16.9 31.1 18.3 29.4 19.0C31.5 19.7 32.8 21.4 32.8 23.8C32.8 27.0 30.4 29 27.1 29H21.8V11ZM24.8 13.8V17.9H27.2C28.4 17.9 29.2 17.1 29.2 15.8C29.2 14.5 28.4 13.8 27.2 13.8H24.8ZM24.8 20.6V26.2H27.3C28.9 26.2 29.8 25.3 29.8 23.4C29.8 21.6 28.9 20.6 27.3 20.6H24.8Z"
+        style={{ fill: "var(--oo-color-brand-plate-fg, #ffffff)" }}
+      />
+    </svg>
+  );
+};
+
+export const SidebarRailIcon = ({ collapsed, className }: IconProps & { collapsed?: boolean }) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    <path d="M6 2.5v11" />
+    {collapsed ? (
+      <path d="m8.8 6.3 1.7 1.7-1.7 1.7" />
+    ) : (
+      <path d="m10.5 6.3-1.7 1.7 1.7 1.7" />
+    )}
+  </svg>
+);
+
+export const LayoutSwitchIcon = ({ mode, className }: IconProps & { mode: "side" | "top" }) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    {mode === "side" ? (
+      <path d="M2 6h12" />
+    ) : (
+      <path d="M5.8 2.5v11" />
+    )}
+  </svg>
+);
+
+export const RefreshIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M13 8a5 5 0 1 1-1.35-3.4" />
+    <path d="M13 2.8v2.7h-2.7" />
+  </svg>
+);
+
+export const GridViewIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
+    <rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
+    <rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
+    <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
+  </svg>
+);
+
+export const ListViewIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M5.5 4h8M5.5 8h8M5.5 12h8" />
+    <circle cx="3" cy="4" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="3" cy="8" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="3" cy="12" r="0.8" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const FolderIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M2.2 4.5a1.2 1.2 0 0 1 1.2-1.2h3l1.3 1.4h4.9a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2V4.5Z" />
+  </svg>
+);
+
+export const StorageIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <ellipse cx="8" cy="4.2" rx="5.2" ry="2" />
+    <path d="M2.8 4.2v3.6c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V4.2" />
+    <path d="M2.8 7.8v3.8c0 1.1 2.3 2 5.2 2s5.2-.9 5.2-2V7.8" />
+  </svg>
+);
+
+export const SparkIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="m8 2 1.5 4.2L13.7 8 9.5 9.5 8 13.7 6.5 9.5 2.3 8l4.2-1.8L8 2Z" />
+  </svg>
+);
+
+export const HamburgerIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11" />
+  </svg>
+);
+
+export const PresentIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="2" y="2.8" width="12" height="8.4" rx="1.4" />
+    <path d="M8 11.2v2.3M5.5 13.5h5" />
+    <path d="M6.8 5.4 10 7 6.8 8.6V5.4Z" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const ReviewIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M3 3.2h10a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H6.6L3.8 14v-2.2H3a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1Z" />
+    <path d="M5.2 6.4h5.6M5.2 8.8h3.6" />
+  </svg>
+);
+
+export const BookmarkIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M4.2 2.5h7.6a.8.8 0 0 1 .8.8v10.4L8 10.9l-4.6 2.8V3.3a.8.8 0 0 1 .8-.8Z" />
+  </svg>
+);
+
+export const HeaderFooterIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="3" y="2" width="10" height="12" rx="1.2" />
+    <path d="M5.2 4.6h5.6M5.2 11.4h5.6" />
+    <path d="M5.2 7.2h5.6M5.2 9.1h3.6" strokeOpacity="0.45" />
+  </svg>
+);
+
+export const CheckCircleIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="m5.5 8.1 1.7 1.7 3.3-3.5" />
+  </svg>
+);
+
+export const OutlineIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.4" />
+    <path d="M6 2.5v11M8.2 5.5h3.5M8.2 8h3.5M8.2 10.5h2.2" />
+  </svg>
+);
+
+export const ChartBarIcon = ({ className }: IconProps) => (
+  <svg {...base} className={className} aria-hidden="true">
+    <path d="M2.5 13.2h11" />
+    <rect x="3.5" y="7.8" width="2.2" height="5.4" rx="0.5" />
+    <rect x="6.9" y="4.8" width="2.2" height="8.4" rx="0.5" />
+    <rect x="10.3" y="2.8" width="2.2" height="10.4" rx="0.5" />
   </svg>
 );

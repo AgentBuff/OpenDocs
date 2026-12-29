@@ -83,14 +83,14 @@ test.describe("Spreadsheet paste/fill domain command", () => {
     await expect(page.locator("[data-cell='0:10']")).toHaveText("concurrent");
   });
 
-  test("pastes quoted TSV from the system clipboard as one command", async ({ page, context }) => {
+  test("pastes quoted TSV from the system clipboard as one command", async ({ page, context, baseURL }) => {
     const payloads: Array<{ commands: Array<{ typeId: string }> }> = [];
     page.on("request", (request) => {
       if (request.url().endsWith("/transactions") && request.method() === "POST") {
         payloads.push(request.postDataJSON() as { commands: Array<{ typeId: string }> });
       }
     });
-    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:5175" });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL });
     await page.goto(`/?doc=${artifactId}`);
     await page.locator("[data-cell='2:2']").click();
     await page.evaluate(() => navigator.clipboard.writeText('7\t"hello\tworld"\n=SUM(3,4)\tTRUE'));
@@ -102,8 +102,8 @@ test.describe("Spreadsheet paste/fill domain command", () => {
     expect(payloads.at(-1)?.commands).toEqual([{ typeId: "spreadsheet.pasteRange", commandId: expect.any(String), payload: expect.any(Object) }]);
   });
 
-  test("pastes 10k system cells as one undoable history entry", async ({ page, context, request }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:5175" });
+  test("pastes 10k system cells as one undoable history entry", async ({ page, context, request, baseURL }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL });
     const matrix = Array.from({ length: 100 }, (_, row) =>
       Array.from({ length: 100 }, (_, column) => String(row * 100 + column)).join("\t"),
     ).join("\n");

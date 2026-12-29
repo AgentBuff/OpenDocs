@@ -11,7 +11,7 @@ export type EditorSelection =
   | { kind: "object"; blockId: string; objectType: ObjectBlockType }
   | { kind: "table"; blockId: string; selection: TableSelection; mode: TableSelectionMode };
 
-export type ObjectBlockType = "image" | "code" | "attachment";
+export type ObjectBlockType = "image" | "code" | "attachment" | "extension";
 export type TableSelectionMode = "cell" | "range" | "row" | "column" | "all";
 
 export type SelectionEvent =

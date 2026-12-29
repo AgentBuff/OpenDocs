@@ -64,7 +64,8 @@ async function evaluate(cdp, expression) {
 async function waitFor(cdp, expression, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await evaluate(cdp, expression)) return;
+    // Return only the predicate result. DOM nodes cannot be serialized by value.
+    if (await evaluate(cdp, `Boolean(${expression})`)) return;
     await delay(100);
   }
   throw new Error(`等待浏览器条件超时：${expression}`);
@@ -142,11 +143,13 @@ async function main() {
     await waitFor(cdp, "document.querySelector('[data-table-menu=\\\"context\\\"]')");
     const menuZ = await evaluate(cdp, "Number.parseInt(getComputedStyle(document.querySelector('[data-table-menu=\\\"context\\\"]')).zIndex, 10)");
     if (!(menuZ >= 50)) throw new Error(`表格右键菜单层级异常：${menuZ}`);
-    const insertAnchor = await box(cdp, ".block-table__context-submenu-anchor");
+    const insertAnchor = await box(cdp, '[data-table-menu="context"] [role="menuitem"][aria-haspopup="menu"]');
     await moveMouse(cdp, insertAnchor);
-    await waitFor(cdp, "document.querySelector('[data-table-menu=\\\"submenu\\\"]')");
-    const submenuGeometry = await box(cdp, "[data-table-menu=\\\"submenu\\\"]");
-    if (!submenuGeometry || submenuGeometry.width <= 0 || submenuGeometry.height <= 0) throw new Error("右键级联菜单没有可见几何区域");
+    const submenu = '[data-table-menu="submenu"][aria-label="插入行列"]';
+    await waitFor(cdp, `(() => {
+      const rect = document.querySelector(${JSON.stringify(submenu)})?.getBoundingClientRect();
+      return rect && rect.width > 0 && rect.height > 0;
+    })()`);
 
     await cdp.call("Emulation.setDeviceMetricsOverride", { width: 640, height: 800, deviceScaleFactor: 1, mobile: false });
     await delay(200);

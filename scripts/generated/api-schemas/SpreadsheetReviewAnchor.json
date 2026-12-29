@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "required": [
+    "version",
+    "revision",
+    "sheetId",
+    "row",
+    "column"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sheetId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "row": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1048575
+    },
+    "column": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16383
+    }
+  },
+  "additionalProperties": false
+}

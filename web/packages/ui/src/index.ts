@@ -1,18 +1,26 @@
 import "./styles/index.css";
 
 export {
+  THEME_LABELS,
+  THEME_OPTIONS,
   ThemeProvider,
   ThemeRuntime,
+  getNextTheme,
+  normalizeThemeName,
   useTheme,
   useThemeRuntime,
   type ThemeContextValue,
   type ThemeDensity,
   type ThemeMode,
   type ThemeName,
+  type ThemeOption,
   type ThemeProviderProps,
   type ThemeRuntimeProps,
   type ThemeRuntimeValue,
+  type ThemeShortKey,
 } from "./foundation/index.js";
+
+export { ThemeSwitcher, type ThemeSwitcherProps } from "./components/index.js";
 
 export {
   Button,
@@ -57,6 +65,7 @@ export {
   type ControlStatus,
   type ControlStyleProps,
   type InputProps,
+  type SelectOptionItem,
   type SelectProps,
   type SwitchProps,
   type TextareaProps,

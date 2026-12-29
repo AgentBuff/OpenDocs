@@ -1,4 +1,4 @@
-import { MenuItem, MenuSectionTitle, MenuSeparator } from "@open-office/ui";
+import { MenuItem, MenuSectionTitle, MenuSeparator, Select } from "@open-office/ui";
 import type { TableBorder, TableBorderPreset } from "@open-office/schema/artifact";
 import { useState } from "react";
 
@@ -8,9 +8,11 @@ import { useState } from "react";
 export function TableBorderMenu({
   onApply,
   border = DEFAULT_TABLE_BORDER,
+  innerEdges,
 }: {
   onApply: (preset: TableBorderPreset, border: TableBorder) => void;
   border?: TableBorder;
+  innerEdges?: { horizontal: boolean; vertical: boolean };
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [configuredBorder, setConfiguredBorder] = useState<TableBorder>(border);
@@ -24,21 +26,21 @@ export function TableBorderMenu({
         </label>
         <label className="block-table__border-setting">
           <span>线型</span>
-          <select aria-label="边框线型" value={configuredBorder.style} onChange={(event) => setConfiguredBorder((value) => ({ ...value, style: event.target.value as TableBorder["style"] }))}>
+          <Select inline size="sm" aria-label="边框线型" value={configuredBorder.style} onChange={(event) => setConfiguredBorder((value) => ({ ...value, style: event.target.value as TableBorder["style"] }))}>
             <option value="solid">实线</option>
             <option value="dashed">虚线</option>
             <option value="dotted">点线</option>
             <option value="double">双线</option>
-          </select>
+          </Select>
         </label>
         <label className="block-table__border-setting">
           <span>宽度</span>
-          <select aria-label="边框宽度" value={configuredBorder.width} onChange={(event) => setConfiguredBorder((value) => ({ ...value, width: Number(event.target.value) }))}>
+          <Select inline size="sm" aria-label="边框宽度" value={configuredBorder.width} onChange={(event) => setConfiguredBorder((value) => ({ ...value, width: Number(event.target.value) }))}>
             <option value={1}>1 px</option>
             <option value={1.5}>1.5 px</option>
             <option value={2}>2 px</option>
             <option value={3}>3 px</option>
-          </select>
+          </Select>
         </label>
         <MenuSeparator />
         <MenuItem onClick={() => { onApply("all", configuredBorder); setSettingsOpen(false); }}>应用到所有框线</MenuItem>
@@ -57,9 +59,9 @@ export function TableBorderMenu({
       <BorderMenuItem preset="none" label="无框线" onClick={() => apply("none")} />
       <BorderMenuItem preset="all" label="所有框线" onClick={() => apply("all")} />
       <BorderMenuItem preset="outer" label="外部框线" onClick={() => apply("outer")} />
-      <BorderMenuItem preset="inner" label="内部框线" onClick={() => apply("inner")} />
-      <BorderMenuItem preset="innerHorizontal" label="内部横框线" onClick={() => apply("innerHorizontal")} />
-      <BorderMenuItem preset="innerVertical" label="内部竖框线" onClick={() => apply("innerVertical")} />
+      <BorderMenuItem preset="inner" disabled={innerEdges && !innerEdges.horizontal && !innerEdges.vertical} label="内部框线" onClick={() => apply("inner")} />
+      <BorderMenuItem preset="innerHorizontal" disabled={innerEdges && !innerEdges.horizontal} label="内部横框线" onClick={() => apply("innerHorizontal")} />
+      <BorderMenuItem preset="innerVertical" disabled={innerEdges && !innerEdges.vertical} label="内部竖框线" onClick={() => apply("innerVertical")} />
       <BorderMenuItem preset="diagonalDown" label="斜向下框线" onClick={() => apply("diagonalDown")} />
       <BorderMenuItem preset="diagonalUp" label="斜向上框线" onClick={() => apply("diagonalUp")} />
       <MenuSeparator />
@@ -68,9 +70,9 @@ export function TableBorderMenu({
   );
 }
 
-function BorderMenuItem({ preset, label, onClick }: { preset: TableBorderPreset; label: string; onClick: () => void }) {
+function BorderMenuItem({ preset, label, onClick, disabled }: { disabled?: boolean; preset: TableBorderPreset; label: string; onClick: () => void }) {
   return (
-    <MenuItem icon={<BorderPresetGlyph preset={preset} />} onClick={onClick}>{label}</MenuItem>
+    <MenuItem disabled={disabled} icon={<BorderPresetGlyph preset={preset} />} onClick={onClick}>{label}</MenuItem>
   );
 }
 

@@ -8,6 +8,7 @@ export interface BlockGutterProps {
   block: DocumentBlock;
   emptyTextBlock: boolean;
   menuOpen: boolean;
+  spacingBefore?: number | string;
   session: BlockSessionApi;
   align?: "left" | "center" | "right" | "justify";
   listType: "bullet" | "ordered" | null;
@@ -26,6 +27,13 @@ export interface BlockGutterProps {
   onInsertTodo: () => void;
   onInsertCode: () => void;
   onDivider: () => void;
+  onInsertFormula?: () => void;
+  onInsertToc?: () => void;
+  onInsertCountdown?: () => void;
+  onInsertPageBreak?: () => void;
+  onDuplicate?: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }
 
 /**
@@ -36,6 +44,7 @@ export function BlockGutter({
   block,
   emptyTextBlock,
   menuOpen,
+  spacingBefore = 0,
   session,
   align,
   listType,
@@ -54,9 +63,20 @@ export function BlockGutter({
   onInsertTodo,
   onInsertCode,
   onDivider,
+  onInsertFormula,
+  onInsertToc,
+  onInsertCountdown,
+  onInsertPageBreak,
+  onDuplicate,
+  onMoveUp,
+  onMoveDown,
 }: BlockGutterProps) {
+  const moves = menuOpen ? session.projection.siblingMoves(block.id) : null;
   return (
-    <div className="block-row__gutter">
+    <div
+      className="block-row__gutter"
+      style={spacingBefore ? { marginTop: spacingBefore } : undefined}
+    >
       <Popover
         open={menuOpen}
         onOpenChange={(open) => {
@@ -87,14 +107,30 @@ export function BlockGutter({
             onInsertTodo={onInsertTodo}
             onInsertCode={onInsertCode}
             onDivider={onDivider}
+            onInsertFormula={onInsertFormula}
+            onInsertToc={onInsertToc}
+            onInsertCountdown={onInsertCountdown}
+            onInsertPageBreak={onInsertPageBreak}
+            onDuplicate={onDuplicate}
+            canMoveUp={moves?.up != null}
+            canMoveDown={moves?.down != null}
+            onMoveUp={onMoveUp}
+            onMoveDown={onMoveDown}
           />
         )}
       >
         <button
           className="block-row__handle"
           type="button"
+          draggable
           aria-label={emptyTextBlock ? "插入块" : "打开块菜单"}
           aria-haspopup="menu"
+          title="点击打开块菜单，或拖拽调整块顺序"
+          onDragStart={(event) => {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("application/x-oo-block-id", block.id);
+            event.dataTransfer.setData("text/plain", block.id);
+          }}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => session.setActiveBlock(block.id)}
         >

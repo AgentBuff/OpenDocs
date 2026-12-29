@@ -3,6 +3,10 @@
 //! 白板的模型只描述元素和相机；空间索引、命中测试、Canvas/WebGL 绘制属于 renderer，
 //! 不在本 crate 中复制。所有结构修改在候选模型上完成，schema 校验通过后才提交。
 
+pub mod export;
+mod topics;
+pub use topics::TopicPlacement;
+
 use std::collections::HashSet;
 
 use oo_protocol::{EntityRef, Invalidation, MutationRecord};
@@ -26,6 +30,10 @@ pub struct WhiteboardCommandDescriptor {
 pub fn whiteboard_command_registry() -> &'static [WhiteboardCommandDescriptor] {
     const COMMANDS: &[WhiteboardCommandDescriptor] = &[
         WhiteboardCommandDescriptor {
+            type_id: "whiteboard.insertTopic",
+            scope: "whiteboard.element",
+        },
+        WhiteboardCommandDescriptor {
             type_id: "whiteboard.addElement",
             scope: "whiteboard.element",
         },
@@ -35,6 +43,10 @@ pub fn whiteboard_command_registry() -> &'static [WhiteboardCommandDescriptor] {
         },
         WhiteboardCommandDescriptor {
             type_id: "whiteboard.deleteElement",
+            scope: "whiteboard.element",
+        },
+        WhiteboardCommandDescriptor {
+            type_id: "whiteboard.reorderElement",
             scope: "whiteboard.element",
         },
         WhiteboardCommandDescriptor {
@@ -60,6 +72,10 @@ pub fn whiteboard_command_registry() -> &'static [WhiteboardCommandDescriptor] {
     rename_all_fields = "camelCase"
 )]
 pub enum WhiteboardCommand {
+    InsertTopic {
+        element_id: String,
+        placement: TopicPlacement,
+    },
     AddElement {
         element: SceneElement,
         index: usize,
@@ -77,6 +93,10 @@ pub enum WhiteboardCommand {
     },
     DeleteElement {
         element_id: String,
+    },
+    ReorderElement {
+        element_id: String,
+        index: usize,
     },
     SetCamera {
         camera: Camera,
@@ -125,6 +145,11 @@ pub enum WhiteboardMutation {
         parent_id: Option<String>,
         parent_children_before: Option<Vec<String>>,
     },
+    ReorderElement {
+        element_id: String,
+        from_index: usize,
+        to_index: usize,
+    },
     SetCamera {
         before: Camera,
         after: Camera,
@@ -144,6 +169,7 @@ impl WhiteboardMutation {
             Self::AddElement { .. } => "whiteboard.elementInserted",
             Self::UpdateElement { .. } => "whiteboard.elementUpdated",
             Self::DeleteElements { .. } => "whiteboard.elementDeleted",
+            Self::ReorderElement { .. } => "whiteboard.elementReordered",
             Self::SetCamera { .. } => "whiteboard.cameraChanged",
         }
     }
@@ -284,8 +310,21 @@ impl WhiteboardEngine {
         let mut mutations = Vec::new();
         let mut structure_changed = false;
         let execution = (|| {
-            for command in batch.commands {
+            let mut pending = batch.commands.into_iter().rev().collect::<Vec<_>>();
+            while let Some(command) = pending.pop() {
                 match command {
+                    WhiteboardCommand::InsertTopic {
+                        element_id,
+                        placement,
+                    } => {
+                        // Plan against this exact revision, including earlier edits in the batch.
+                        // Reuse the typed element mutations for rollback, history and events.
+                        pending.extend(
+                            topics::insert(&self.model, element_id, placement)?
+                                .into_iter()
+                                .rev(),
+                        );
+                    }
                     WhiteboardCommand::AddElement { element, index } => {
                         if element.id.trim().is_empty() || element.type_id.trim().is_empty() {
                             return Err(WhiteboardEngineError::EmptyElementIdentity);
@@ -380,6 +419,7 @@ impl WhiteboardEngine {
                         if let Some((parent_id, _)) = &parent {
                             let owner = element_mut(&mut self.model, parent_id)?;
                             owner.children.retain(|child| child != &element_id);
+                            changed_elements.push(parent_id.clone());
                         }
                         self.model
                             .elements
@@ -389,6 +429,33 @@ impl WhiteboardEngine {
                             removed,
                             parent_id: parent.as_ref().map(|(id, _)| id.clone()),
                             parent_children_before: parent.map(|(_, children)| children),
+                        });
+                        structure_changed = true;
+                    }
+                    WhiteboardCommand::ReorderElement { element_id, index } => {
+                        let from_index = self
+                            .model
+                            .elements
+                            .iter()
+                            .position(|item| item.id == element_id)
+                            .ok_or_else(|| {
+                                WhiteboardEngineError::MissingElement(element_id.clone())
+                            })?;
+                        if index >= self.model.elements.len() {
+                            return Err(WhiteboardEngineError::InvalidIndex {
+                                index,
+                                len: self.model.elements.len(),
+                            });
+                        }
+                        if from_index != index {
+                            let element = self.model.elements.remove(from_index);
+                            self.model.elements.insert(index, element);
+                        }
+                        changed_elements.push(element_id.clone());
+                        mutations.push(WhiteboardMutation::ReorderElement {
+                            element_id,
+                            from_index,
+                            to_index: index,
                         });
                         structure_changed = true;
                     }
@@ -520,6 +587,17 @@ impl WhiteboardEngine {
                             .insert(position, removed.element.clone());
                     }
                 }
+                WhiteboardMutation::ReorderElement {
+                    from_index,
+                    to_index,
+                    ..
+                } => {
+                    if *to_index < self.model.elements.len() && from_index != to_index {
+                        let element = self.model.elements.remove(*to_index);
+                        let target = (*from_index).min(self.model.elements.len());
+                        self.model.elements.insert(target, element);
+                    }
+                }
                 WhiteboardMutation::SetCamera { before, .. } => {
                     self.model.camera = before.clone();
                 }
@@ -579,6 +657,14 @@ fn inverse_commands(mutations: &[WhiteboardMutation]) -> Vec<WhiteboardCommand> 
                     });
                 }
             }
+            WhiteboardMutation::ReorderElement {
+                element_id,
+                from_index,
+                ..
+            } => commands.push(WhiteboardCommand::ReorderElement {
+                element_id: element_id.clone(),
+                index: *from_index,
+            }),
             WhiteboardMutation::SetCamera { before, .. } => {
                 commands.push(WhiteboardCommand::SetCamera {
                     camera: before.clone(),
@@ -1301,6 +1387,9 @@ pub enum WhiteboardEngineError {
     InvalidCamera,
     #[error("zoom factor 必须是有限正数")]
     InvalidZoom,
+    #[error("脑图节点不存在、类型错误或已锁定：{0}")]
+    InvalidTopic(String),
+
     #[error("找不到 element {0}")]
     MissingElement(String),
     #[error("scene graph 存在环：{0}")]
@@ -1320,12 +1409,13 @@ mod tests {
     #[test]
     fn command_registry_is_unique_and_engine_owned() {
         let registry = whiteboard_command_registry();
-        assert_eq!(registry.len(), 6);
+        assert_eq!(registry.len(), 8);
         let unique = registry
             .iter()
             .map(|descriptor| descriptor.type_id)
             .collect::<HashSet<_>>();
         assert_eq!(unique.len(), registry.len());
+        assert!(unique.contains("whiteboard.reorderElement"));
         assert!(registry.iter().all(|descriptor| {
             descriptor.type_id.starts_with("whiteboard.")
                 && descriptor.scope.starts_with("whiteboard")
@@ -1867,5 +1957,113 @@ mod perf_bench {
             query.cells_examined
         );
         assert!(query_ms < 10.0, "spatial query took {query_ms:.3}ms");
+    }
+
+    #[test]
+    fn diagram_batch_validates_lanes_and_preserves_history() {
+        let mut engine = WhiteboardEngine::new(WhiteboardModel::default(), 0).unwrap();
+        let add = |id: &str, diagram: serde_json::Value, index| {
+            let mut item = SceneElement {
+                id: id.into(),
+                ..Default::default()
+            };
+            item.type_id = "whiteboard.frame".into();
+            item.transform = oo_schema::Transform {
+                width: 500.,
+                height: 240.,
+                ..Default::default()
+            };
+            item.attrs.insert("diagram".into(), diagram);
+            WhiteboardCommand::AddElement {
+                element: item,
+                index,
+            }
+        };
+        let batch = |lanes: Vec<&str>, base_revision| WhiteboardCommandBatch {
+            base_revision,
+            commands: vec![
+                add("page", serde_json::json!({"kind":"page","grid":"dots"}), 0),
+                add(
+                    "pool",
+                    serde_json::json!({"kind":"pool","vertical":false,"lanes":lanes}),
+                    1,
+                ),
+            ],
+        };
+        engine.execute(batch(vec!["申请", "审批"], 0)).unwrap();
+        let saved = engine.model().clone();
+        engine.undo(1).unwrap();
+        for lanes in [vec![], vec!["申请", " "], vec!["a"; 6]] {
+            assert!(engine.execute(batch(lanes, 2)).is_err());
+            assert!(engine.model().elements.is_empty());
+        }
+        engine.redo(2).unwrap();
+        assert_eq!(engine.model(), &saved);
+    }
+
+    #[test]
+    fn reorder_element_supports_undo_redo_and_atomic_rollback() {
+        let mut engine = WhiteboardEngine::new(
+            WhiteboardModel {
+                camera: Camera::default(),
+                elements: vec![
+                    SceneElement {
+                        id: "a".into(),
+                        type_id: "whiteboard.shape".into(),
+                        ..Default::default()
+                    },
+                    SceneElement {
+                        id: "b".into(),
+                        type_id: "whiteboard.shape".into(),
+                        ..Default::default()
+                    },
+                    SceneElement {
+                        id: "c".into(),
+                        type_id: "whiteboard.shape".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            0,
+        )
+        .unwrap();
+
+        engine
+            .execute(WhiteboardCommandBatch {
+                base_revision: 0,
+                commands: vec![WhiteboardCommand::ReorderElement {
+                    element_id: "a".into(),
+                    index: 2,
+                }],
+            })
+            .unwrap();
+        let ids = |m: &WhiteboardModel| -> Vec<String> {
+            m.elements.iter().map(|e| e.id.clone()).collect()
+        };
+        assert_eq!(ids(engine.model()), vec!["b", "c", "a"]);
+
+        // Atomic failure rolls back reorder cleanly
+        assert!(engine
+            .execute(WhiteboardCommandBatch {
+                base_revision: 1,
+                commands: vec![
+                    WhiteboardCommand::ReorderElement {
+                        element_id: "a".into(),
+                        index: 0,
+                    },
+                    WhiteboardCommand::ReorderElement {
+                        element_id: "missing".into(),
+                        index: 0,
+                    },
+                ],
+            })
+            .is_err());
+        assert_eq!(ids(engine.model()), vec!["b", "c", "a"]);
+
+        // Undo & Redo
+        engine.undo(1).unwrap();
+        assert_eq!(ids(engine.model()), vec!["a", "b", "c"]);
+        engine.redo(2).unwrap();
+        assert_eq!(ids(engine.model()), vec!["b", "c", "a"]);
     }
 }

@@ -10,6 +10,19 @@ interface OverlayContextValue {
 
 const OverlayCoordinatorContext = createContext<OverlayContextValue | null>(null);
 
+function containsOverlayTarget(container: HTMLElement | null, target: Node): boolean {
+  if (!container) return false;
+  if (container.contains(target)) return true;
+  if (target instanceof Element) {
+    const popup = target.closest<HTMLElement>("[data-oo-overlay-owner-id]");
+    const ownerId = popup?.dataset.ooOverlayOwnerId;
+    if (ownerId && container.querySelector(`[data-oo-overlay-trigger-id="${ownerId}"]`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function OverlayCoordinator({ children, interaction }: PropsWithChildren<{ interaction: InteractionStore }>) {
   const store = useMemo(() => new OverlayStore(), []);
   useEffect(() => {
@@ -20,6 +33,9 @@ export function OverlayCoordinator({ children, interaction }: PropsWithChildren<
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key !== "Escape") return;
+      // Closing an inspecting popup must not also clear the logical
+      // document/table selection that the next toolbar action will use.
+      if (event.defaultPrevented || document.querySelector('[data-oo-select-open="true"], .oo-overlay--table-toolbar-menu, .oo-overlay--word-stats')) return;
       const overlayHandled = store.dismissEscape();
       interaction.dispatch({ type: "escape", overlayHandled });
       if (overlayHandled) event.preventDefault();
@@ -67,8 +83,8 @@ export function useManagedOverlay({
       closeOnEscape,
       closeOnOutsidePointer,
       contains(target) {
-        return rootRef.current?.contains(target) === true
-          || excludedRefs.some((ref) => ref.current?.contains(target) === true);
+        return containsOverlayTarget(rootRef.current, target)
+          || excludedRefs.some((ref) => containsOverlayTarget(ref.current, target));
       },
       close(reason) {
         callbackRef.current(reason);

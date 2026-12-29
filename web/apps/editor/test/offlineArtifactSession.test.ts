@@ -68,7 +68,9 @@ function harness(storage = new MemoryStorage(), ownerId: string | null = "tab") 
       return result;
     },
   };
-  const create = (adapter: OfflineArtifactOptions["adapter"] = { apply }) => new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "test", adapter, scopes, storage, ownerId: ownerId ?? undefined, transport });
+  const create = (adapter: OfflineArtifactOptions["adapter"] = { apply }) => new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "test", adapter, scopes,
+    independentTarget: (base, _latest, commands) => commands.length === 1 ? Object.keys(scopes(base, commands))[0] : undefined,
+    storage, ownerId: ownerId ?? undefined, transport });
   return { create, storage, attempts, transport, get remote() { return remote; }, set available(next: boolean) { available = next; }, set permission(next: boolean) { permission = next; }, set failAfterCommit(next: boolean) { failAfterCommit = next; }, remoteEdit(column: number, text: string) { remote = apply(remote, { commands: [command(column, text)] } as ArtifactCommandEnvelope); } };
 }
 let online = true;
@@ -274,6 +276,89 @@ describe("durable semantic offline session", () => {
     expect(value(h.remote, 0)).toBe("remote overlap"); expect(value(h.remote, 1)).toBe("local safe");
     expect(session.readState().pendingCount).toBe(0);
   });
+  it("accepts a quick edit across an identical ACK but rejects changed content at the same revision", async () => {
+    const h = harness();
+    const session = h.create();
+    await session.open();
+    online = false;
+    expect(await session.submit([command(0, "item")])).toBe(true);
+    const visible = session.readState().snapshot!.artifact;
+    online = true;
+    await session.retry();
+    const acknowledged = session.readState().snapshot!.artifact;
+    expect(acknowledged).not.toBe(visible);
+    expect(acknowledged).toEqual(visible);
+    const other = apply(initial(), { commands: [command(0, "other")] } as ArtifactCommandEnvelope);
+    expect(other.artifact.revision).toBe(visible.revision);
+    expect(await session.submit([command(1, "wrong")], "local", other.artifact)).toBe(false);
+    expect(await session.submit([command(1, "next")], "local", visible)).toBe(true);
+    await session.retry();
+    expect(value(h.remote, 0)).toBe("item");
+    expect(value(h.remote, 1)).toBe("next");
+    session.dispose();
+  });
+  it("checks the exact dialog snapshot inside the serial queue before accepting a link edit", async () => {
+    const h = harness(); const session = h.create(); await session.open(); online = false;
+    const reviewed = session.readState().snapshot!.artifact;
+    const pending = session.submit([command(1, "newer edit")]);
+    const stale = session.submit([command(0, "stale dialog edit")], "local", reviewed);
+    expect(await pending).toBe(true);
+    expect(await stale).toBe(false);
+    expect(session.readState().pendingCount).toBe(1);
+    expect(value(session.readState().snapshot, 0)).toBeUndefined();
+    expect(value(session.readState().snapshot, 1)).toBe("newer edit");
+  });
+  it("rejects incomplete choices, drops every edit to the remote cell and preserves retained transaction IDs", async () => {
+    const h = harness(); const session = h.create(); await session.open(); online = false;
+    await session.submit([command(0, "one")]); await session.submit([command(1, "keep")]);
+    await session.submit([command(0, "two")]); await session.submit([command(2, "untouched")]);
+    h.remoteEdit(0, "other"); h.remoteEdit(1, "changed"); online = true; await session.retry();
+    expect(session.readState().independentConflicts).toBe(true);
+    const before = JSON.parse(session.exportDraft()).pending;
+    const choices = new Map<string, "local" | "remote">([["cell:0", "remote"]]);
+    await session.resolveConflict(choices);
+    choices.set("cell:9", "local"); await session.resolveConflict(choices);
+    expect(session.readState().pendingCount).toBe(4);
+    expect(h.attempts).toHaveLength(1);
+    choices.delete("cell:9"); choices.set("cell:1", "local"); await session.resolveConflict(choices);
+    expect(h.attempts.slice(1)).toEqual([1, 3].map((index, i) => ({ ...before[index].envelope, baseRevision: i + 3 })));
+    expect([0, 1, 2].map(i => value(h.remote, i))).toEqual(["other", "keep", "untouched"]);
+    expect(session.readState()).toMatchObject({ pendingCount: 0, conflicts: null });
+  });
+  it("keeps a multi-command transaction indivisible and preserves independent transactions", async () => {
+    const h = harness(); const session = h.create(); await session.open(); online = false;
+    await session.submit([command(0, "first"), command(1, "part of first")]);
+    await session.submit([command(2, "second")]); await session.submit([command(3, "third")]);
+    h.remoteEdit(0, "a"); h.remoteEdit(2, "b"); online = true; await session.retry();
+    expect(session.readState().independentConflicts).toBe(false);
+    await session.resolveConflict(new Map([["cell:0", "remote"], ["cell:2", "local"]] as const));
+    expect(session.readState().pendingCount).toBe(3);
+    await session.resolveConflict("remote");
+    expect([0, 1, 2, 3].map(i => value(h.remote, i))).toEqual(["a", undefined, "b", "third"]);
+    expect(h.remote.artifact.revision).toBe(4);
+  });
+  it("preserves the original durable queue through permission denial, another disconnect and quota failure", async () => {
+    const h = harness(); const session = h.create(); await session.open(); online = false;
+    await session.submit([command(0, "draft")]); await session.submit([command(1, "keep")]);
+    h.remoteEdit(0, "server"); online = true; await session.retry();
+    const draft = session.exportDraft();
+    h.permission = false; await session.resolveConflict("remote");
+    expect(session.readState()).toMatchObject({ saving: false, offline: false, error: expect.stringContaining("forbidden") });
+    expect(session.exportDraft()).toBe(draft);
+    h.permission = true; h.available = false; await session.resolveConflict("local");
+    expect(session.readState()).toMatchObject({ saving: false, offline: true, pendingCount: 2 });
+    expect(session.exportDraft()).toBe(draft);
+    h.available = true;
+    const full = vi.spyOn(h.storage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    await session.resolveConflict("remote");
+    expect(session.readState().error).toContain("无法保存选择");
+    expect(session.exportDraft()).toBe(draft); expect(h.attempts).toHaveLength(1);
+    full.mockRestore(); session.dispose();
+    const recovered = h.create(); await recovered.open(); await recovered.retry();
+    expect(recovered.readState().conflicts).toEqual([{ target: "cell:0", local: "draft", remote: "server" }]);
+    await recovered.resolveConflict("remote");
+    expect([0, 1].map(i => value(h.remote, i))).toEqual(["server", "keep"]);
+  });
   it("local conflict choice submits only semantic edits over the remote snapshot", async () => {
     const h = harness(); const session = h.create(); await session.open(); online = false;
     await session.submit([command(0, "local")]); h.remoteEdit(0, "remote"); h.remoteEdit(1, "preserve");
@@ -354,6 +439,46 @@ describe("offline transport error boundary", () => {
     for (const error of [new TypeError("Failed to fetch"), new TypeError("fetch failed"), new TypeError("NetworkError when attempting to fetch resource."), new TypeError("Load failed"), new DOMException("connection failed", "NetworkError"), { status: 503 }]) expect(isOfflineTransportError(error)).toBe(true);
   });
   it("does not treat schema, JSON, programming or permission errors as disconnected", () => {
-    for (const error of [new Error("unsupported schema"), new SyntaxError("Invalid JSON"), new TypeError("Cannot read properties of undefined"), new DOMException("aborted", "AbortError"), { status: 0 }, { status: 400 }, { status: 401 }, { status: 403 }, { status: 404 }, { status: 408 }, { status: 409 }, { status: 429 }, { status: 600 }]) expect(isOfflineTransportError(error)).toBe(false);
+    for (const error of [new Error("unsupported schema"), new SyntaxError("Invalid JSON"), new TypeError("Cannot read properties of undefined"), new DOMException("aborted", "AbortError"), { status: 0 }, { status: 400 }, { status: 401 }, { status: 403 }, { status: 404 }, { status: 408 }, { status: 409 }, { status: 429 }, { status: 503, code: "directory_expired" }, { status: 503, envelope: { code: "directory_expired" } }, { status: 600 }]) expect(isOfflineTransportError(error)).toBe(false);
+  });
+});
+
+describe("shared spreadsheet session", () => {
+  it("never reopens an owner's cached data or writes a collaborator copy", async () => {
+    const h = harness();
+    h.remoteEdit(0, "private");
+    const owner = h.create();
+    await owner.open(); owner.dispose();
+    const saved = [...h.storage.data];
+    const other = harness(h.storage);
+    const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+      storage: h.storage, ownerId: "tab", adapter: { apply }, scopes, transport: other.transport });
+    other.available = false;
+    expect(await session.open()).toBeNull();
+    expect(session.readState().snapshot).toBeNull();
+    other.available = true;
+    await session.open();
+    expect(value(session.readState().snapshot, 0)).toBeUndefined();
+    expect(await session.submit([command(1, "visible")])).toBe(true);
+    expect(value(session.readState().snapshot, 1)).toBe("visible");
+    expect([...h.storage.data]).toEqual(saved);
+    session.dispose();
+  });
+  it("does not apply, queue or replay a rejected command", async () => {
+    const h = harness();
+    const submit = vi.fn(async () => { throw Object.assign(new Error("forbidden"), { status: 403 }); });
+    const local = vi.fn(apply);
+    const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+      storage: h.storage, adapter: { apply: local }, scopes, transport: { ...h.transport, submit } });
+    await session.open();
+    expect(await session.submit([command(0, "rejected")])).toBe(false);
+    expect(session.readState()).toMatchObject({ pendingCount: 0, saving: false, error: expect.stringContaining("受保护") });
+    expect(value(session.readState().snapshot, 0)).toBeUndefined();
+    expect(await session.submitHistory("undo")).toBe(false);
+    await session.retry(); await session.refresh();
+    expect(local).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(h.storage.length).toBe(0);
+    session.dispose();
   });
 });

@@ -1,3 +1,4 @@
+import { formulasByNode, mathMarkup } from "./MindmapFormula.js";
 import type { MindmapModel } from "@open-office/schema/artifact";
 import { findFontAsset, registerFont } from "../typography/font-loading.js";
 
@@ -11,6 +12,7 @@ export async function measureMindmapText(model: MindmapModel): Promise<Record<st
   host.className = "mindmap-studio";
   host.setAttribute("aria-hidden", "true");
   host.style.cssText = "position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;width:max-content;height:auto;overflow:visible";
+  const byTopic = formulasByNode(model.formulas);
   const items = model.nodes.map(node => {
     const element = document.createElement("div");
     const level = node.parentId === null ? "root" : node.parentId === model.root ? "branch" : "leaf";
@@ -32,12 +34,48 @@ export async function measureMindmapText(model: MindmapModel): Promise<Record<st
       text.append(span);
     }
     if (node.supplement.image) {
-      // Reserve the renderer's maximum image width while measuring wrapped text.
       const image = document.createElement("span");
-      image.style.cssText = `display:block;flex:none;width:45%;height:${Math.min(84, node.supplement.image.height ?? 84)}px;margin-right:.45rem`;
+      image.className = "mindmap-node__image";
       element.append(image);
     }
-    element.append(text);
+    const line = document.createElement("div");
+    line.className = "mindmap-node__line";
+    if (node.supplement.markers.length) {
+      const group = document.createElement("span");
+      group.className = "mindmap-node__markers";
+      for (const marker of node.supplement.markers) {
+        const item = document.createElement("em");
+        item.textContent = marker;
+        group.append(item);
+      }
+      line.append(group);
+    }
+    line.append(text);
+    for (const formula of byTopic.get(node.id) ?? []) {
+      const button = document.createElement("button");
+      button.className = "mm-topic-formula " + formula.display;
+      const span = document.createElement("span");
+      const markup = mathMarkup(formula.source);
+      if (markup) {
+        span.className = "oo-math";
+        span.innerHTML = markup;
+      } else span.textContent = formula.source;
+      button.append(span);
+      line.append(button);
+    }
+    if (node.supplement.note || node.supplement.hyperlink) {
+      const badges = document.createElement("span");
+      badges.className = "mindmap-node__badges";
+      for (const glyph of [node.supplement.note && "📝", node.supplement.hyperlink && "↗"]) {
+        if (glyph) {
+          const icon = document.createElement("span");
+          icon.textContent = glyph;
+          badges.append(icon);
+        }
+      }
+      line.append(badges);
+    }
+    element.append(line);
     host.append(element);
     return { node, element, text };
   });
@@ -58,7 +96,7 @@ export async function measureMindmapText(model: MindmapModel): Promise<Record<st
     items.forEach(({ element }, index) => { element.style.width = `${widths[index]}px`; });
     return Object.fromEntries(items.map(({ node, element }, index) => [node.id, {
       width: widths[index]!,
-      height: Math.max(40, Math.ceil(element.getBoundingClientRect().height)) + (node.supplement.note || node.supplement.hyperlink ? 12 : 0),
+      height: Math.max(40, Math.ceil(element.getBoundingClientRect().height)),
     }]));
   } finally { host.remove(); }
 }

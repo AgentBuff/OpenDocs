@@ -23,6 +23,8 @@ const WORD_COMMANDS: &[&str] = &[
     "document.convertToLink",
     "document.setLinkTarget",
     "document.setPageSetup",
+    "document.setDefaultTabStop",
+    "document.setPageAppearance",
 ];
 
 fn catalog() -> CapabilityCatalog {

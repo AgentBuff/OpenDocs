@@ -1,11 +1,17 @@
 import {
+  isStrictColor, isUnderlineStyle, parseInlineStyle, type InlineStyle, type BlockAlignment,
   parseCellStyle,
+  parseParagraphSpacing, parseIndent, parseLineHeight, type BlockPresentation,
+  parseListPresentation, shiftedListLevel, type ListPresentation,
+  parsePageAppearance, parseSectionBreak, type SectionBreak, type DocumentPageAppearance,
+  parseCellAttributes,
   parseCommitResult,
   parseSpreadsheetModel,
   type ArtifactCommandEnvelope,
   type ArtifactKind,
   type ArtifactPageSetup,
   type CellStyle,
+  type CellModel,
   type CommitResult,
   type DocumentBlock,
   type DocumentHeaderFooter,
@@ -32,6 +38,8 @@ export type ProjectionKind = "outline" | "tableOfContents" | "documentPrint" | "
 export interface DocumentPrintProjection {
   revision: number;
   sections: Array<{
+    appearance?: DocumentPageAppearance;
+    breakType?: SectionBreak;
     sectionId: string | null;
     rootBlockIds: string[];
     pageSetup: ArtifactPageSetup | null;
@@ -42,6 +50,303 @@ export interface DocumentPrintProjection {
   footnotes: DocumentNote[];
   endnotes: DocumentNote[];
   generatedReferences: Array<{ referenceId: string; blockId: string; targetBlockId: string | null; text: string; placement: "before" | "after"; valid: boolean }>;
+}
+
+export interface ArtifactLinkTarget {
+  starred?: boolean;
+  lastViewedAt?: string;
+  artifactId: string;
+  title: string;
+  kind: ArtifactKind;
+  role: "owner" | "editor" | "viewer";
+}
+
+function parseLinkTarget(value: unknown): ArtifactLinkTarget {
+  const record = asRecord(value, "link target");
+  const { role, starred, lastViewedAt } = record;
+  if ((starred !== undefined && (role !== "owner" || typeof starred !== "boolean"))
+      || (lastViewedAt !== undefined && (typeof lastViewedAt !== "string" || !Number.isFinite(Date.parse(lastViewedAt))))) {
+    throw new Error("文件筛选信息无效");
+  }
+  if (role !== "owner" && role !== "viewer" && role !== "editor") throw new Error("文件权限无效");
+  return {
+    ...(starred ? { starred } : {}),
+    ...(lastViewedAt ? { lastViewedAt } : {}),
+    artifactId: asNonEmptyString(record.artifactId, "link target.artifactId"),
+    title: asString(record.title, "link target.title"),
+    kind: asArtifactKind(record.kind, "link target.kind"),
+    role,
+  };
+}
+
+type Notice = {
+  id: number;
+  title: string;
+  actor: string;
+  threadId: string | null;
+  preview: string | null;
+  createdAt: string;
+  seen: boolean;
+};
+export type InboxItem = Notice & ({
+  artifactId: string;
+  kind: ArtifactKind;
+  role: ArtifactLinkTarget["role"];
+  smartSheet?: string;
+  event: "smartCreated" | "smartUpdated" | "smartDue" | "ownership" | "share" | "comment" | "reply" | "mention" | "collectionAnswer" | "collectionEdit";
+} | {
+  formId: string;
+  role: "respondent";
+  kind: "spreadsheet";
+  event: "collectionReminder";
+});
+export interface InboxPage {
+  items: InboxItem[];
+  nextBefore: number | null;
+}
+export function parseInboxPage(value: unknown): InboxPage {
+  const data = asRecord(value, "inbox");
+  let previous = Infinity;
+  const items = asArray(data.items, "inbox.items").map((item): InboxItem => {
+    const row = asRecord(item, "notification");
+    const id = asPositiveInteger(row.id, "notification.id");
+    if (id >= previous) throw new Error("通知顺序无效");
+    previous = id;
+    const { event } = row;
+    const collection = event === "collectionAnswer" || event === "collectionEdit";
+    const smart = event === "smartCreated" || event === "smartUpdated" || event === "smartDue";
+    if (!smart && !collection && event !== "collectionReminder" && event !== "ownership" && event !== "share" && event !== "comment" && event !== "reply" && event !== "mention")
+      throw new Error("通知类型无效");
+    const threadId = row.threadId === null ? null : asNonEmptyString(row.threadId, "threadId");
+    const preview = row.preview === null ? null : asString(row.preview, "preview");
+    const createdAt = asNonEmptyString(row.createdAt, "notification.createdAt");
+    const accessNotice = event === "share" || event === "ownership" || collection || event === "collectionReminder";
+    if ((event === "ownership" && row.role !== "owner") || (smart || accessNotice) !== (threadId === null) || accessNotice !== (preview === null)
+        || !Number.isFinite(Date.parse(createdAt))) throw new Error("通知来源无效");
+    const notice = { id, threadId, preview, createdAt, actor: asNonEmptyString(row.actor, "actor"), seen: asBoolean(row.seen, "seen") };
+    if (smart !== ("smartSheet" in row) || (smart && (row.kind !== "spreadsheet" || !preview))) throw new Error("智能表提醒来源无效");
+    if (event === "collectionReminder") {
+      if (row.role !== "respondent" || row.kind !== "spreadsheet" || "artifactId" in row) throw new Error("提醒目标无效");
+      return { ...notice, event, role: row.role, kind: row.kind, formId: asNonEmptyString(row.formId, "formId"), title: asString(row.title, "title") };
+    }
+    if ("formId" in row || (collection && (row.role !== "owner" || row.kind !== "spreadsheet"))) throw new Error("收集通知来源无效");
+    return { ...parseLinkTarget(row), ...notice, event, ...(smart ? {smartSheet:asNonEmptyString(row.smartSheet,"smartSheet")} : {}) };
+  });
+  const nextBefore = data.nextBefore === null ? null : asPositiveInteger(data.nextBefore, "nextBefore");
+  if (items.length > 50 || (nextBefore !== null && nextBefore !== previous)) throw new Error("通知分页无效");
+  return { items, nextBefore };
+}
+
+export type SpaceRole = ArtifactLinkTarget["role"];
+export interface SharedSpace {
+  id: string;
+  ownerId: string;
+  name: string;
+  role: SpaceRole;
+  version: number;
+  watermark: boolean;
+}
+export interface SpaceDirectory {
+  userId: string;
+  spaces: SharedSpace[];
+  members: { spaceId: string; userId: string; role: "editor" | "viewer" }[];
+  folders: { spaceId: string; id: string; parentId: string | null; name: string; readOnly: boolean; locked: boolean }[];
+  files: { spaceId: string; id: string; folderId: string | null; role: SpaceRole; title: string; kind: ArtifactKind; ownerId: string; updatedAt: string }[];
+}
+export type SpaceAction =
+  | { op: "rename"; name: string }
+  | { op: "setMember"; userId: string; role: "viewer" | "editor" }
+  | { op: "removeMember" | "transfer"; userId: string }
+  | { op: "leave" | "dissolve" }
+  | { op: "setWatermark"; enabled: boolean }
+  | { op: "createFolder"; name: string; parentId: string | null }
+  | { op: "renameFolder"; name: string; folderId: string }
+  | { op: "setReadOnly"; readOnly: boolean; folderId: string }
+  | { op: "removeFolder"; folderId: string }
+  | { op: "addFile" | "moveFile"; artifactId: string; folderId: string | null }
+  | { op: "removeFile"; artifactId: string };
+
+export function parseSpaceId(value: unknown): string {
+  return asNonEmptyString(asRecord(value, "space").id, "space.id");
+}
+export function parseSpaceDirectory(value: unknown): SpaceDirectory {
+  const data = asRecord(value, "spaces");
+  const userId = asNonEmptyString(data.userId, "userId");
+  const byId = new Map<string, SharedSpace>();
+  const spaces = asArray(data.spaces, "spaces").map(item => {
+    const row = asRecord(item, "space");
+    const id = parseSpaceId(row);
+    const ownerId = asNonEmptyString(row.ownerId, "ownerId");
+    const { role } = row;
+    if ((role !== "viewer" && role !== "editor" && role !== "owner") || (ownerId === userId) !== (role === "owner") || byId.has(id))
+      throw new Error("空间或所有者信息无效");
+    const space: SharedSpace = { id, role, ownerId, name: asNonEmptyString(row.name, "space.name"),
+      version: asPositiveInteger(row.version, "space.version"), watermark: asBoolean(row.watermark, "watermark") };
+    byId.set(id, space);
+    return space;
+  });
+  const seen = new Set<string>();
+  const key = (space: string, id: string) => JSON.stringify([space, id]);
+  function scoped(row: Record<string, unknown>, kind: string, id: string) {
+    const spaceId = asNonEmptyString(row.spaceId, "spaceId");
+    const identity = kind + key(spaceId, id);
+    if (!byId.has(spaceId) || seen.has(identity)) throw new Error("空间内容重复或归属无效");
+    seen.add(identity);
+    return spaceId;
+  }
+  const members = asArray(data.members, "members").map((item): SpaceDirectory["members"][number] => {
+    const row = asRecord(item, "member");
+    const id = asNonEmptyString(row.userId, "member.userId");
+    const spaceId = scoped(row, "member", id);
+    if (byId.get(spaceId)?.role !== "owner" || id === userId || (row.role !== "viewer" && row.role !== "editor"))
+      throw new Error("成员信息无效");
+    return { spaceId, userId: id, role: row.role };
+  });
+  const folderId = (value: unknown) => value === null ? null : asNonEmptyString(value, "folderId");
+  const folders = asArray(data.folders, "folders").map(item => {
+    const row = asRecord(item, "folder");
+    const id = asNonEmptyString(row.id, "folder.id");
+    return { id, spaceId: scoped(row, "folder", id), parentId: folderId(row.parentId),
+      name: asNonEmptyString(row.name, "folder.name"), readOnly: asBoolean(row.readOnly, "readOnly"), locked: asBoolean(row.locked, "locked") };
+  });
+  const index = new Map(folders.map(folder => [key(folder.spaceId, folder.id), folder]));
+  const checked = new Set<string>();
+  for (const folder of folders) {
+    const path = new Set<string>();
+    let current: typeof folder | undefined = folder;
+    while (current) {
+      const identity = key(current.spaceId, current.id);
+      if (checked.has(identity)) break;
+      const parent: typeof folder | undefined = current.parentId === null ? undefined : index.get(key(current.spaceId, current.parentId));
+      if (path.has(identity) || (current.parentId !== null && !parent) || current.locked !== (current.readOnly || !!parent?.locked))
+        throw new Error("空间目录关系或只读权限无效");
+      path.add(identity);
+      current = parent;
+    }
+    path.forEach(id => checked.add(id));
+  }
+  const files = asArray(data.files, "files").map(item => {
+    const row = asRecord(item, "file");
+    const { artifactId: id, title, kind, role } = parseLinkTarget({ ...row, artifactId: row.id });
+    const spaceId = scoped(row, "file", id);
+    const folder = folderId(row.folderId);
+    const ownerId = asNonEmptyString(row.ownerId, "file.ownerId");
+    if ((folder !== null && !index.has(key(spaceId, folder))) || (ownerId === userId) !== (role === "owner"))
+      throw new Error("空间文件归属无效");
+    return { id, title, kind, role, spaceId, folderId: folder, ownerId, updatedAt: asNonEmptyString(row.updatedAt, "updatedAt") };
+  });
+  return { userId, spaces, members, folders, files };
+}
+
+export interface WorkspaceFolder {
+  id: string;
+  parentId: string | null;
+  name: string;
+  version: number;
+}
+export interface WorkspaceDirectory {
+  artifacts: ArtifactMeta[];
+  folders: WorkspaceFolder[];
+  placements: { artifactId: string; folderId: string }[];
+}
+
+export function parseWorkspaceFolder(value: unknown): WorkspaceFolder {
+  const folder = asRecord(value, "folder");
+  const id = asNonEmptyString(folder.id, "folder.id");
+  const parentId = folder.parentId === null ? null : asNonEmptyString(folder.parentId, "folder.parentId");
+  const name = asNonEmptyString(folder.name, "folder.name");
+  if (id === "root" || id === parentId || !name.trim()) throw new Error("文件夹信息无效");
+  return { id, parentId, name, version: asPositiveInteger(folder.version, "folder.version") };
+}
+
+export function parseWorkspaceDirectory(value: unknown): WorkspaceDirectory {
+  const item = asRecord(value, "directory");
+  const artifacts = asArray(item.artifacts, "artifacts").map(value => parseArtifactMeta(value));
+  const fileIds = new Set(artifacts.map(file => file.id));
+  if (fileIds.size !== artifacts.length) throw new Error("目录文件重复");
+  const folders = asArray(item.folders, "folders").map(parseWorkspaceFolder);
+  const byId = new Map(folders.map(folder => [folder.id, folder]));
+  if (byId.size !== folders.length) throw new Error("文件夹重复");
+  const checked = new Set<string>();
+  for (const folder of folders) {
+    const path = new Set<string>();
+    let id: string | null = folder.id;
+    while (id !== null && !checked.has(id)) {
+      const node = byId.get(id);
+      if (!node || path.has(id)) throw new Error("文件夹关系无效");
+      path.add(id);
+      id = node.parentId;
+    }
+    for (const key of path) checked.add(key);
+  }
+  const seen = new Set<string>();
+  const placements = asArray(item.placements, "placements").map(value => {
+    const placement = asRecord(value, "placement");
+    const artifactId = asNonEmptyString(placement.artifactId, "placement.artifactId");
+    const folderId = asNonEmptyString(placement.folderId, "placement.folderId");
+    if (!fileIds.has(artifactId) || seen.has(artifactId) || !byId.has(folderId)) throw new Error("文件位置无效");
+    seen.add(artifactId);
+    return { artifactId, folderId };
+  });
+  return { artifacts, folders, placements };
+}
+
+export interface ArtifactSearchQuery {
+  q: string;
+  field?: "all" | "title" | "body";
+  access?: "owned" | "shared" | "all";
+  ownerId?: string;
+  origin?: "imported" | "native";
+  templateId?: string;
+  kind?: ArtifactKind;
+  modifiedFrom?: number;
+  modifiedBefore?: number;
+  offset?: number;
+  limit?: number;
+}
+
+export interface ArtifactSearchMatch {
+  id: string;
+  kind: ArtifactKind;
+  role: ArtifactLinkTarget["role"];
+  title: string;
+  ownerId: string;
+  origin: "imported" | "native" | null;
+  updatedAt: string;
+  snippet: string | null;
+}
+
+export interface ArtifactSearchPage {
+  matches: ArtifactSearchMatch[];
+  nextOffset: number | null;
+}
+
+export function parseArtifactSearchPage(value: unknown, offset = 0): ArtifactSearchPage {
+  const record = asRecord(value, "search");
+  const ids = new Set<string>();
+  const matches = asArray(record.matches, "search.matches").map((item): ArtifactSearchMatch => {
+    const result = asRecord(item, "search match");
+    const { origin, role, snippet } = result;
+    const id = asNonEmptyString(result.id, "search.id");
+    if (ids.has(id)) throw new Error("搜索结果包含重复文件");
+    ids.add(id);
+    if (origin !== null && origin !== "imported" && origin !== "native") throw new Error("文件来源无效");
+    if (role !== "owner" && role !== "viewer" && role !== "editor") throw new Error("文件权限无效");
+    const updatedAt = asNonEmptyString(result.updatedAt, "search.updatedAt");
+    if (!Number.isFinite(Date.parse(updatedAt))) throw new Error("文件时间无效");
+    return {
+      id, origin, role, updatedAt,
+      title: asString(result.title, "search.title"),
+      kind: asArtifactKind(result.kind, "search.kind"),
+      ownerId: asNonEmptyString(result.ownerId, "search.ownerId"),
+      snippet: snippet === null ? null : asString(snippet, "search.snippet"),
+    };
+  });
+  const nextOffset = record.nextOffset === null ? null : asNonNegativeInteger(record.nextOffset, "search.nextOffset");
+  if (matches.length > 100 || (nextOffset !== null && (!matches.length || nextOffset !== offset + matches.length))) {
+    throw new Error("搜索分页无效");
+  }
+  return { matches, nextOffset };
 }
 
 export interface ArtifactMeta {
@@ -76,6 +381,18 @@ export interface MindmapProjection {
 }
 
 /** Binary assets are stored beside an Artifact; snapshots retain only assetId. */
+export interface CloudFile {
+  key: string;
+  fileName: string;
+  size: number | null;
+}
+export interface CloudFileList {
+  artifactId: string;
+  version: number;
+  files: CloudFile[];
+}
+export type CloudSelection = Pick<CloudFile, "key" | "fileName"> & { sourceId: string; version: number };
+
 export interface ArtifactAsset {
   artifactId: string;
   assetId: string;
@@ -135,6 +452,7 @@ export interface ProjectionItem {
   children: Array<{ blockId: string; kind: string }>;
   content?: unknown;
   headingPath?: string[];
+  outlineLevel?: number;
   sourceRef?: { artifactId: string; blockId: string };
 }
 
@@ -269,7 +587,14 @@ export interface PresentationPresenceParticipant {
   selectedNodeIds: string[];
   cursor?: PresentationPresenceCursor;
 }
+export interface PresentationSlideLock {
+  slideId: string;
+  actorId: string;
+  displayName: string;
+  mine: boolean;
+}
 export interface PresentationPresencePage {
+  slideLocks: PresentationSlideLock[];
   artifactId: string;
   participants: PresentationPresenceParticipant[];
   ttlMs: number;
@@ -322,7 +647,208 @@ export interface DocumentReviewAnchor {
   revision: number;
   ranges: DocumentReviewRange[];
 }
-export interface DocumentSuggestion { originalText: string; replacement: string; }
+export interface ReviewToggleChange {
+  attribute: "bold" | "italic" | "underline" | "strikethrough";
+  enabled: boolean;
+  /** One bit per selected Unicode scalar, without inter-range separators. */
+  original: string;
+}
+export const reviewValueAttributes = ["fontFamily", "fontSize", "fontSizeStep", "color", "highlight", "shading",
+  "letterSpacing", "charScale", "verticalAlign", "underlineStyle"] as const;
+export type ReviewValueAttribute = typeof reviewValueAttributes[number];
+export type ReviewScalar = string | number | null;
+export interface ReviewValueChange {
+  attribute: ReviewValueAttribute;
+  value: ReviewScalar;
+  /** Adjacent scalars with the same value share a span, even across block boundaries. */
+  original: { count: number; value: ReviewScalar }[];
+}
+export interface ReviewClearChange {
+  attribute: "clearFormat";
+  /** One span per distinct presentation. Links are outside the change. */
+  original: { count: number; style: InlineStyle }[];
+}
+export interface ReviewAlignment {
+  align: BlockAlignment;
+  wordBreak: boolean;
+}
+export interface ReviewAlignmentChange {
+  attribute: "paragraphAlignment";
+  value: ReviewAlignment;
+  /** One original alignment per paragraph, including empty intermediate paragraphs. */
+  original: ReviewAlignment[];
+}
+export type ReviewInlineChange = ReviewToggleChange | ReviewValueChange | ReviewClearChange;
+export type ReviewLayout = Pick<BlockPresentation,"lineHeight"|"indentStart"|"spacingBefore"|"spacingAfter">;
+export interface ReviewLayoutChange {
+  attribute: "paragraphLayout";
+  field: keyof ReviewLayout;
+  original: (ReviewLayout & { list?: ListPresentation })[];
+  listStep?: -1 | 1;
+  value: number[];
+}
+export type ReviewFormatChange = ReviewInlineChange | ReviewAlignmentChange | ReviewLayoutChange;
+
+function parseReviewAlignment(input: unknown): ReviewAlignment {
+  const record = asRecord(input, "suggestion.format.alignment");
+  const { align, wordBreak } = record;
+  if (Object.keys(record).length !== 2 || typeof wordBreak !== "boolean"
+    || (align !== "left" && align !== "center" && align !== "right" && align !== "justify")) throw new Error("对齐方式无效");
+  return { align, wordBreak };
+}
+
+export function sameAlignment(a: ReviewAlignment, b: ReviewAlignment) {
+  return a.align === b.align && a.wordBreak === b.wordBreak;
+}
+
+export function hasPresentation(style: InlineStyle): boolean {
+  return Object.entries(style).some(([key, value]) => key !== "link" && value != null && value !== false);
+}
+
+function parseClearChange(record: Record<string, unknown>, length?: number): ReviewClearChange {
+  if (Object.keys(record).length !== 2 || !Array.isArray(record.original)) throw new Error("清除格式修订无效");
+  let total = 0;
+  const original: ReviewClearChange["original"] = [];
+  for (const item of record.original) {
+    const span = asRecord(item, "suggestion.format.original");
+    const count = asNonNegativeInteger(span.count, "suggestion.format.count");
+    const style = parseInlineStyle(asRecord(span.style, "suggestion.format.style"));
+    total += count;
+    if (!count || !Number.isSafeInteger(total) || Object.keys(span).length !== 2 || style.link
+      || JSON.stringify(original.at(-1)?.style) === JSON.stringify(style)) throw new Error("清除格式原值无效");
+    original.push({ count, style });
+  }
+  if ((length !== undefined && total !== length) || !original.some(span => hasPresentation(span.style))) {
+    throw new Error("清除格式范围或目标无效");
+  }
+  return { attribute: "clearFormat", original };
+}
+
+export function validReviewValue(key: ReviewValueAttribute, value: unknown): value is ReviewScalar {
+  if (key === "fontSizeStep") return value === 1 || value === -1;
+  if (value === null) return true;
+  if (key === "underlineStyle") return isUnderlineStyle(value);
+  if (key === "fontFamily") return typeof value === "string" && !!value.trim();
+  if (key === "verticalAlign") return value === "baseline" || value === "superscript" || value === "subscript";
+  if (key === "color" || key === "highlight" || key === "shading") return typeof value === "string" && isStrictColor(value);
+  if (typeof value !== "number" || !Number.isFinite(value)) return false;
+  if (key === "fontSize") return value > 0 && value <= 512;
+  if (key === "letterSpacing") return value >= -128 && value <= 128;
+  return Number.isInteger(value) && value >= 1 && value <= 600;
+}
+
+export function reviewChangesValue({ attribute, value, original }: ReviewValueChange): boolean {
+  return original.some(span => attribute === "fontSizeStep" && typeof span.value === "number"
+    ? value === 1 ? span.value < 512 : span.value > 1
+    : span.value !== value);
+}
+
+function parseValueChange(record: Record<string, unknown>, length?: number): ReviewValueChange {
+  const attribute = reviewValueAttributes.find(key => key === record.attribute);
+  const value = record.value;
+  if (!attribute || !validReviewValue(attribute, value) || !Array.isArray(record.original)
+    || Object.keys(record).some(key => !["attribute", "value", "original"].includes(key))) throw new Error("格式修订值无效");
+  const source = attribute === "fontSizeStep" ? "fontSize" : attribute;
+  const original: ReviewValueChange["original"] = [];
+  let total = 0;
+  for (const item of record.original) {
+    const span = asRecord(item, "suggestion.format.original");
+    const count = asNonNegativeInteger(span.count, "suggestion.format.count");
+    if (!count || !Number.isSafeInteger(count) || Object.keys(span).length !== 2
+      || !validReviewValue(source, span.value) || original.at(-1)?.value === span.value) throw new Error("格式修订原值无效");
+    total += count;
+    original.push({ count, value: span.value });
+  }
+  const change = { attribute, value, original };
+  if ((length !== undefined && total !== length) || !reviewChangesValue(change)) throw new Error("格式修订范围或目标无效");
+  return change;
+}
+
+export interface DocumentSuggestion { originalText: string; replacement: string; format?: ReviewFormatChange; structure?: "joinParagraphs"; }
+
+export function parseDocumentSuggestion(value: unknown, anchor?: DocumentReviewAnchor): DocumentSuggestion {
+  const item = asRecord(value, "suggestion");
+  const originalText = asString(item.originalText, "suggestion.originalText");
+  const replacement = asString(item.replacement, "suggestion.replacement");
+  if (item.structure !== undefined) {
+    const ranges = anchor?.ranges;
+    if (item.structure !== "joinParagraphs" || item.format !== undefined || /[\n\r\u2028\u2029]/u.test(replacement)
+      || !originalText.includes("\n")
+      || (ranges && (ranges.length < 2 || new Set(ranges.map(r => r.blockId)).size !== ranges.length
+        || ranges.some((r, i) => r.rowId != null || r.cellId != null || (i > 0 && r.start !== 0))
+        || Array.from(originalText).length !== ranges.reduce((n, r) => n + r.end - r.start, ranges.length - 1)))) {
+      throw new Error("段落合并修订无效");
+    }
+    return { originalText, replacement, structure: item.structure };
+  }
+  if (item.format === undefined) return { originalText, replacement };
+  const format = asRecord(item.format, "suggestion.format");
+  const { attribute, enabled, original } = format;
+  const length = anchor?.ranges.reduce((sum, range) => sum + range.end - range.start, 0);
+  if (originalText !== replacement || (anchor && Array.from(originalText).length !== length! + anchor.ranges.length - 1)) {
+    throw new Error("格式修订范围无效");
+  }
+  if (attribute === "paragraphLayout") {
+    const field = format.field;
+    const listStep = format.listStep;
+    if (listStep !== undefined && (field !== "indentStart" || (listStep !== -1 && listStep !== 1)))
+      throw new Error("列表层级修订无效");
+    if ((field !== "lineHeight" && field !== "indentStart" && field !== "spacingBefore" && field !== "spacingAfter")
+      || Object.keys(format).length !== (listStep === undefined ? 4 : 5) || !Array.isArray(original) || !Array.isArray(format.value)
+      || original.length !== format.value.length || !original.length
+      || (anchor && (anchor.ranges.length !== original.length || anchor.ranges.some(r => r.rowId != null || r.cellId != null)))) {
+      throw new Error("段落排版修订范围无效");
+    }
+    const layouts = original.map(o => {
+      const prior = asRecord(o,"paragraphLayout.original");
+      const list = prior.list === undefined ? undefined : parseListPresentation(prior.list,"paragraphLayout.list");
+      if (Object.keys(prior).length !== (list ? 5 : 4)) throw new Error("段落排版原始值无效");
+      return { ...(list ? {list} : {}), lineHeight:parseLineHeight(prior.lineHeight), indentStart:parseIndent(prior.indentStart,"indentStart"),
+        spacingBefore:parseParagraphSpacing(prior.spacingBefore), spacingAfter:parseParagraphSpacing(prior.spacingAfter) };
+    });
+    const value = format.value.map(n => {
+      if (typeof n !== "number" || !Number.isFinite(n)) throw new Error("段落排版值无效");
+      if (field === "lineHeight") parseLineHeight(n);
+      else if (field === "indentStart") parseIndent(n,field);
+      else parseParagraphSpacing(n);
+      return n;
+    });
+    if (layouts.some(o => !!o.list) !== (listStep !== undefined)) throw new Error("列表层级快照不完整");
+    let changed = false;
+    for (const [i, old] of layouts.entries()) {
+      if (old.list && listStep) {
+        const delta = shiftedListLevel(old.list,listStep) - old.list.level;
+        if (Math.abs(Math.max(-20, Math.min(20,old.indentStart + delta)) - value[i]) > 0.00001)
+          throw new Error("列表缩进与层级不匹配");
+        changed ||= delta !== 0;
+      } else changed ||= old[field] !== value[i];
+    }
+    if (!changed) throw new Error("段落排版没有变化");
+    return { originalText, replacement, format:{attribute,field,original:layouts,value,...(listStep ? {listStep} : {})} };
+  }
+  if (attribute === "paragraphAlignment") {
+    const value = parseReviewAlignment(format.value);
+    if (Object.keys(format).length !== 3 || !Array.isArray(original) || (value.wordBreak && value.align !== "justify")
+      || (anchor && (anchor.ranges.length !== original.length || anchor.ranges.some(r => r.rowId != null || r.cellId != null)))) {
+      throw new Error("段落对齐修订范围或目标无效");
+    }
+    const paragraphs = original.map(parseReviewAlignment);
+    if (paragraphs.every(old => sameAlignment(old, value))) throw new Error("段落对齐方式没有变化");
+    return { originalText, replacement, format: { attribute, value, original: paragraphs } };
+  }
+  if (attribute === "clearFormat") return { originalText, replacement, format: parseClearChange(format, length) };
+  if (Array.isArray(original)) return { originalText, replacement, format: parseValueChange(format, length) };
+  if ((attribute !== "bold" && attribute !== "italic" && attribute !== "underline" && attribute !== "strikethrough")
+    || typeof enabled !== "boolean" || typeof original !== "string" || /[^01]/.test(original)
+    || !original.includes(enabled ? "0" : "1")
+    || Object.keys(format).some(key => !["attribute", "enabled", "original"].includes(key))) {
+    throw new Error("格式修订无效");
+  }
+  if (anchor && original.length !== length) {
+    throw new Error("格式修订范围无效");
+  }
+  return { originalText, replacement, format: { attribute, enabled, original } };
+}
 export interface DocumentReviewMessage {
   messageId: string;
   authorId: string;
@@ -358,6 +884,61 @@ export interface CreateDocumentReview {
   body: string;
   mentions: string[];
 }
+export type PdfRect=[number,number,number,number];
+export interface PdfSelection {
+  page:number;
+  style:"highlight"|"underline"|"strikeout"|"note";
+  color:"yellow"|"red"|"green"|"blue";
+  quote:string;
+  rects:PdfRect[];
+}
+export interface WhiteboardReviewAnchor {
+  pdf?: PdfSelection;
+  version: 1;
+  revision: number;
+  x: number;
+  y: number;
+}
+export interface SpreadsheetReviewAnchor {
+  version: 1;
+  revision: number;
+  sheetId: string;
+  row: number;
+  column: number;
+}
+export interface SlideReviewAnchor {
+  version: 1;
+  revision: number;
+  slideId: string;
+  objectId?: string;
+}
+export interface TopicReviewAnchor {
+  version: 1;
+  revision: number;
+  topicId: string;
+}
+export interface CommentThread<A> extends Omit<DocumentReviewThread, "anchor" | "suggestion"> {
+  kind: "comment";
+  state: "open" | "resolved";
+  anchor: A;
+  anchorState: "current";
+}
+export interface CommentPage<A> {
+  artifactId: string;
+  revision: number;
+  viewer: { userId: string; canComment: boolean };
+  threads: CommentThread<A>[];
+}
+export interface CreateComment<A> extends Omit<CreateDocumentReview, "anchor"> {
+  anchor: A;
+}
+export type WhiteboardReviewThread = CommentThread<WhiteboardReviewAnchor>;
+export type WhiteboardReviewPage = CommentPage<WhiteboardReviewAnchor>;
+export type CreateWhiteboardReview = CreateComment<WhiteboardReviewAnchor>;
+export type SpreadsheetReviewThread = CommentThread<SpreadsheetReviewAnchor>;
+export type SpreadsheetReviewPage = CommentPage<SpreadsheetReviewAnchor>;
+export type CreateSpreadsheetReview = CreateComment<SpreadsheetReviewAnchor>;
+
 export interface CreateDocumentSuggestion extends CreateDocumentReview {
   suggestion: DocumentSuggestion;
 }
@@ -420,6 +1001,27 @@ export class ArtifactApiClient {
     return parseCapabilityCatalog(await this.get("/api/capabilities"));
   }
 
+  async linkTargets(): Promise<ArtifactLinkTarget[]> {
+    const value = asRecord(await this.get("/api/artifacts?scope=linkable"), "link targets");
+    return asArray(value.targets, "link targets.targets").map(parseLinkTarget);
+  }
+
+  async linkTarget(id: string): Promise<ArtifactLinkTarget> {
+    const target = parseLinkTarget(await this.get(`/api/artifacts/${encodeURIComponent(id)}/access`));
+    if (target.artifactId !== id) throw new Error("文件标识不匹配");
+    return target;
+  }
+
+  async searchArtifacts(query: ArtifactSearchQuery, signal?: AbortSignal): Promise<ArtifactSearchPage> {
+    const params = new URLSearchParams({ scope: "search" });
+    for (const key of ["q", "field", "kind", "access", "origin", "ownerId", "templateId", "modifiedFrom", "modifiedBefore", "offset", "limit"] as const) {
+      const value = query[key];
+      if (value !== undefined) params.set(key, String(value));
+    }
+    const page = await this.request("/api/artifacts?" + params, { method: "GET", cache: "no-store", signal });
+    return parseArtifactSearchPage(page, query.offset);
+  }
+
   async listArtifacts(): Promise<ArtifactMeta[]> {
     const record = asRecord(await this.get("/api/artifacts"), "artifacts response");
     return asArray(record.artifacts, "artifacts response.artifacts").map((item, index) =>
@@ -468,7 +1070,7 @@ export class ArtifactApiClient {
     const items = asArray(data.items, "toc.data.items").map((value, index) => {
       const item = asRecord(value, `toc.data.items[${index}]`);
       const level = asNonNegativeInteger(item.level, `toc.data.items[${index}].level`);
-      if (level < 1 || level > 6) throw new Error(`toc.data.items[${index}].level 无效`);
+      if (level < 1 || level > 9) throw new Error(`toc.data.items[${index}].level 无效`);
       return {
         blockId: asNonEmptyString(item.blockId, `toc.data.items[${index}].blockId`),
         level,
@@ -603,6 +1205,15 @@ export class ArtifactApiClient {
     );
   }
 
+  async setPresentationSlideLock(artifactId: string, sessionId: string, slideId: string | null): Promise<void> {
+    assertPresenceSessionId(sessionId);
+    const path = `/api/artifacts/${encodeURIComponent(artifactId)}/presence/${encodeURIComponent(sessionId)}/slide-lock`;
+    await this.request(path, slideId === null ? { method: "DELETE", keepalive: true } : {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slideId: asNonEmptyString(slideId, "slideId") }),
+    });
+  }
+
   /** Refresh this browser session's ephemeral view projection. */
   async updatePresentationPresence(
     artifactId: string,
@@ -636,6 +1247,46 @@ export class ArtifactApiClient {
     });
   }
 
+  async spreadsheetReviews(artifactId: string): Promise<SpreadsheetReviewPage> {
+    return parseSpreadsheetReviewPage(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`), artifactId);
+  }
+
+  async createSpreadsheetReview(artifactId: string, review: CreateSpreadsheetReview): Promise<SpreadsheetReviewPage> {
+    return parseSpreadsheetReviewPage(await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(review),
+    }), artifactId);
+  }
+
+  async slideReviews(artifactId: string): Promise<CommentPage<SlideReviewAnchor>> {
+    return parseSlideReviewPage(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`), artifactId);
+  }
+
+  async createSlideReview(artifactId: string, review: CreateComment<SlideReviewAnchor>): Promise<CommentPage<SlideReviewAnchor>> {
+    return parseSlideReviewPage(await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(review),
+    }), artifactId);
+  }
+
+  async topicReviews(artifactId: string): Promise<CommentPage<TopicReviewAnchor>> {
+    return parseTopicReviewPage(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`), artifactId);
+  }
+
+  async createTopicReview(artifactId: string, review: CreateComment<TopicReviewAnchor>): Promise<CommentPage<TopicReviewAnchor>> {
+    return parseTopicReviewPage(await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(review),
+    }), artifactId);
+  }
+
+  async whiteboardReviews(artifactId: string): Promise<WhiteboardReviewPage> {
+    return parseWhiteboardReviewPage(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`), artifactId);
+  }
+
+  async createWhiteboardReview(artifactId: string, review: CreateWhiteboardReview): Promise<WhiteboardReviewPage> {
+    return parseWhiteboardReviewPage(await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(review),
+    }), artifactId);
+  }
+
   async documentReviews(artifactId: string): Promise<DocumentReviewPage> {
     return parseDocumentReviewPage(
       await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/reviews`),
@@ -658,7 +1309,11 @@ export class ArtifactApiClient {
     }));
   }
 
-  async replyDocumentReview(
+  async replyDocumentReview(...args: Parameters<ArtifactApiClient["replyReview"]>) {
+    return this.replyReview(...args);
+  }
+
+  async replyReview(
     artifactId: string,
     threadId: string,
     message: { messageId: string; body: string; mentions: string[] },
@@ -671,7 +1326,11 @@ export class ArtifactApiClient {
     if (!response.ok) await throwApiError(response);
   }
 
-  async updateDocumentReview(
+  async updateDocumentReview(...args: Parameters<ArtifactApiClient["updateReview"]>) {
+    return this.updateReview(...args);
+  }
+
+  async updateReview(
     artifactId: string,
     threadId: string,
     state: DocumentReviewThread["state"],
@@ -693,7 +1352,39 @@ export class ArtifactApiClient {
     return parseEventPage(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/events${suffix}`));
   }
 
-  /** Read command-history availability without exposing an editable history model. */
+  async cloudFiles(id: string): Promise<CloudFileList> {
+    const row = asRecord(await this.get(`/api/artifacts/${encodeURIComponent(id)}/cloud-files`), "cloud files");
+    if (row.artifactId !== id) throw new Error("云文件来源不匹配");
+    const keys = new Set<string>();
+    const files = asArray(row.files, "cloud.files").map((item) => {
+      const file = asRecord(item, "cloud file");
+      const key = asNonEmptyString(file.key, "cloud.key");
+      const fileName = asNonEmptyString(file.fileName, "cloud.fileName");
+      if (keys.has(key) || !/^(current|original|asset:.+)$/.test(key) || /[\\/\p{Cc}]/u.test(fileName) ||
+          !fileName.trim() || fileName === "." || fileName === ".." || Array.from(fileName).length > 255) {
+        throw new Error("无效的云文件");
+      }
+      keys.add(key);
+      const size = key === "current" && file.size === null ? null : asPositiveInteger(file.size, "cloud.size");
+      return { key, fileName, size };
+    });
+    return { artifactId: id, version: asPositiveInteger(row.version, "cloud.version"), files };
+  }
+
+  async stageCloudFile(id: string, selection: CloudSelection): Promise<ArtifactAsset> {
+    const asset = parseArtifactAsset(await this.request(`/api/artifacts/${encodeURIComponent(id)}/assets/from-cloud`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(selection),
+    }));
+    if (asset.artifactId !== id || asset.fileName !== selection.fileName || asset.refCount !== 0 ||
+        !asset.size || asset.size > 32 * 1024 * 1024) throw new Error("云文件副本信息不匹配");
+    return asset;
+  }
+
+  async listAssets(artifactId: string): Promise<ArtifactAsset[]> {
+    const data = asRecord(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/assets`), "artifact assets");
+    return asArray(data.assets, "artifact assets.assets").map(parseArtifactAsset);
+  }
+
   async uploadAsset(artifactId: string, file: Blob, fileName = "image.png"): Promise<ArtifactAsset> {
     const form = new FormData();
     form.append("file", file, fileName);
@@ -823,7 +1514,7 @@ export interface SpreadsheetGridCell {
   address: { sheetId: string; row: number; column: number };
   value?: unknown;
   formula?: string;
-  attrs: Record<string, unknown>;
+  attrs: CellModel["attrs"];
   style?: CellStyle | null;
 }
 
@@ -851,6 +1542,8 @@ export interface SpreadsheetGridProjection {
   conditionalStyles: Record<string, string[]>;
   /** 被筛选谓词排除的行号（窗口内）。 */
   filteredOutRows: number[];
+  /** Bounds of the current viewer's derived cells, independent of the viewport. */
+  spillExtent?: {rows:number;columns:number};
 }
 
 /** Workbook/sheet structure without sparse cell payloads. */
@@ -886,7 +1579,16 @@ export function parsePresentationPresencePage(value: unknown): PresentationPrese
       ...(cursor === undefined ? {} : { cursor }),
     };
   });
-  return { artifactId, ttlMs, participants };
+  const seen = new Set<string>();
+  const slideLocks = asArray(record.slideLocks, "presence.slideLocks").map((raw, index) => {
+    const lock = asRecord(raw, `presence.slideLocks[${index}]`);
+    const slideId = asNonEmptyString(lock.slideId, "lock.slideId");
+    if (seen.has(slideId)) throw new Error("同一页出现多个编辑锁");
+    seen.add(slideId);
+    return { slideId, actorId: asNonEmptyString(lock.actorId, "lock.actorId"),
+      displayName: asString(lock.displayName, "lock.displayName"), mine: asBoolean(lock.mine, "lock.mine") };
+  });
+  return { artifactId, ttlMs, participants, slideLocks };
 }
 
 export function parseDocumentPresencePage(value: unknown): DocumentPresencePage {
@@ -939,20 +1641,104 @@ export function parseDocumentReviewPage(value: unknown): DocumentReviewPage {
   };
 }
 
+export function parseSpreadsheetReviewPage(value: unknown, expectedId: string): SpreadsheetReviewPage {
+  return parseCommentPage<SpreadsheetReviewAnchor>(value, expectedId, (point, revision) => {
+    const sheetId = asString(point.sheetId, "anchor.sheetId");
+    const row = asNonNegativeInteger(point.row, "anchor.row");
+    const column = asNonNegativeInteger(point.column, "anchor.column");
+    if (Object.keys(point).length !== 5 || !sheetId.trim() || row >= 1048576 || column >= 16384) {
+      throw new Error("表格批注地址无效");
+    }
+    return { version: 1, revision, sheetId, row, column };
+  });
+}
+
+export function parseSlideReviewPage(value: unknown, expectedId: string): CommentPage<SlideReviewAnchor> {
+  return parseCommentPage<SlideReviewAnchor>(value, expectedId, (point, revision) => {
+    const slideId = asNonEmptyString(point.slideId, "anchor.slideId");
+    const hasObject = "objectId" in point;
+    if (Object.keys(point).length !== (hasObject ? 4 : 3)) throw new Error("幻灯片评论位置无效");
+    return hasObject
+      ? { version: 1, revision, slideId, objectId: asNonEmptyString(point.objectId, "anchor.objectId") }
+      : { version: 1, revision, slideId };
+  });
+}
+
+export function parseTopicReviewPage(value: unknown, expectedId: string): CommentPage<TopicReviewAnchor> {
+  return parseCommentPage<TopicReviewAnchor>(value, expectedId, (point, revision) => {
+    if (Object.keys(point).length !== 3) throw new Error("导图评论位置无效");
+    return { version: 1, revision, topicId: asNonEmptyString(point.topicId, "anchor.topicId") };
+  });
+}
+
+export function parseWhiteboardReviewPage(value: unknown, expectedId: string): WhiteboardReviewPage {
+  return parseCommentPage<WhiteboardReviewAnchor>(value, expectedId, (point, revision) => {
+    const x = asFiniteNumber(point.x, "anchor.x");
+    const y = asFiniteNumber(point.y, "anchor.y");
+    if(point.pdf!==undefined) {
+      const pdf=asRecord(point.pdf,"anchor.pdf");
+      const {page,style,color,quote}=pdf;
+      const rects=asArray(pdf.rects,"anchor.pdf.rects").map((value):PdfRect=>{
+        const rect=asArray(value,"pdf.rect").map(v=>asFiniteNumber(v,"pdf.coord"));
+        const [left,top,width,height]=rect as PdfRect;
+        if(rect.length!==4 || left<0 || top<0 || width<=0 || height<=0 || left+width>1.000001 || top+height>1.000001)throw new Error("PDF 位置无效");
+        return [left,top,width,height];
+      });
+      if(Object.keys(point).length!==5||Object.keys(pdf).length!==5 || typeof page!=="number"||!Number.isInteger(page)||page<1||page>2000||
+        (style!=="highlight"&&style!=="underline"&&style!=="strikeout"&&style!=="note")||
+        (color!=="yellow"&&color!=="red"&&color!=="green"&&color!=="blue")||
+        typeof quote!=="string"||[...quote].length>4096||(style!=="note"&&!quote.trim())||
+        !rects.length||rects.length>128||rects[0]![0]!==x||rects[0]![1]!==y)throw new Error("PDF 批注无效");
+      return {version:1,revision,x,y,pdf:{page,style,color,quote,rects}};
+    }
+    if (Object.keys(point).length !== 4 || Math.max(Math.abs(x), Math.abs(y)) > 10_000_000) {
+      throw new Error("白板评论坐标无效");
+    }
+    return { version: 1, revision, x, y };
+  });
+}
+
+function parseCommentPage<A>(value: unknown, expectedId: string, parse: (point: Record<string, unknown>, revision: number) => A): CommentPage<A> {
+  const page = asRecord(value, "reviews");
+  if (page.artifactId !== expectedId) throw new Error("评论与当前文件不匹配");
+  const revision = asNonNegativeInteger(page.revision, "reviews.revision");
+  const viewer = asRecord(page.viewer, "reviews.viewer");
+  const ids = new Set<string>();
+  const threads = asArray(page.threads, "reviews.threads").map((raw, i): CommentThread<A> => {
+    const label = `reviews.threads[${i}]`;
+    const record = asRecord(raw, label);
+    const thread = parseReviewFields(record, label);
+    const point = asRecord(record.anchor, `${label}.anchor`);
+    if (thread.artifactId !== expectedId || thread.kind !== "comment" || thread.suggestion ||
+        thread.anchorState !== "current" || (thread.state !== "open" && thread.state !== "resolved") ||
+        !thread.threadId || ids.has(thread.threadId) || point.version !== 1 || point.revision !== revision ||
+        !thread.messages.length || thread.messages.some(m => !m.messageId || !m.body.trim() || !m.authorId) || thread.baseRevision > revision) {
+      throw new Error(`${label} 评论无效`);
+    }
+    ids.add(thread.threadId);
+    return { ...thread, kind: "comment", state: thread.state, anchorState: "current", anchor: parse(point, revision) };
+  });
+  return {
+    artifactId: expectedId, revision, threads,
+    viewer: { userId: asString(viewer.userId, "viewer.userId"), canComment: asBoolean(viewer.canComment, "viewer.canComment") },
+  };
+}
+
 function parseDocumentReviewThread(value: unknown, index: number): DocumentReviewThread {
   const label = `reviews.threads[${index}]`;
   const record = asRecord(value, label);
+  const anchor = record.anchor === undefined || record.anchor === null ? undefined : parseDocumentReviewAnchor(record.anchor, `${label}.anchor`);
+  return { ...parseReviewFields(record, label, anchor), ...(anchor ? { anchor } : {}) };
+}
+
+function parseReviewFields(record: Record<string, unknown>, label: string, anchor?: DocumentReviewAnchor): Omit<DocumentReviewThread, "anchor"> {
   const kind = asString(record.kind, `${label}.kind`);
   const state = asString(record.state, `${label}.state`);
   const anchorState = asString(record.anchorState, `${label}.anchorState`);
   if (kind !== "comment" && kind !== "suggestion") throw new Error(`${label}.kind 无效`);
   if (!["open", "resolved", "accepted", "rejected"].includes(state)) throw new Error(`${label}.state 无效`);
   if (!["current", "stale", "detached"].includes(anchorState)) throw new Error(`${label}.anchorState 无效`);
-  const anchor = record.anchor === undefined || record.anchor === null ? undefined : parseDocumentReviewAnchor(record.anchor, `${label}.anchor`);
-  const suggestion = record.suggestion === undefined || record.suggestion === null ? undefined : (() => {
-    const item = asRecord(record.suggestion, `${label}.suggestion`);
-    return { originalText: asString(item.originalText, `${label}.suggestion.originalText`), replacement: asString(item.replacement, `${label}.suggestion.replacement`) };
-  })();
+  const suggestion = record.suggestion === undefined || record.suggestion === null ? undefined : parseDocumentSuggestion(record.suggestion, anchor);
   return {
     threadId: asString(record.threadId, `${label}.threadId`),
     artifactId: asString(record.artifactId, `${label}.artifactId`),
@@ -960,7 +1746,6 @@ function parseDocumentReviewThread(value: unknown, index: number): DocumentRevie
     state: state as DocumentReviewThread["state"],
     stateVersion: asNonNegativeInteger(record.stateVersion, `${label}.stateVersion`),
     authorId: asString(record.authorId, `${label}.authorId`),
-    ...(anchor ? { anchor } : {}),
     anchorState: anchorState as DocumentReviewThread["anchorState"],
     baseRevision: asNonNegativeInteger(record.baseRevision, `${label}.baseRevision`),
     quotedText: asString(record.quotedText, `${label}.quotedText`),
@@ -1115,6 +1900,8 @@ export function parseDocumentPrintProjection(value: unknown): DocumentPrintProje
     return {
       sectionId,
       rootBlockIds,
+      ...(section.breakType == null ? {} : {breakType:parseSectionBreak(section.breakType)}),
+      ...(section.appearance == null ? {} : { appearance: parsePageAppearance(section.appearance) }),
       pageSetup: nullableRecord<ArtifactPageSetup>(section.pageSetup, `documentPrint.data.sections[${index}].pageSetup`),
       header: nullableRecord<DocumentHeaderFooter>(section.header, `documentPrint.data.sections[${index}].header`),
       footer: nullableRecord<DocumentHeaderFooter>(section.footer, `documentPrint.data.sections[${index}].footer`),
@@ -1241,7 +2028,7 @@ export function parseSpreadsheetGridProjection(value: unknown): SpreadsheetGridP
       address: { sheetId, row, column },
       ...(cell.value === undefined || cell.value === null ? {} : { value: cell.value }),
       ...(cell.formula === undefined || cell.formula === null ? {} : { formula: asString(cell.formula, `spreadsheet data.cells[${index}].formula`) }),
-      attrs: cell.attrs === undefined || cell.attrs === null ? {} : asRecord(cell.attrs, `spreadsheet data.cells[${index}].attrs`),
+      attrs: cell.attrs === undefined || cell.attrs === null ? {} : parseCellAttributes(cell.attrs, `spreadsheet data.cells[${index}].attrs`),
       ...(cell.style === undefined || cell.style === null ? {} : { style: parseCellStyle(cell.style, `spreadsheet data.cells[${index}].style`) }),
     };
   });
@@ -1266,7 +2053,16 @@ export function parseSpreadsheetGridProjection(value: unknown): SpreadsheetGridP
     : asArray(record.filteredOutRows, "spreadsheet data.filteredOutRows").map(
         (entry, index) => asNonNegativeInteger(entry, `spreadsheet data.filteredOutRows[${index}]`),
       );
-  return { sheetId, startRow, endRow, startColumn, endColumn, cells, cellCount: record.cellCount, sparse, values, conditionalStyles, filteredOutRows };
+  let spillExtent: SpreadsheetGridProjection["spillExtent"];
+  if (record.spillExtent !== undefined) {
+    const extent = asRecord(record.spillExtent, "spreadsheet data.spillExtent");
+    const rows = asNonNegativeInteger(extent.rows, "spillExtent.rows");
+    const columns = asNonNegativeInteger(extent.columns, "spillExtent.columns");
+    if (!rows || rows > 1048576 || !columns || columns > 16384) throw new Error("跨文件引用区域越界");
+    spillExtent = { rows, columns };
+  }
+  return { sheetId, startRow, endRow, startColumn, endColumn, cells, cellCount: record.cellCount, sparse, values, conditionalStyles, filteredOutRows,
+    ...(spillExtent && { spillExtent }) };
 }
 
 function parseSpreadsheetCalculatedValue(value: unknown, name: string): SpreadsheetCalculatedValue {
@@ -1473,6 +2269,10 @@ export function parseProjectionItem(value: unknown, name = "projection.item"): B
   };
   if (record.content !== undefined) item.content = record.content;
   if (record.payload !== undefined) item.payload = record.payload;
+  if (record.outlineLevel !== undefined) {
+    item.outlineLevel = asPositiveInteger(record.outlineLevel, name + ".outlineLevel");
+    if (item.outlineLevel > 9) throw new Error(name + ".outlineLevel 无效");
+  }
   if (record.headingPath !== undefined) item.headingPath = asStringArray(record.headingPath, `${name}.headingPath`);
   if (record.sourceRef !== undefined) item.sourceRef = parseSourceRef(record.sourceRef, `${name}.sourceRef`);
   if (record.refs !== undefined) {
@@ -1637,3 +2437,142 @@ function asProjectionKind(value: unknown, name: string): ProjectionKind {
 // Keep these imports in this boundary module so generated API consumers can
 // use one package entry point without re-exporting engine internals.
 export type { ArtifactCommandEnvelope, CommitResult, DocumentBlock, SnapshotEnvelope };
+
+export type SharingScope = { id: string; name: string; parentId?: string; role: "viewer" | "editor" | null };
+export interface SharingDirectory {
+  organization: SharingScope | null;
+  departments: SharingScope[];
+  members: { userId: string; displayName: string; departmentId: string | null }[];
+}
+export interface ScopeUpdate {
+  organizationId: string;
+  departmentId: string;
+  expectedRole: "none" | "viewer" | "editor";
+  role: "none" | "viewer" | "editor";
+}
+
+export function parseSharingDirectory(value: unknown): SharingDirectory {
+  const data = asRecord(value, "sharing directory");
+  const field = (value: unknown, label: string) => {
+    const text = asNonEmptyString(value, label);
+    if (!text.trim() || text.trim() !== text || text.length > 128) throw new Error("无效的组织目录字段");
+    return text;
+  };
+  const itemParent = (value: unknown) => {
+    const parent = asRecord(value, "scope").parentId;
+    return parent === undefined ? {} : { parentId: field(parent, "parentId") };
+  };
+  const scope = (value: unknown): SharingScope => {
+    const { id, name, role } = asRecord(value, "scope");
+    if (role !== null && role !== "editor" && role !== "viewer") throw new Error("组织授权角色无效");
+    return { id: field(id, "scope.id"), name: field(name, "scope.name"), role,
+      ...(itemParent(value)) };
+  };
+  const organization = data.organization === null ? null : scope(data.organization);
+  const departments = asArray(data.departments, "departments").map(scope);
+  const ids = new Set(departments.map(item => item.id));
+  if (ids.size !== departments.length || !!organization !== !!ids.size) throw new Error("部门目录无效");
+  const parents = new Map(departments.map(d => [d.id, d.parentId]));
+  for (const item of departments) {
+    let parent = item.parentId;
+    for (let level = 1; parent; level++) {
+      if (level >= 16 || !parents.has(parent)) throw new Error("上级部门无效");
+      parent = parents.get(parent);
+    }
+  }
+  const users = new Set<string>();
+  const members = asArray(data.members, "members").map(value => {
+    const item = asRecord(value, "member");
+    const userId = field(item.userId, "userId");
+    const departmentId = item.departmentId === null ? null : field(item.departmentId, "departmentId");
+    if (users.has(userId) || (departmentId === null ? !!organization : !ids.has(departmentId)))
+      throw new Error("成员归属无效");
+    users.add(userId);
+    return { userId, departmentId, displayName: field(item.displayName, "displayName") };
+  });
+  return { organization, departments, members };
+}
+
+export function parseTransferRequest(value: unknown) {
+  if (value === null) return null;
+  const row = asRecord(value, "transfer request");
+  return { requestId: asNonEmptyString(row.requestId, "requestId"), ownerId: asNonEmptyString(row.ownerId, "ownerId"),
+    userId: asNonEmptyString(row.userId, "userId"), to: asNonEmptyString(row.to, "to"), revision: asPositiveInteger(row.revision, "revision") };
+}
+
+export interface OwnershipPreview {
+  external?: { from: string; to: string; pending: boolean; approved: boolean };
+  artifactId: string;
+  ownerId: string;
+  userId: string;
+  title: string;
+  revision: number;
+  generation: number;
+  grantCreatedAt: string;
+  role: "viewer" | "editor";
+  spaces: { id: string; name: string; retained: boolean }[];
+  documentProtected: boolean;
+  spreadsheetProtected: boolean;
+}
+
+function parseExternalTransfer(value: unknown) {
+  const data = asRecord(value, "external");
+  const from = asNonEmptyString(data.from,"from"), to = asNonEmptyString(data.to,"to");
+  const approved = asBoolean(data.approved,"approved"), pending = asBoolean(data.pending,"pending");
+  if (from === to || (approved && pending)) throw new Error("跨组织审批无效");
+  return { from, to, approved, pending };
+}
+
+export function parseOwnershipPreview(value: unknown, artifactId: string, userId: string): OwnershipPreview {
+  const row = asRecord(value, "ownership preview");
+  const ownerId = asNonEmptyString(row.ownerId, "ownerId");
+  const grantCreatedAt = asNonEmptyString(row.grantCreatedAt, "grantCreatedAt");
+  if (!artifactId || row.artifactId !== artifactId || !userId.trim() || userId !== row.userId || userId === ownerId
+      || !Number.isFinite(Date.parse(grantCreatedAt)) || (row.role !== "viewer" && row.role !== "editor"))
+    throw new Error("文件或接收人无效");
+  const spaces = asArray(row.spaces, "spaces").map(value => {
+    const space = asRecord(value, "space");
+    return { id: asNonEmptyString(space.id, "space.id"), name: asNonEmptyString(space.name, "space.name"),
+      retained: asBoolean(space.retained, "space.retained") };
+  });
+  if (new Set(spaces.map(item => item.id)).size !== spaces.length) throw new Error("空间重复");
+  return {
+    artifactId, ownerId, userId, grantCreatedAt, spaces, role: row.role,
+    ...(row.external === undefined ? {} : { external: parseExternalTransfer(row.external) }),
+    title: asNonEmptyString(row.title, "title"),
+    revision: asPositiveInteger(row.revision, "revision"),
+    generation: asNonNegativeInteger(row.generation, "generation"),
+    documentProtected: asBoolean(row.documentProtected, "documentProtected"),
+    spreadsheetProtected: asBoolean(row.spreadsheetProtected, "spreadsheetProtected"),
+  };
+}
+
+export interface FileSecurity {
+  version: number;
+  allowCopy: boolean;
+  allowComments: boolean;
+  watermark: boolean;
+  caption: string;
+  opacity: number;
+  fontSize: number;
+  angle: -45 | -24 | 0;
+  color: "gray" | "blue" | "red";
+}
+
+export function parseFileSecurity(value: unknown): FileSecurity {
+  const row = asRecord(value, "security");
+  const version = asNonNegativeInteger(row.version, "security.version");
+  const caption = asString(row.caption, "security.caption");
+  const opacity = asPositiveInteger(row.opacity, "security.opacity");
+  const fontSize = asPositiveInteger(row.fontSize, "security.fontSize");
+  const { angle, color } = row;
+  if (!Number.isSafeInteger(version) || caption !== caption.trim() || Array.from(caption).length > 32
+    || /[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(caption)
+    || opacity < 8 || opacity > 35 || fontSize < 12 || fontSize > 26
+    || (angle !== -45 && angle !== -24 && angle !== 0)
+    || (color !== "gray" && color !== "blue" && color !== "red")) throw new Error("文件安全设置无效");
+  return { version, caption, opacity, fontSize, angle, color,
+    allowCopy: asBoolean(row.allowCopy, "security.allowCopy"),
+    allowComments: asBoolean(row.allowComments, "security.allowComments"),
+    watermark: asBoolean(row.watermark, "security.watermark") };
+}

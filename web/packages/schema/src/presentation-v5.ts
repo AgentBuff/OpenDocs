@@ -5,6 +5,11 @@
  * not wired into `parseSnapshot` until the Rust envelope and all consumers cut over together.
  */
 
+import { validLinkTooltip, webLink } from "./web-link.js";
+export function isSlideLink(value: string): boolean {
+  return /^#(?:slide:[a-zA-Z0-9_.:-]{1,512}|action:(?:nextslide|previousslide|firstslide|lastslide))$/.test(value);
+}
+export interface PresentationV5Link { url: string; tooltip?: string }
 export type ThemeColorToken = "background" | "text" | "accent1" | "accent2" | "accent3" | "accent4" | "accent5" | "accent6" | "hyperlink" | "followedHyperlink";
 export type PageUnit = "emu" | "point";
 export type PlaceholderKind = "title" | "centeredTitle" | "subtitle" | "body" | "picture" | "table" | "chart" | "object";
@@ -18,7 +23,7 @@ export interface PresentationV5Paragraph { start: number; end: number; alignment
 export function presentationParagraphsForText(text: string, previous: readonly PresentationV5Paragraph[] = []): PresentationV5Paragraph[] { const characters = [...text]; const ranges: { start: number; end: number }[] = []; let start = 0; characters.forEach((character, index) => { if (character === "\n") { ranges.push({ start, end: index + 1 }); start = index + 1; } }); if (start < characters.length) ranges.push({ start, end: characters.length }); return ranges.map((range, index) => ({ ...range, alignment: previous[index]?.alignment ?? "left", list: previous[index]?.list ?? null, indentLevel: previous[index]?.indentLevel ?? 0 })); }
 export function plainPresentationRichText(text: string): PresentationV5RichText { return { text, runs: [], paragraphs: presentationParagraphsForText(text) }; }
 export interface PresentationV5TextRun { start: number; end: number; style: PresentationV5TextStyle }
-export interface PresentationV5TextStyle { bold: boolean; italic: boolean; underline: boolean; strikethrough: boolean; fontFamily: string | null; fontSize: number | null; color: ColorRef | null }
+export interface PresentationV5TextStyle { link?: PresentationV5Link; bold: boolean; italic: boolean; underline: boolean; strikethrough: boolean; fontFamily: string | null; fontSize: number | null; color: ColorRef | null }
 export interface PresentationV5Transform { x: number; y: number; width: number; height: number; rotation: number }
 export interface PresentationV5Asset { assetId: string; digest: string; mimeType: string; width: number | null; height: number | null; originalAssetId: string | null }
 export type PresentationV5ChartType = "column" | "bar" | "line" | "pie";
@@ -33,15 +38,19 @@ export interface PresentationV5ExtensionPayload { typeId: string; data: Record<s
 export interface PresentationV5Node { id: string; parentId: string | null; orderKey: string; name: string | null; altText: string | null; layoutPlaceholderId: string | null; transform: PresentationV5Transform; visible: boolean; locked: boolean; opacity: number; kind: PresentationV5NodeKind }
 export type PresentationV5NodeKind =
   | { type: "shape"; data: { geometry: "rectangle" | "ellipse" | "line" | "arrow"; style: { fill: Paint; stroke: { color: ColorRef; width: number } | null } } }
-  | { type: "text"; data: { frame: { body: PresentationV5RichText; verticalAlign: "top" | "middle" | "bottom"; padding: Insets; autoFit: "none" | "shrinkText" | "resizeShape" } } }
+  | { type: "text"; data: { slideNumber?: { start: number; end: number }; frame: { body: PresentationV5RichText; verticalAlign: "top" | "middle" | "bottom"; padding: Insets; autoFit: "none" | "shrinkText" | "resizeShape" } } }
   | { type: "image"; data: { assetId: string; originalAssetId: string | null; crop: PresentationV5ImageCrop; flipH: boolean; flipV: boolean; caption: string | null } }
   | { type: "video" | "audio"; data: { assetId: string; posterAssetId: string | null } }
   | { type: "table"; data: { rows: number; columns: number; cells: PresentationV5TableCell[] } }
   | { type: "chart"; data: { spec: PresentationV5ChartSpec } }
   | { type: "connector"; data: { start: ConnectorEndpoint; end: ConnectorEndpoint } }
   | { type: "group"; data: Record<string, never> }
-  | { type: "embed"; data: { source: string; posterAssetId: string | null } }
+  | { type: "embed"; data: { source: string; tooltip?: string; posterAssetId: string | null } }
   | { type: "extension"; data: { namespace: string; version: string; typeId: string; data: Record<string, unknown> } };
+export function presentationAttachmentId(source: string): string | null {
+  return source.startsWith("agentbuff-asset:") ? source.slice("agentbuff-asset:".length) : null;
+}
+
 export interface PresentationV5TableCell { row: number; column: number; rowSpan: number; columnSpan: number; content: PresentationV5RichText; style: { fill: Paint; horizontalAlign: "left" | "center" | "right"; verticalAlign: "top" | "middle" | "bottom" } }
 export type ConnectorEndpoint = { type: "free"; value: { x: number; y: number } } | { type: "node"; value: { nodeId: string; anchor: "top" | "right" | "bottom" | "left" | "center" } };
 export interface Insets { top: number; right: number; bottom: number; left: number }
@@ -143,6 +152,12 @@ function parseSlide(raw: unknown, index: number, layouts: Map<string, Presentati
   const nodes = array(slide.nodes, `slides[${index}].nodes`).map((node, i) => parseNode(node, `${index}:${i}`, assets)); unique(nodes.map((node) => node.id), "node.id");
   const nodeIds = new Set(nodes.map((node) => node.id)); const siblingKeys = new Set<string>();
   for (const node of nodes) {
+    if (node.kind.type === "text" && node.kind.data.slideNumber) {
+      const { start, end } = node.kind.data.slideNumber;
+      if (Array.from(node.kind.data.frame.body.text).slice(start, end).join("") !== String(index + 1)) {
+        throw new Error("幻灯片页码字段与顺序不一致");
+      }
+    }
     if (node.parentId && !nodeIds.has(node.parentId)) throw new Error(`node 引用不存在 parent：${node.parentId}`);
     if (node.layoutPlaceholderId && (!layout || !layout.placeholders.some((item) => item.id === node.layoutPlaceholderId))) throw new Error(`node 引用不存在 layout placeholder：${node.layoutPlaceholderId}`);
     if (node.kind.type === "connector") {
@@ -172,12 +187,42 @@ function parseKind(raw: unknown, name: string, owner: string, assets: Set<string
     case "chart": return { type, data: { spec: parseChartSpec(data, owner) } };
     case "connector": return { type, data: parseConnector(data, owner) };
     case "group": exact(data, [], "group"); return { type, data: {} };
-    case "embed": exact(data, ["source", "posterAssetId"], "embed"); { const posterAssetId = nullable(data.posterAssetId, "embed.posterAssetId", id); if (posterAssetId) requireAsset(owner, posterAssetId, assets); return { type, data: { source: id(data.source, "embed.source"), posterAssetId } }; }
+    case "embed": {
+      exact(data, ["source", "posterAssetId", "tooltip"], "embed");
+      const posterAssetId = nullable(data.posterAssetId, "embed.posterAssetId", id);
+      if (posterAssetId) requireAsset(owner, posterAssetId, assets);
+      const source = id(data.source, "embed.source");
+      const attachment = presentationAttachmentId(source);
+      if (attachment !== null) requireAsset(owner, attachment, assets);
+      const tooltip = data.tooltip;
+      if (tooltip != null && ((!isSlideLink(source) && !webLink(source)) || !validLinkTooltip(tooltip))) throw new Error("embed.tooltip 无效");
+      return { type, data: { source, posterAssetId, ...(tooltip == null ? {} : { tooltip }) } };
+    }
     case "extension": exact(data, ["namespace", "version", "typeId", "data"], "extension"); return { type, data: { namespace: id(data.namespace, "extension.namespace"), version: id(data.version, "extension.version"), typeId: id(data.typeId, "extension.typeId"), data: object(data.data, "extension.data") } };
   }
 }
 function parseShape(value: Record<string, unknown>) { exact(value, ["geometry", "style"], "shape"); const style = object(value.style, "shape.style"); exact(style, ["fill", "stroke"], "shape.style"); const stroke = nullable(style.stroke, "shape.stroke", (raw, name) => { const item = object(raw, name); exact(item, ["color", "width"], name); return { color: parseColor(item.color, `${name}.color`), width: positive(item.width, `${name}.width`) }; }); return { geometry: enumValue(string(value.geometry, "shape.geometry"), ["rectangle", "ellipse", "line", "arrow"] as const, "shape.geometry"), style: { fill: parsePaint(style.fill, "shape.fill"), stroke } }; }
-function parseText(value: Record<string, unknown>) { exact(value, ["frame"], "text"); const frame = object(value.frame, "text.frame"); exact(frame, ["body", "verticalAlign", "padding", "autoFit"], "text.frame"); return { frame: { body: parseRichText(frame.body, "text.frame.body"), verticalAlign: enumValue(optionalString(frame.verticalAlign, "text.frame.verticalAlign", "middle"), ["top", "middle", "bottom"] as const, "text.frame.verticalAlign"), padding: parseInsets(frame.padding, "text.frame.padding"), autoFit: enumValue(optionalString(frame.autoFit, "text.frame.autoFit", "none"), ["none", "shrinkText", "resizeShape"] as const, "text.frame.autoFit") } }; }
+function parseText(value: Record<string, unknown>) {
+  exact(value, ["frame", "slideNumber"], "text");
+  const frame = object(value.frame, "text.frame");
+  exact(frame, ["body", "verticalAlign", "padding", "autoFit"], "text.frame");
+  const body = parseRichText(frame.body, "text.frame.body");
+  let slideNumber;
+  if (value.slideNumber !== undefined && value.slideNumber !== null) {
+    const field = object(value.slideNumber, "text.slideNumber");
+    exact(field, ["start", "end"], "text.slideNumber");
+    const start = integer(field.start, "text.slideNumber.start", 0);
+    const chars = Array.from(body.text);
+    const end = integer(field.end, "text.slideNumber.end", start + 1, chars.length);
+    if (!/^[1-9][0-9]{0,19}$/.test(chars.slice(start, end).join(""))) throw new Error("页码字段必须指向正整数");
+    slideNumber = { start, end };
+  }
+  return { ...(slideNumber ? { slideNumber } : {}), frame: {
+    body, verticalAlign: enumValue(optionalString(frame.verticalAlign, "text.frame.verticalAlign", "middle"), ["top", "middle", "bottom"] as const, "text.frame.verticalAlign"),
+    padding: parseInsets(frame.padding, "text.frame.padding"),
+    autoFit: enumValue(optionalString(frame.autoFit, "text.frame.autoFit", "none"), ["none", "shrinkText", "resizeShape"] as const, "text.frame.autoFit"),
+  } };
+}
 function parseImage(value: Record<string, unknown>, owner: string, assets: Set<string>) { exact(value, ["assetId", "originalAssetId", "crop", "flipH", "flipV", "caption"], "image"); const assetId = id(value.assetId, "image.assetId"); requireAsset(owner, assetId, assets); const originalAssetId = nullable(value.originalAssetId, "image.originalAssetId", id); if (originalAssetId) requireAsset(owner, originalAssetId, assets); return { assetId, originalAssetId, crop: parseCrop(value.crop, "image.crop"), flipH: optionalBoolean(value.flipH, "image.flipH", false), flipV: optionalBoolean(value.flipV, "image.flipV", false), caption: nullable(value.caption, "image.caption", string) }; }
 function parseMedia(value: Record<string, unknown>, owner: string, assets: Set<string>) { exact(value, ["assetId", "posterAssetId"], "media"); const assetId = id(value.assetId, "media.assetId"); requireAsset(owner, assetId, assets); const posterAssetId = nullable(value.posterAssetId, "media.posterAssetId", id); if (posterAssetId) requireAsset(owner, posterAssetId, assets); return { assetId, posterAssetId }; }
 function parseTable(value: Record<string, unknown>, owner: string) { exact(value, ["rows", "columns", "cells"], "table"); const rows = integer(value.rows, "table.rows", 1); const columns = integer(value.columns, "table.columns", 1); const occupied = new Set<string>(); const cells = arrayOrDefault(value.cells, "table.cells").map((raw, index) => { const cell = object(raw, `table.cells[${index}]`); exact(cell, ["row", "column", "rowSpan", "columnSpan", "content", "style"], `table.cells[${index}]`); const row = integer(cell.row, "table.cell.row", 0); const column = integer(cell.column, "table.cell.column", 0); const rowSpan = optionalInteger(cell.rowSpan, "table.cell.rowSpan", 1, 1); const columnSpan = optionalInteger(cell.columnSpan, "table.cell.columnSpan", 1, 1); if (row + rowSpan > rows || column + columnSpan > columns) throw new Error("table cell 范围无效"); for (let y = row; y < row + rowSpan; y += 1) for (let x = column; x < column + columnSpan; x += 1) { const key = `${y}:${x}`; if (occupied.has(key)) throw new Error("table cell 范围重叠"); occupied.add(key); } const style = object(cell.style, "table.cell.style"); exact(style, ["fill", "horizontalAlign", "verticalAlign"], "table.cell.style"); return { row, column, rowSpan, columnSpan, content: parseRichText(cell.content, `table.cells[${index}].content`), style: { fill: parsePaint(style.fill, "table.cell.fill"), horizontalAlign: enumValue(optionalString(style.horizontalAlign, "table.cell.horizontalAlign", "left"), ["left", "center", "right"] as const, "table.cell.horizontalAlign"), verticalAlign: enumValue(optionalString(style.verticalAlign, "table.cell.verticalAlign", "middle"), ["top", "middle", "bottom"] as const, "table.cell.verticalAlign") } }; }); if (occupied.size !== rows * columns) throw new Error(`presentation table ${owner} cells 未覆盖完整网格`); return { rows, columns, cells }; }
@@ -187,7 +232,17 @@ function parseEndpoint(raw: unknown, name: string, owner: string): ConnectorEndp
 function parseSlideBackground(raw: unknown, name: string): PresentationV5SlideBackground { return parsePaint(raw, name); }
 function parseSlideTransition(raw: unknown, name: string): PresentationV5SlideTransition { const transition = object(raw, name); exact(transition, ["kind", "durationMs"], name); return { kind: enumValue(string(transition.kind, `${name}.kind`), ["none", "fade", "push", "wipe"] as const, `${name}.kind`), durationMs: optionalInteger(transition.durationMs, `${name}.durationMs`, 0, 0, 600_000) }; }
 function parseTimeline(raw: unknown, name: string, nodeIds: Set<string>) { const timeline = object(raw, name); exact(timeline, ["entries"], name); const entries = arrayOrDefault(timeline.entries, `${name}.entries`).map((raw, index) => { const entry = object(raw, `${name}.entries[${index}]`); exact(entry, ["id", "targetNodeId", "trigger", "preset", "durationMs", "delayMs", "orderKey"], `${name}.entries[${index}]`); const targetNodeId = id(entry.targetNodeId, "timeline.targetNodeId"); if (!nodeIds.has(targetNodeId)) throw new Error(`timeline 引用不存在 node：${targetNodeId}`); return { id: id(entry.id, "timeline.id"), targetNodeId, trigger: enumValue(string(entry.trigger, "timeline.trigger"), ["onClick", "withPrevious", "afterPrevious"] as const, "timeline.trigger"), preset: enumValue(string(entry.preset, "timeline.preset"), ["appear", "fade", "flyIn", "wipe"] as const, "timeline.preset"), durationMs: optionalInteger(entry.durationMs, "timeline.durationMs", 0, 0, 600_000), delayMs: optionalInteger(entry.delayMs, "timeline.delayMs", 0, 0, 600_000), orderKey: id(entry.orderKey, "timeline.orderKey") }; }); unique(entries.map((entry) => entry.id), "timeline.id"); unique(entries.map((entry) => entry.orderKey), "timeline.orderKey"); return { entries }; }
-function parseRichText(raw: unknown, name: string): PresentationV5RichText { const rich = object(raw, name); exact(rich, ["text", "runs", "paragraphs"], name); const text = string(rich.text, `${name}.text`); const chars = [...text].length; const runs = arrayOrDefault(rich.runs, `${name}.runs`).map((raw, index) => { const run = object(raw, `${name}.runs[${index}]`); exact(run, ["start", "end", "style"], `${name}.runs[${index}]`); const style = object(run.style, `${name}.runs[${index}].style`); exact(style, ["bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "color"], `${name}.runs[${index}].style`); return { start: integer(run.start, "text run start", 0), end: integer(run.end, "text run end", 1), style: { bold: optionalBoolean(style.bold, "text.bold", false), italic: optionalBoolean(style.italic, "text.italic", false), underline: optionalBoolean(style.underline, "text.underline", false), strikethrough: optionalBoolean(style.strikethrough, "text.strikethrough", false), fontFamily: nullable(style.fontFamily, "text.fontFamily", id), fontSize: nullable(style.fontSize, "text.fontSize", (v, n) => bounded(finite(v, n), Number.EPSILON, 512, n)), color: nullable(style.color, "text.color", parseColor) } }; }); if (runs.length) { let expected = 0; for (const run of runs) { if (run.start !== expected || run.start >= run.end || run.end > chars) throw new Error("presentation text runs 区间无效"); expected = run.end; } if (expected !== chars) throw new Error("presentation text runs 未覆盖全文"); } const paragraphs = array(rich.paragraphs, `${name}.paragraphs`).map((raw, index) => { const paragraph = object(raw, `${name}.paragraphs[${index}]`); exact(paragraph, ["start", "end", "alignment", "list", "indentLevel"], `${name}.paragraphs[${index}]`); const list = paragraph.list === null ? null : parsePresentationList(paragraph.list, `${name}.paragraphs[${index}].list`); return { start: integer(paragraph.start, "paragraph start", 0), end: integer(paragraph.end, "paragraph end", 1), alignment: enumValue(string(paragraph.alignment, "paragraph alignment"), ["left", "center", "right", "justify"] as const, "paragraph alignment"), list, indentLevel: integer(paragraph.indentLevel, "paragraph indentLevel", 0, 8) }; }); if (chars === 0 && paragraphs.length) throw new Error("presentation empty text cannot contain paragraphs"); if (chars > 0) { let expected = 0; for (const paragraph of paragraphs) { if (paragraph.start !== expected || paragraph.start >= paragraph.end || paragraph.end > chars) throw new Error("presentation text paragraphs 区间无效"); expected = paragraph.end; } if (expected !== chars) throw new Error("presentation text paragraphs 未覆盖全文"); } return { text, runs, paragraphs }; }
+function parseTextLink(raw: unknown): PresentationV5Link {
+  const value = object(raw, "text.link");
+  exact(value, ["url","tooltip"], "text.link");
+  const url = string(value.url, "text.link.url");
+  if (!isSlideLink(url) && !webLink(url)) throw new Error("text.link.url 无效");
+  if (value.tooltip == null) return { url };
+  if (!validLinkTooltip(value.tooltip)) throw new Error("text.link.tooltip 无效");
+  return { url, tooltip: value.tooltip };
+}
+
+function parseRichText(raw: unknown, name: string): PresentationV5RichText { const rich = object(raw, name); exact(rich, ["text", "runs", "paragraphs"], name); const text = string(rich.text, `${name}.text`); const chars = [...text].length; const runs = arrayOrDefault(rich.runs, `${name}.runs`).map((raw, index) => { const run = object(raw, `${name}.runs[${index}]`); exact(run, ["start", "end", "style"], `${name}.runs[${index}]`); const style = object(run.style, `${name}.runs[${index}].style`); exact(style, ["link", "bold", "italic", "underline", "strikethrough", "fontFamily", "fontSize", "color"], `${name}.runs[${index}].style`); return { start: integer(run.start, "text run start", 0), end: integer(run.end, "text run end", 1), style: { ...(style.link == null ? {} : { link: parseTextLink(style.link) }), bold: optionalBoolean(style.bold, "text.bold", false), italic: optionalBoolean(style.italic, "text.italic", false), underline: optionalBoolean(style.underline, "text.underline", false), strikethrough: optionalBoolean(style.strikethrough, "text.strikethrough", false), fontFamily: nullable(style.fontFamily, "text.fontFamily", id), fontSize: nullable(style.fontSize, "text.fontSize", (v, n) => bounded(finite(v, n), Number.EPSILON, 512, n)), color: nullable(style.color, "text.color", parseColor) } }; }); if (runs.length) { let expected = 0; for (const run of runs) { if (run.start !== expected || run.start >= run.end || run.end > chars) throw new Error("presentation text runs 区间无效"); expected = run.end; } if (expected !== chars) throw new Error("presentation text runs 未覆盖全文"); } const paragraphs = array(rich.paragraphs, `${name}.paragraphs`).map((raw, index) => { const paragraph = object(raw, `${name}.paragraphs[${index}]`); exact(paragraph, ["start", "end", "alignment", "list", "indentLevel"], `${name}.paragraphs[${index}]`); const list = paragraph.list === null ? null : parsePresentationList(paragraph.list, `${name}.paragraphs[${index}].list`); return { start: integer(paragraph.start, "paragraph start", 0), end: integer(paragraph.end, "paragraph end", 1), alignment: enumValue(string(paragraph.alignment, "paragraph alignment"), ["left", "center", "right", "justify"] as const, "paragraph alignment"), list, indentLevel: integer(paragraph.indentLevel, "paragraph indentLevel", 0, 8) }; }); if (chars === 0 && paragraphs.length) throw new Error("presentation empty text cannot contain paragraphs"); if (chars > 0) { let expected = 0; for (const paragraph of paragraphs) { if (paragraph.start !== expected || paragraph.start >= paragraph.end || paragraph.end > chars) throw new Error("presentation text paragraphs 区间无效"); expected = paragraph.end; } if (expected !== chars) throw new Error("presentation text paragraphs 未覆盖全文"); } return { text, runs, paragraphs }; }
 
 function parsePresentationList(raw: unknown, name: string): PresentationV5Paragraph["list"] { const list = object(raw, name); const type = string(list.type, `${name}.type`); if (type === "bullet") { exact(list, ["type"], name); return { type }; } if (type === "ordered") { exact(list, ["type", "startAt"], name); return { type, startAt: integer(list.startAt, `${name}.startAt`, 1) }; } throw new Error(`${name}.type 无效`); }
 function parseTransform(raw: unknown, name: string): PresentationV5Transform { const value = object(raw, name); exact(value, ["x", "y", "width", "height", "rotation"], name); return { x: finite(value.x, `${name}.x`), y: finite(value.y, `${name}.y`), width: positive(value.width, `${name}.width`), height: positive(value.height, `${name}.height`), rotation: optionalNumber(value.rotation, `${name}.rotation`, 0) }; }

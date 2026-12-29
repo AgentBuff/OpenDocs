@@ -2,7 +2,7 @@ import type { BlockCommandContext, BlockRegistry } from "./registry.js";
 import { contentClassName, contentPlaceholder, createBlockRegistry } from "./registry.js";
 import { objectBehavior } from "./behaviors/objectBehavior.js";
 import { tableBehavior } from "./behaviors/tableBehavior.js";
-import { AttachmentBlockRenderer, ContentBlockRenderer, CodeBlockRenderer, DividerBlockRenderer, ImageBlockRenderer, TableBlockRenderer } from "./renderers.js";
+import { AttachmentBlockRenderer, ContentBlockRenderer, CodeBlockRenderer, DividerBlockRenderer, ExtensionBlockRenderer, ImageBlockRenderer, TableBlockRenderer } from "./renderers.js";
 
 export function createEditorBlockRegistry(): BlockRegistry {
   const deleteCommand = {
@@ -55,6 +55,15 @@ export function createEditorBlockRegistry(): BlockRegistry {
       renderer: ImageBlockRenderer,
       className: () => "image",
       placeholder: () => "图片",
+      commands: [deleteCommand],
+      behavior: objectBehavior,
+    },
+    {
+      key: "extension",
+      matches: (block) => block.kind.type === "extension" && block.data.type === "extension",
+      renderer: ExtensionBlockRenderer,
+      className: () => "extension",
+      placeholder: () => "扩展块",
       commands: [deleteCommand],
       behavior: objectBehavior,
     },

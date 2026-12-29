@@ -1,3 +1,4 @@
+import { toInlineStylePatch } from "../inlineFormat.js";
 import type { DocumentCommand, TableBlock } from "@open-office/schema/artifact";
 
 import type { TableSelection } from "./model.js";
@@ -131,33 +132,5 @@ export function tableCommandSelection(
 export function tableTextAttrsToInlinePatch(
   attrs: Record<string, unknown>,
 ): Extract<DocumentCommand, { type: "patchTableCellInlineRange" }>["patch"] | null {
-  const patch: Extract<DocumentCommand, { type: "patchTableCellInlineRange" }>["patch"] = {};
-  for (const [key, value] of Object.entries(attrs)) {
-    switch (key) {
-      case "bold":
-      case "italic":
-      case "underline":
-      case "strikethrough":
-        if (value !== null && typeof value !== "boolean") return null;
-        patch[key] = value;
-        break;
-      case "fontFamily":
-      case "color":
-      case "highlight":
-        if (value !== null && typeof value !== "string") return null;
-        patch[key] = value;
-        break;
-      case "fontSize":
-        if (value !== null && (typeof value !== "number" || !Number.isFinite(value))) return null;
-        patch.fontSize = value;
-        break;
-      case "verticalAlign":
-        if (value !== null && value !== "baseline" && value !== "superscript" && value !== "subscript") return null;
-        patch.verticalAlign = value;
-        break;
-      default:
-        return null;
-    }
-  }
-  return Object.keys(patch).length > 0 ? patch : null;
+  return toInlineStylePatch(attrs, true);
 }
