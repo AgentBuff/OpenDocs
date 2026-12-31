@@ -2,6 +2,7 @@
 //! The journal stores only row/column geometry. Restoring an old grid must
 //! never resurrect grants, deleted comments, or former collaborators.
 mod cut;
+mod regions;
 use super::{point, read, AppError, AppState, GridRange, SpreadsheetCommand};
 use crate::review::SpreadsheetReviewAnchor;
 use oo_spreadsheet::RowPermutation;
@@ -20,6 +21,11 @@ struct Edit {
     sorted: Option<RowPermutation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transfer: Option<cut::Transfer>,
+    // Geometry only. An inverse operation must never restore past grants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    splits: Vec<GridRange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    joins: Vec<GridRange>,
 }
 
 impl Edit {
@@ -58,6 +64,8 @@ impl Edit {
                     band: Some((range.start_column, range.end_column)),
                     sorted: Some(RowPermutation::new()),
                     transfer: None,
+                    splits: vec![],
+                    joins: vec![],
                 })
             }
             ShiftCells {
@@ -89,6 +97,8 @@ impl Edit {
                     band: Some(band),
                     sorted: None,
                     transfer: None,
+                    splits: vec![],
+                    joins: vec![],
                 });
             }
             _ => return None,
@@ -102,10 +112,13 @@ impl Edit {
             band: None,
             sorted: None,
             transfer: None,
+            splits: vec![],
+            joins: vec![],
         })
     }
 
     fn inverse(mut self) -> Self {
+        std::mem::swap(&mut self.splits, &mut self.joins);
         if let Some(transfer) = &mut self.transfer {
             transfer.inverse(&mut self.sheet_id);
         } else if let Some(rows) = self.sorted.take() {
@@ -132,6 +145,17 @@ impl Edit {
     // Inclusive endpoints must round-trip exactly through undo. Never drop
     // a rule or move a discussion onto the next unrelated cell on deletion.
     fn apply(&self, range: &mut GridRange) -> Result<(), AppError> {
+        // A whole-row rule protects *all* columns, including newly inserted
+        // ones at A. Likewise an entire column starts at row 1 forever.
+        // Sorting still checks whether data crosses the other axis.
+        let (first, last, limit) = if self.rows {
+            (range.start_row, range.end_row, 1_048_576)
+        } else {
+            (range.start_column, range.end_column, 16_384)
+        };
+        if self.sorted.is_none() && first == 0 && last == limit - 1 {
+            return Ok(());
+        }
         if let Some((lo, hi)) = self.band {
             let (start, end, last) = if self.rows {
                 (range.start_column, range.end_column, range.end_row)
@@ -166,7 +190,7 @@ impl Edit {
         } else {
             (&mut range.start_column, &mut range.end_column)
         };
-        for address in [first, last] {
+        for address in [&mut *first, &mut *last] {
             if *address < self.at {
                 continue;
             }
@@ -182,13 +206,20 @@ impl Edit {
                 *address -= self.count;
             }
         }
+        // Avoid silently converting a bounded range into an entire axis:
+        // its inverse would then lose the original boundary on undo.
+        if *last >= limit || (*first == 0 && *last == limit - 1) {
+            return Err(AppError::BadRequest(
+                "移动后保护范围超出边界或变为整行整列，请先调整保护范围".into(),
+            ));
+        }
         Ok(())
     }
 }
 
 pub(crate) struct CoordinatePlan {
     edits: String,
-    rules: Option<(i64, String)>,
+    protection: Option<(i64, String, Option<String>)>,
     anchors: Vec<(String, String, String)>,
 }
 
@@ -216,6 +247,64 @@ impl CoordinateEdits {
 }
 
 impl CoordinatePlan {
+    // Translate saved predicates lazily using the same edits as protection/undo.
+    // A view is never allowed to veto another user's structural edit.
+    pub(crate) fn map_filters<'a>(
+        sheet: &str,
+        changes: Vec<(i64, String)>,
+        views: impl Iterator<Item = (i64, &'a mut Option<crate::spreadsheet_filter_views::PersonalSpec>)>,
+    ) -> Result<(), AppError> {
+        let mut history = Vec::new();
+        for (version, raw) in changes {
+            let edits: Vec<Edit> = serde_json::from_str(&raw)
+                .map_err(|_| AppError::Internal("行列变更记录无效".into()))?;
+            for mut edit in edits {
+                if edit.sheet_id == sheet && edit.sorted.is_none() && edit.transfer.is_none() {
+                    // Filter geometry is independent of the current protection rules.
+                    edit.splits.clear();
+                    edit.joins.clear();
+                    history.push((version, edit));
+                }
+            }
+        }
+        for (start, view) in views {
+            let mut path: Vec<&Edit> = vec![];
+            for (version, edit) in &history {
+                if *version <= start {
+                    continue;
+                }
+                if path
+                    .last()
+                    .is_some_and(|last| **last == edit.clone().inverse())
+                {
+                    path.pop();
+                } else {
+                    path.push(edit);
+                }
+            }
+            for edit in path {
+                let Some(spec) = view else { break };
+                let header = spec.range.start_row;
+                if edit.apply(&mut spec.range).is_err()
+                    || (!edit.rows
+                        && spec.columns.iter_mut().map(|c| &mut c.column)
+                            .chain(spec.sort.iter_mut().flat_map(|sort| sort.columns_mut())).any(|column| {
+                            let mut anchor = point(header, *column);
+                            if edit.apply(&mut anchor).is_err() {
+                                return true;
+                            }
+                            *column = anchor.start_column;
+                            false
+                        }))
+                {
+                    *view = None;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn commands(
         state: &AppState,
         user: &crate::auth::CurrentUser,
@@ -305,7 +394,7 @@ impl CoordinatePlan {
         if path.is_empty() {
             return Ok(Some(Self {
                 edits: "[]".into(),
-                rules: None,
+                protection: None,
                 anchors: vec![],
             }));
         }
@@ -315,31 +404,47 @@ impl CoordinatePlan {
     async fn prepare(
         state: &AppState,
         id: &str,
-        edits: Vec<Edit>,
+        mut edits: Vec<Edit>,
     ) -> Result<Option<Self>, AppError> {
         if edits.is_empty() {
             return Ok(None);
         }
         let mut policy = read(state, id).await?;
-        let mut changed = false;
-        for rule in &mut policy.rules {
-            let Some(range) = &mut rule.range else {
-                continue;
-            };
-            let before = *range;
-            for edit in edits
-                .iter()
-                .filter(|e| e.transfer.is_none() && e.sheet_id == rule.sheet_id)
-            {
-                edit.apply(range)?;
+        let mut privacy_moved = false;
+        if policy.has_private() {
+            let collection = crate::collection::result_sheet(state, id).await?;
+            for edit in &edits {
+                if collection.as_ref() == Some(&edit.sheet_id) {
+                    return Err(AppError::BadRequest(
+                        "收集结果工作表的行列由收集表管理".into(),
+                    ));
+                }
+                if edit.band.is_some() || edit.transfer.is_some() {
+                    return Err(AppError::BadRequest(
+                        "隐私填写期间仅支持整行或整列调整".into(),
+                    ));
+                }
+                privacy_moved |= policy.rebase_private_axis(
+                    &edit.sheet_id,
+                    edit.rows,
+                    edit.insert,
+                    edit.at,
+                    edit.count,
+                )?;
             }
-            changed |= *range != before;
+        }
+        let mut changed = false;
+        for edit in &mut edits {
+            changed |= edit.apply_rules(&mut policy.rules)?;
         }
         let encode_error = |e: serde_json::Error| AppError::Internal(e.to_string());
-        let rules = if changed {
+        let protection = if changed || privacy_moved {
             Some((
                 policy.version,
                 serde_json::to_string(&policy.rules).map_err(encode_error)?,
+                privacy_moved
+                    .then(|| super::privacy::encode(&policy.private_columns))
+                    .transpose()?,
             ))
         } else {
             None
@@ -383,7 +488,7 @@ impl CoordinatePlan {
         }
         Ok(Some(Self {
             edits: serde_json::to_string(&edits).map_err(encode_error)?,
-            rules,
+            protection,
             anchors,
         }))
     }
@@ -394,9 +499,9 @@ impl CoordinatePlan {
         id: &str,
         version: i64,
     ) -> Result<bool, sqlx::Error> {
-        if let Some((expected, rules)) = self.rules {
-            let result=sqlx::query("UPDATE spreadsheet_protections SET version=version+1,rules_json=? WHERE artifact_id=? AND version=?")
-                .bind(rules).bind(id).bind(expected).execute(&mut **tx).await?;
+        if let Some((expected, rules, privacy)) = self.protection {
+            let result=sqlx::query("UPDATE spreadsheet_protections SET version=version+1,rules_json=?,privacy_json=COALESCE(?,privacy_json) WHERE artifact_id=? AND version=?")
+                .bind(rules).bind(privacy).bind(id).bind(expected).execute(&mut **tx).await?;
             if result.rows_affected() != 1 {
                 return Ok(false);
             }
@@ -438,6 +543,8 @@ mod tests {
                             band: None,
                             sorted: None,
                             transfer: None,
+                            splits: vec![],
+                            joins: vec![],
                         };
                         for first in 0..8 {
                             for last in first..8 {

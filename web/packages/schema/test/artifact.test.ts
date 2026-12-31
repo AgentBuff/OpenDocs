@@ -1044,6 +1044,18 @@ function defaultBlockPresentation() {
 }
 
 
+it("validates sparse widths and visibility at the snapshot boundary", () => {
+  const entry = {column: 3, width: 144, hidden: true};
+  const read = (...columnLayout: unknown[]) => parseSnapshot({protocolVersion:1, artifact:{
+    format:"open-office-artifact",schemaVersion:CURRENT_SCHEMA_VERSION,artifactId:"sheet",revision:0,kind:"spreadsheet",
+    payload:{kind:"spreadsheet",data:{metadata:{},sheets:[{id:"s",name:"Sheet",cells:[],metadata:{columnCount:5,columnLayout}}]}}
+  }});
+  expect(read(entry)).toMatchObject({artifact:{payload:{data:{sheets:[{metadata:{columnLayout:[entry]}}]}}}});
+  expect(() => read(entry,entry)).toThrow("columnLayout");
+  for (const patch of [{column:5},{column:-1},{width:0},{width:1786},{width:2.5},{hidden:"false"},{unknown:1}])
+    expect(() => read({...entry,...patch})).toThrow("columnLayout");
+});
+
 it("validates sparse row layout at the snapshot boundary", () => {
   const snapshot = { protocolVersion: 1, artifact: { format: "open-office-artifact", schemaVersion: CURRENT_SCHEMA_VERSION, artifactId: "sheet", revision: 0, kind: "spreadsheet", payload: { kind: "spreadsheet", data: { metadata: {}, sheets: [{ id: "s", name: "Sheet", cells: [], metadata: { rowLayout: [{ row: 2, height: 42, hidden: true }] } }] } } } };
   expect(() => parseSnapshot(snapshot)).not.toThrow();
@@ -1066,4 +1078,101 @@ it("rejects unknown section starts and columns at the snapshot boundary", () => 
   expect(() => parseSnapshot(snapshot)).toThrow();
   Object.assign(section, { breakType: "evenPage", columns: "invalid" });
   expect(() => parseSnapshot(snapshot)).toThrow();
+});
+
+it("parses expanded spreadsheet filters, validations, optionColors, and outline groups on v36", () => {
+  const snapshot = {
+    protocolVersion: 1,
+    artifact: {
+      format: "open-office-artifact",
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      artifactId: "sheet-data-parity",
+      revision: 1,
+      kind: "spreadsheet",
+      payload: {
+        kind: "spreadsheet",
+        data: {
+          metadata: { activeSheetId: "s1", calculationMode: "automatic", namedRanges: [] },
+          sheets: [{
+            id: "s1",
+            name: "数据表",
+            cells: [],
+            metadata: {
+              visibility: "visible",
+              rowCount: 100,
+              columnCount: 20,
+              freeze: { rows: 1, columns: 0 },
+              rowGroups: [
+                { start: 1, end: 10 },
+                { start: 2, end: 5, collapsed: true },
+              ],
+              columnGroups: [{ start: 1, end: 3, collapsed: true }],
+              autoFilter: {
+                range: { startRow: 0, startColumn: 0, endRow: 20, endColumn: 5 },
+                columns: [
+                  { column: 0, predicate: { type: "notContains", value: "草稿" } },
+                  { column: 1, predicate: { type: "between", value: { min: 10, max: 50 } } },
+                  { column: 2, predicate: { type: "isNotBlank" } },
+                  { column: 3, predicate: { type: "fillColor", value: "#ffee00" } },
+                  { column: 4, predicate: { type: "fontColor", value: null } },
+                ],
+              },
+              sort: null,
+              conditionalFormats: [],
+              dataValidations: [
+                {
+                  id: "dv-range",
+                  range: { startRow: 1, startColumn: 0, endRow: 20, endColumn: 0 },
+                  kind: { type: "listRange", value: "=Sheet2!A1:A10" },
+                  allowBlank: true,
+                  multiple: true,
+                  optionColors: { "高": "#ff4d4f", "中": "#faad14" },
+                  errorMessage: null,
+                },
+                {
+                  id: "dv-len",
+                  range: { startRow: 1, startColumn: 1, endRow: 20, endColumn: 1 },
+                  kind: { type: "textLength", value: { min: 2, max: 12, operator: "between" } },
+                  allowBlank: true,
+                  errorMessage: null,
+                },
+                {
+                  id: "dv-op",
+                  range: { startRow: 1, startColumn: 2, endRow: 20, endColumn: 2 },
+                  kind: { type: "wholeNumber", value: { min: 1, max: 1, operator: "greaterThanOrEqual" } },
+                  allowBlank: false,
+                  errorMessage: "至少为 1",
+                },
+                {
+                  id: "dv-unique",
+                  range: { startRow: 1, startColumn: 3, endRow: 20, endColumn: 3 },
+                  kind: { type: "unique" },
+                  allowBlank: true,
+                  errorMessage: "不允许重复",
+                },
+              ],
+              mergedRanges: [],
+              media: [],
+            },
+          }],
+        },
+      },
+    },
+  };
+  const parsed = parseSnapshot(snapshot);
+  expect(parsed.artifact.payload.kind).toBe("spreadsheet");
+  if (parsed.artifact.payload.kind !== "spreadsheet") throw new Error("expected spreadsheet");
+  const meta = parsed.artifact.payload.data.sheets[0]!.metadata;
+  expect(meta.rowGroups).toEqual([{ start: 1, end: 10 }, { start: 2, end: 5, collapsed: true }]);
+  expect(meta.columnGroups).toEqual([{ start: 1, end: 3, collapsed: true }]);
+  expect(meta.dataValidations[0]!.optionColors).toEqual({ "高": "#ff4d4f", "中": "#faad14" });
+  expect(meta.dataValidations[3]!.kind).toEqual({ type: "unique" });
+
+  // Partial overlap in rowGroups is rejected.
+  const overlapping = JSON.parse(JSON.stringify(snapshot));
+  overlapping.artifact.payload.data.sheets[0].metadata.rowGroups = [
+    { start: 1, end: 5 },
+    { start: 3, end: 8 },
+  ];
+  expect(() => parseSnapshot(overlapping)).toThrow();
 });

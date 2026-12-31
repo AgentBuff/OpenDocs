@@ -152,34 +152,40 @@ test("无空格的加减、科学计数法、括号和错误恢复", async ({ pa
 
 test("筛选条件按文本和公式计算值生效，清除后恢复每一行", async ({ page, sheet }) => {
   const { write, cell, select, commit } = sheet;
-  for (const [row,value] of ["杭州站","=2+3","10","15"].entries()) await write(value,row);
-  await select(0,0,3,0);
+  await write("站点与金额",0);
+  for (const [row,value] of ["杭州站","=2+3","10","15"].entries()) await write(value,row+1);
+  await select(0,0,4,0);
   const button = await tab(page,"数据");
-  const bar = page.getByRole("toolbar",{name:"数据"});
-  const active = await commit(() => button("启用筛选").click());
-  expect(active.metadata.autoFilter?.range).toEqual({startRow:0,startColumn:0,endRow:3,endColumn:0});
+  const active = await commit(() => button("筛选").click());
+  expect(active.metadata.autoFilter?.range).toEqual({startRow:0,startColumn:0,endRow:4,endColumn:0});
   for (const [condition, input, type, visible] of [
     ["等于","5","equals",1],["小于","9","lessThan",1],["大于","10","greaterThan",3],["包含","杭州","contains",0],
   ] as const) {
-    await bar.getByRole("combobox",{ name:"筛选条件" }).click();
-    await page.getByRole("option",{ name:condition,exact:true }).click();
-    await bar.getByLabel("筛选值").fill(input);
-    const saved = await commit(() => button("应用筛选").click());
+    await button("筛选选项").click();
+    await item(page,"按条件筛选当前列…").click();
+    const menu = page.getByRole("dialog",{ name:"筛选 A 列" });
+    await expect(menu.getByRole("tab",{ name:"按条件筛选", exact:true })).toHaveAttribute("aria-selected","true");
+    await menu.getByLabel("筛选条件").selectOption(type);
+    await menu.getByLabel("条件值").fill(input);
+    const saved = await commit(() => menu.getByRole("button",{ name:"确定", exact:true }).click());
     expect(saved.metadata.autoFilter?.columns[0].predicate).toEqual({ type, value:type==="contains"?input:Number(input) });
-    for (let r=0;r<4;r++) await expect(cell(r),condition+" "+r).toHaveCount(r===visible ? 1:0);
-    await commit(() => button("清除（A 列）").click());
-    for (let r=0;r<4;r++) await expect(cell(r)).toBeVisible();
-    mark("数据 · 筛选条件",condition);
+    await expect(cell(0)).toContainText("站点与金额");
+    await expect(page.getByRole("button",{name:"筛选 A 列",exact:true})).toBeVisible();
+    for (let r=0;r<4;r++) await expect(cell(r+1),condition+" "+r).toHaveCount(r===visible ? 1:0);
+    await button("筛选选项").click();
+    await commit(() => item(page,"清除当前列筛选").click());
+    for (let r=0;r<5;r++) await expect(cell(r)).toBeVisible();
+    mark("数据 · 筛选选项","按条件筛选当前列…","清除当前列筛选");
   }
-  expect((await commit(() => button("关闭筛选").click())).metadata.autoFilter).toBeNull();
-  mark("数据","启用筛选");
+  expect((await commit(() => button("筛选").click())).metadata.autoFilter).toBeNull();
+  mark("数据","筛选","筛选选项");
 });
 
 for (const [label,type,min,max,bad,good] of [
   ["列表（逗号分隔）","list","甲，乙","","丙","乙"],
   ["整数范围","wholeNumber","1","10","7.5","=2+2"],
   ["小数范围","decimal","0.5","2.5","文本","2.5"],
-  ["日期序列范围","date","46000","47000","不是日期","46000"],
+  ["日期序列范围","date","2025-12-09","2028-09-04","不是日期","46000"],
   ["自定义公式","customFormula","=B1>$A1","","5","8"],
 ] as const) {
   test("数据验证拒绝无效输入，保留合法值 · "+label, async ({ sheet, page }) => {
@@ -188,14 +194,24 @@ for (const [label,type,min,max,bad,good] of [
     await write("6",1);
     await select(0,1,1,1);
     const button = await tab(page,"数据");
-    const bar = page.getByRole("toolbar",{name:"数据"});
-    await bar.getByRole("combobox",{ name:"验证类型" }).click();
-    await page.getByRole("option",{ name:label,exact:true }).click();
-    await bar.getByLabel(type==="customFormula"?"验证公式":type==="list"?"允许值":"最小值").fill(min);
-    if(max) await bar.getByLabel("最大值").fill(max);
-    await bar.getByLabel("允许空白").uncheck();
-    await bar.getByLabel("错误提示").fill("请重新填写 "+label);
-    const applied = await commit(() => button("应用验证").click());
+    await button("数据验证").click();
+    await item(page,"新建 / 编辑数据验证…").click();
+    const dialog = page.getByRole("dialog",{ name:"数据验证", exact:true });
+    await dialog.getByLabel("验证规则").selectOption(type);
+    if (type === "list") {
+      await dialog.getByLabel("下拉选项",{ exact:true }).fill(min);
+    } else if (type === "customFormula") {
+      await dialog.getByLabel("验证公式").fill(min);
+    } else if (type === "date") {
+      await dialog.getByLabel("开始日期").fill(min);
+      await dialog.getByLabel("结束日期").fill(max);
+    } else {
+      await dialog.getByLabel("最小值").fill(min);
+      if (max) await dialog.getByLabel("最大值").fill(max);
+    }
+    await dialog.getByLabel("允许空白").uncheck();
+    await dialog.getByLabel("错误提示").fill("请重新填写 "+label);
+    const applied = await commit(() => dialog.getByRole("button",{ name:"应用验证", exact:true }).click());
     const rule = applied.metadata.dataValidations[0];
     expect(rule).toMatchObject({kind:{type},allowBlank:false,range:{startRow:0,startColumn:1,endRow:1,endColumn:1}});
     const old = await read();
@@ -210,9 +226,8 @@ for (const [label,type,min,max,bad,good] of [
     await page.reload();
     await expect(cell(1,1)).toHaveText(good.startsWith("=")?"4":good);
     expect((await read()).sheet.metadata.dataValidations[0]).toEqual(rule);
-    mark("数据 · 验证类型",label);
-    mark("数据","允许空白");
-    if(type==="list") mark("数据","允许值");
+    mark("数据","数据验证");
+    mark("数据 · 数据验证","新建 / 编辑数据验证…");
   });
 }
 
@@ -222,7 +237,12 @@ for (const tool of ["数据","效率工具"]) {
     for(const [row,value] of ["字段,额度","甲,11","甲,11","乙,22"].entries()) await write(value,row);
     const action = await tab(page,tool);
     const run = (name:string, submit:string) => commit(async () => {
-      await action(name).click();
+      if (tool === "数据" && name === "删除重复项") {
+        await action("重复项").click();
+        await item(page,"删除重复项…").click();
+      } else {
+        await action(name).click();
+      }
       await page.getByRole("dialog",{name,exact:true}).getByRole("button",{name:submit}).click();
     });
     await select(0,0,3,0);
@@ -233,17 +253,22 @@ for (const tool of ["数据","效率工具"]) {
     await run("删除重复项","删除重复行");
     await expect(cell(2)).toHaveText("乙");
     await expect(cell(3)).toHaveText("");
-    await tab(page,"开始");
-    await select(0,0,2,1);
-    await button("复制").click();
-    await expect(button("粘贴")).toBeEnabled();
-    await cell(5,1).click();
-    await tab(page,tool);
-    await commit(() => action("转置粘贴").click());
-    for (const [i,text] of ["字段","甲","乙","额度","11","22"].entries()) {
-      await expect(cell(5+Math.floor(i/3),1+i%3)).toHaveText(text);
+    if (tool === "效率工具") {
+      await tab(page,"开始");
+      await select(0,0,2,1);
+      await button("复制").click();
+      await expect(button("粘贴")).toBeEnabled();
+      await cell(5,1).click();
+      await tab(page,tool);
+      await commit(() => action("转置粘贴").click());
+      for (const [i,text] of ["字段","甲","乙","额度","11","22"].entries()) {
+        await expect(cell(5+Math.floor(i/3),1+i%3)).toHaveText(text);
+      }
+      mark(tool,"分列","删除重复项","转置粘贴");
+    } else {
+      mark(tool,"分列","重复项");
+      mark("数据 · 重复项","删除重复项…");
     }
-    mark(tool,"分列","删除重复项","转置粘贴");
   });
 }
 

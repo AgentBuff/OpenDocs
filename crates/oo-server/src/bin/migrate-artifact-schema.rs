@@ -18,9 +18,10 @@ use oo_schema::{
     migrate_artifact_v27_to_v28, migrate_artifact_v28_to_v29, migrate_artifact_v29_to_v30,
     migrate_artifact_v2_to_v3, migrate_artifact_v30_to_v31, migrate_artifact_v31_to_v32,
     migrate_artifact_v32_to_v33, migrate_artifact_v33_to_v34, migrate_artifact_v34_to_v35,
-    migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5, migrate_artifact_v5_to_v6,
-    migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8, migrate_artifact_v8_to_v9,
-    migrate_artifact_v9_to_v10, ArtifactEnvelope, CURRENT_SCHEMA_VERSION,
+    migrate_artifact_v35_to_v36, migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5,
+    migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8,
+    migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10, ArtifactEnvelope,
+    CURRENT_SCHEMA_VERSION,
 };
 use oo_server::db;
 use oo_server::store::{checksum, BlobStore, LocalFsStore};
@@ -116,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(23) => migrate_artifact_v23_to_v24(raw),
             Some(24) => migrate_artifact_v24_to_v25(raw),
             Some(25) => migrate_artifact_v25_to_v26(raw),
+            Some(35) => migrate_artifact_v35_to_v36(raw),
             Some(34) => migrate_artifact_v34_to_v35(raw),
             Some(33) => migrate_artifact_v33_to_v34(raw),
             Some(32) => migrate_artifact_v32_to_v33(raw),
@@ -233,21 +235,24 @@ async fn apply_snapshot_migration(
         }
     }
     let bytes = serde_json::to_vec_pretty(artifact)?;
-    let backup_path = backup_root.join(snapshot_key);
-    if let Some(parent) = backup_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    // Successive schema upgrades may touch the same immutable revision. Keep the initial
-    // backup at its documented path and retain each subsequent input by its digest.
-    let backup_path = match tokio::fs::read(&backup_path).await {
+    // Use the same authenticated storage as live blobs, including temporary writes.
+    // Preserve the oldest backup, and keep later originals separately by digest.
+    let backups = LocalFsStore::new(backup_root).await?;
+    let key = match backups.get(snapshot_key).await {
         Ok(previous) if previous != original => {
-            backup_path.with_extension(format!("{}.json", checksum(original)))
+            format!(
+                "{}.{}.json",
+                snapshot_key.trim_end_matches(".json"),
+                checksum(original)
+            )
         }
-        Ok(_) => backup_path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => backup_path,
+        Ok(_) | Err(oo_server::store::StoreError::NotFound(_)) => snapshot_key.to_owned(),
         Err(error) => return Err(error.into()),
     };
-    tokio::fs::write(backup_path, original).await?;
+    backups.put(&key, original).await?;
+    if backups.get(&key).await? != original {
+        return Err("迁移备份回读不一致".into());
+    }
     store.put(snapshot_key, &bytes).await?;
     if let Some(pool) = pool.filter(|_| tracked_artifact) {
         if let Err(error) = db::register_blob_integrity(

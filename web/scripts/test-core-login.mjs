@@ -88,7 +88,7 @@ test("real Core H2 login, SSO, persistence and sign-out", { timeout: 140000 }, a
     configFile: false, envDir: false, root: join(project, "web/apps/editor"), build: { outDir },
     preview: { port: 5174, strictPort: true, host, proxy: { "/api": { target: api, changeOrigin: true } } },
   });
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.CHROME_EXE });
   const context = await browser.newContext({ serviceWorkers: "block", locale: "zh-CN" });
   await context.route("**/*", route => {
     const url = new URL(route.request().url());

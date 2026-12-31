@@ -21,6 +21,10 @@ import {
   setCellFormulaCommand,
   setCellStyleCommand,
   setSheetMetadataCommand,
+  groupAxisCommand,
+  ungroupAxisCommand,
+  setAxisGroupCollapsedCommand,
+  setOutlineLevelCommand,
 } from "../src/commands.js";
 import type { CellStyle } from "@open-office/schema/artifact";
 
@@ -142,5 +146,24 @@ describe("spreadsheet semantic commands", () => {
       "s2",
       { startRow: 1, startColumn: 0, endRow: 10_000, endColumn: 0 },
     ).typeId).toBe("spreadsheet.fillRange");
+  });
+
+  it("builds canonical outline grouping commands", () => {
+    expect(groupAxisCommand("s1", "row", 1, 5)).toEqual({
+      typeId: "spreadsheet.groupAxis",
+      payload: { type: "groupAxis", sheetId: "s1", axis: "row", start: 1, end: 5 },
+    });
+    expect(ungroupAxisCommand("s1", "column", 2, 4)).toEqual({
+      typeId: "spreadsheet.ungroupAxis",
+      payload: { type: "ungroupAxis", sheetId: "s1", axis: "column", start: 2, end: 4 },
+    });
+    expect(setAxisGroupCollapsedCommand("s1", "row", 1, 5, true)).toEqual({
+      typeId: "spreadsheet.setAxisGroupCollapsed",
+      payload: { type: "setAxisGroupCollapsed", sheetId: "s1", axis: "row", start: 1, end: 5, collapsed: true },
+    });
+    expect(setOutlineLevelCommand("s1", "both", 0)).toEqual({
+      typeId: "spreadsheet.setOutlineLevel",
+      payload: { type: "setOutlineLevel", sheetId: "s1", axis: "both", maxExpandedLevel: 0 },
+    });
   });
 });

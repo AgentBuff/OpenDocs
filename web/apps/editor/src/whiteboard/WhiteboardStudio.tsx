@@ -93,7 +93,7 @@ import { DocumentSharePanel } from "../chrome/DocumentSharePanel.js";
 import { useWhiteboardReviews, WhiteboardReviews } from "./WhiteboardReviews.js";
 import { useWhiteboardClipboard } from "./useWhiteboardClipboard.js";
 import {
-  beginPaletteDrag, defaultPlacement, drawPlacement, imageSize, paletteMime, PlacementPreview, shapeStyle,
+  beginPaletteDrag, defaultPlacement, drawPlacement, imageSize, paletteMime, PlacementPreview, shapeDrawHint, shapeStyle,
   type PaletteItem, type Placement,
 } from "./whiteboardPlacement.js";
 import "./whiteboard.css";
@@ -130,7 +130,7 @@ type EraseGesture = {
 
 type DragGesture =
   | EraseGesture
-  | { kind: "shape"; pointerId: number; start: PathPoint; preset: ShapePreset }
+  | { kind: "shape"; pointerId: number; start: PathPoint; current: PathPoint; preset: ShapePreset }
   | {
       kind: "pan";
       pointerId: number;
@@ -256,12 +256,14 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
   const [copiedStyle, setCopiedStyle] = useState<Record<string, unknown> | null>(null);
 
   // Gesture previews
+  const studioRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [cardDialog, setCardDialog] = useState<CardDialogState | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const gestureRef = useRef<DragGesture | null>(null);
+  const suppressCtxMenuRef = useRef(false);
   const paletteItem = useRef<PaletteItem | null>(null);
   const [placement, setPlacement] = useState<Placement | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -1108,6 +1110,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
       reviews.show({ kind: "list" });
       return;
     }
+    cancelGesture();
     reviews.show(null);
     setSelectedIds([]);
     setTool("comment");
@@ -1134,6 +1137,13 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
   };
 
   const handleCanvasPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    suppressCtxMenuRef.current = false;
+    if (event.button === 2 && gestureRef.current?.kind === "shape") {
+      event.preventDefault();
+      suppressCtxMenuRef.current = true;
+      cancelGesture();
+      return;
+    }
     setCtxMenu(null);
     if (editingId) void commitInlineEdit();
     const isMiddle = event.button === 1;
@@ -1204,10 +1214,11 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
     }
 
     if (tool === "shape") {
+      if (shapeMenuOpen || gestureRef.current || !event.isPrimary || !can("whiteboard.addElement")) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
       const preset = SHAPE_PRESETS.find(p => p.kind === activeShape) ?? SHAPE_PRESETS[0]!;
-      gestureRef.current = { kind: "shape", pointerId: event.pointerId, start: world, preset };
+      gestureRef.current = { kind: "shape", pointerId: event.pointerId, start: world, current: world, preset };
       return;
     }
 
@@ -1341,7 +1352,13 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
       return;
     }
     if (g.kind === "shape") {
-      setPlacement(drawPlacement(g.preset, g.start, screenToWorld(event.clientX, event.clientY), camera.scale, event.shiftKey));
+      if (event.button === 2 || (event.buttons & 2) !== 0) {
+        suppressCtxMenuRef.current = true;
+        cancelGesture();
+        return;
+      }
+      g.current = screenToWorld(event.clientX, event.clientY);
+      setPlacement(drawPlacement(g.preset, g.start, g.current, camera.scale, event.shiftKey));
       return;
     }
 
@@ -1451,6 +1468,23 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
     setDraftPath(null);
     setErasePreview(undefined);
     setDraftConnector(null);
+  };
+
+  const switchTool = (nextTool: WhiteboardTool) => {
+    cancelGesture();
+    setTool(nextTool);
+  };
+
+  const enterShapeTool = (kind?: WhiteboardShapeKind) => {
+    suppressCtxMenuRef.current = false;
+    cancelGesture();
+    if (editingId) void commitInlineEdit();
+    setCtxMenu(null);
+    setShapeMenuOpen(false);
+    setSelectedIds([]);
+    if (kind) setActiveShape(kind);
+    setTool("shape");
+    studioRef.current?.focus({ preventScroll: true });
   };
 
   const handleCanvasPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1616,16 +1650,25 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
 
   // ---- Keyboard Shortcuts ----
   const keyHandlerRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  const shiftPreviewRef = useRef<(shiftKey: boolean) => void>(() => {});
+  shiftPreviewRef.current = (shiftKey: boolean) => {
+    const g = gestureRef.current;
+    if (g?.kind === "shape") {
+      setPlacement(drawPlacement(g.preset, g.start, g.current, camera.scale, shiftKey));
+    }
+  };
   useEffect(() => {
     if (presentFrameId !== null) return;
     const down = (e: KeyboardEvent) => {
       if (e.code === "Space" && !(e.target instanceof HTMLElement && e.target.closest("input, textarea, select"))) {
         setSpacePressed(true);
       }
+      if (e.key === "Shift" && !e.repeat) shiftPreviewRef.current(true);
       keyHandlerRef.current(e);
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === "Space") setSpacePressed(false);
+      if (e.key === "Shift") shiftPreviewRef.current(false);
     };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
@@ -1786,26 +1829,31 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
 
     // Single-letter Tencent Docs tool shortcuts
     if (!mod && !event.altKey) {
-      if (lower === "v") setTool("select");
-      else if (lower === "h") setTool("hand");
-      else if (lower === "f") setTool("frame");
-      else if (lower === "t") setTool("text");
-      else if (lower === "n") setTool("sticky");
-      else if (lower === "s") setTool("shape");
-      else if (lower === "r") { setActiveShape("rectangle"); setTool("shape"); }
-      else if (lower === "o") { setActiveShape("ellipse"); setTool("shape"); }
-      else if (lower === "l") setTool("connector");
-      else if (lower === "p") setTool("pen");
-      else if (lower === "e") setTool("eraser");
+      if (lower === "v") switchTool("select");
+      else if (lower === "h") switchTool("hand");
+      else if (lower === "f") switchTool("frame");
+      else if (lower === "t") switchTool("text");
+      else if (lower === "n") switchTool("sticky");
+      else if (lower === "s") enterShapeTool();
+      else if (lower === "r") enterShapeTool("rectangle");
+      else if (lower === "o") enterShapeTool("ellipse");
+      else if (lower === "l") switchTool("connector");
+      else if (lower === "p") switchTool("pen");
+      else if (lower === "e") switchTool("eraser");
       else if (lower === "c") startComment();
       else if (lower === "i") imageInputRef.current?.click();
       else if (lower === "m") setTemplatesModal({ open: true, tab: "all" });
     }
   };
 
+  const activeShapePreset = useMemo(
+    () => SHAPE_PRESETS.find((p) => p.kind === activeShape) ?? SHAPE_PRESETS[0]!,
+    [activeShape],
+  );
+
   // Screen position for floating Context Property Bar above selection
   const propertyBarPos = useMemo(() => {
-    if (selectedElements.length === 0 || presentFrameId !== null || tool === "eraser" || tool === "pen") return null;
+    if (selectedElements.length === 0 || presentFrameId !== null || tool === "eraser" || tool === "pen" || tool === "shape") return null;
     const rect = canvasRef.current?.getBoundingClientRect();
     let minX = Infinity;
     let maxX = -Infinity;
@@ -1871,6 +1919,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
   return (
     <CardTargets elements={elements}>
     <main
+      ref={studioRef}
       className="wb-studio"
       aria-label="白板编辑器"
       tabIndex={-1}
@@ -2131,6 +2180,21 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
           void addElementAt("whiteboard.text", 240, 64, { text: "", fontSize: 18, color: "#1d2129", align: "left" }, world, true);
         }}
         onContextMenu={(event) => {
+          if (suppressCtxMenuRef.current) {
+            suppressCtxMenuRef.current = false;
+            event.preventDefault();
+            return;
+          }
+          if (gestureRef.current?.kind === "shape") {
+            event.preventDefault();
+            cancelGesture();
+            return;
+          }
+          if (tool === "shape") {
+            event.preventDefault();
+            setTool("select");
+            return;
+          }
           if (event.target === event.currentTarget) {
             event.preventDefault();
             setCtxMenu({ x: event.clientX, y: event.clientY, elementId: null });
@@ -2138,6 +2202,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
         }}
       >
         {uploading && <div className="wb-loading" role="status">正在上传文件…</div>}
+        {tool === "shape" && <div className="wb-topic-hint" role="status">{shapeDrawHint(activeShapePreset, placement)}</div>}
         {tool === "customFrame" && <div className="wb-topic-hint" role="status">{frameSize.width} × {frameSize.height} · 单击放置分区，Esc 取消</div>}
         {tool === "topic" && <div className="wb-topic-hint" role="status">单击画布创建中心主题 · Tab 添加子节点 · Enter 添加同级节点</div>}
 
@@ -2317,10 +2382,10 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
 
         {/* ==================== Left Floating Vertical Tool Dock (Tencent Docs Layout) ==================== */}
           <aside style={dockCollapsed?{display:"none"}:undefined} className="wb-dock" role="toolbar" aria-label="白板绘制工具栏" onPointerDown={(e) => e.stopPropagation()}>
-            <DockButton active={tool === "select"} label="指针选择 (V)" onClick={() => setTool("select")}>
+            <DockButton active={tool === "select"} label="指针选择 (V)" onClick={() => switchTool("select")}>
               <svg viewBox="0 0 20 20"><path d="M5 3.5 15.5 10 10.5 11.4 8.5 16.5Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /></svg>
             </DockButton>
-            <DockButton active={tool === "hand"} label="抓手拖动 (H)" onClick={() => setTool("hand")}>
+            <DockButton active={tool === "hand"} label="抓手拖动 (H)" onClick={() => switchTool("hand")}>
               <svg viewBox="0 0 20 20"><path d="M7 10V5.5a1 1 0 1 1 2 0V9m0-4.5a1 1 0 1 1 2 0V9m0-3.5a1 1 0 1 1 2 0V10m0-2.5a1 1 0 1 1 2 0v4.5a5 5 0 0 1-5 5H9a4 4 0 0 1-3.5-2.1L4 12a1.1 1.1 0 0 1 1.8-1.2L7 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </DockButton>
 
@@ -2348,18 +2413,18 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                     </button>
                   ))}
                   <button type="button" role="menuitem" onClick={() => {
-                    setFrameMenuOpen(false); setTool("select"); setFrameDialog(true);
+                    setFrameMenuOpen(false); switchTool("select"); setFrameDialog(true);
                   }}>自定义尺寸…</button>
                 </div>
               }
             >
-              <DockButton active={tool === "frame"} label="分区 (F)" onClick={() => setTool("frame")}>
+              <DockButton active={tool === "frame"} label="分区 (F)" onClick={() => switchTool("frame")}>
                 <svg viewBox="0 0 20 20"><path d="M6 3v14M14 3v14M3 6h14M3 14h14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
               </DockButton>
             </Popover>
 
             {/* Text */}
-            <DockButton active={tool === "text"} label="文本 (T)" onClick={() => setTool("text")}>
+            <DockButton active={tool === "text"} label="文本 (T)" onClick={() => switchTool("text")}>
               <svg viewBox="0 0 20 20"><path d="M4.5 5.5V4h11v1.5M10 4v12M7.5 16h5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </DockButton>
 
@@ -2382,10 +2447,9 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                         style={{ background: c.hex }}
                         onClick={() => {
                           setActiveStickyColor(c.hex);
-                          setTool("sticky");
                           setStickyMenuOpen(false);
                           void addElementAt("whiteboard.sticky", 200, 170, { text: "", fill: c.hex, color: "#1d2129", fontSize: 15 }, undefined, true);
-                          setTool("select");
+                          switchTool("select");
                         }}
                       />
                     ))}
@@ -2393,7 +2457,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                 </div>
               }
             >
-              <DockButton active={tool === "sticky"} label="便签 (N)" onClick={() => setTool("sticky")}>
+              <DockButton active={tool === "sticky"} label="便签 (N)" onClick={() => switchTool("sticky")}>
                 <svg viewBox="0 0 20 20"><path d="M4 4h12v8l-4 4H4Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /><path d="M12 16v-4h4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>
               </DockButton>
             </Popover>
@@ -2410,16 +2474,11 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                     paletteItem.current = preset ? { preset } : null;
                     if (!preset) setPlacement(null);
                   }}
-                  onChoose={(preset, draw) => {
-                    if (!draw) { placeItem({ preset }, undefined, true); return; }
-                    setActiveShape(preset.kind);
-                    setShapeMenuOpen(false);
-                    setTool("shape");
-                  }}
+                  onChoose={preset => enterShapeTool(preset.kind)}
                 />
               }
             >
-              <DockButton active={tool === "shape"} label="图形 (S)" onClick={() => setTool("shape")}>
+              <DockButton active={tool === "shape" || shapeMenuOpen} label="图形 (S)">
                 <svg viewBox="0 0 20 20"><circle cx="7.5" cy="7.5" r="3.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><rect x="9.5" y="9.5" width="7" height="7" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg>
               </DockButton>
             </Popover>
@@ -2440,7 +2499,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                       className={activeConnectorRouting === mode ? "is-active" : ""}
                       onClick={() => {
                         setActiveConnectorRouting(mode);
-                        setTool("connector");
+                        switchTool("connector");
                         setConnectorMenuOpen(false);
                       }}
                     >
@@ -2450,7 +2509,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                 </div>
               }
             >
-              <DockButton active={tool === "connector"} label="连线 (L)" onClick={() => setTool("connector")}>
+              <DockButton active={tool === "connector"} label="连线 (L)" onClick={() => switchTool("connector")}>
                 <svg viewBox="0 0 20 20"><path d="M4 16 15.5 4.5M10.5 4.5h5v5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
               </DockButton>
             </Popover>
@@ -2464,8 +2523,8 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                 <div className="wb-popover-panel" aria-label="画笔设置">
                   <div className="wb-popover-title">自由画笔 (P)</div>
                   <div className="wb-pen-modes">
-                    <button type="button" className={penMode === "pen" ? "is-active" : ""} onClick={() => { setPenMode("pen"); setTool("pen"); }}>马克笔</button>
-                    <button type="button" className={penMode === "highlighter" ? "is-active" : ""} onClick={() => { setPenMode("highlighter"); setTool("pen"); }}>荧光笔</button>
+                    <button type="button" className={penMode === "pen" ? "is-active" : ""} onClick={() => { setPenMode("pen"); switchTool("pen"); }}>马克笔</button>
+                    <button type="button" className={penMode === "highlighter" ? "is-active" : ""} onClick={() => { setPenMode("highlighter"); switchTool("pen"); }}>荧光笔</button>
                   </div>
                   <label className="wb-pen-slider">
                     <span>粗细 {penWidth}px</span>
@@ -2481,7 +2540,7 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                         style={{ background: hex }}
                         onClick={() => {
                           setPenColor(hex);
-                          setTool("pen");
+                          switchTool("pen");
                           setPenMenuOpen(false);
                         }}
                       />
@@ -2490,18 +2549,18 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
                 </div>
               }
             >
-              <DockButton active={tool === "pen"} label="马克笔 (P)" onClick={() => setTool("pen")}>
+              <DockButton active={tool === "pen"} label="马克笔 (P)" onClick={() => switchTool("pen")}>
                 <svg viewBox="0 0 20 20"><path d="m13.5 3.5 3 3-8.5 8.5-4 1 1-4 8.5-8.5Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /></svg>
               </DockButton>
             </Popover>
 
             {/* Eraser */}
-            <DockButton active={tool === "eraser"} label="橡皮擦 (E)" onClick={() => setTool("eraser")}>
+            <DockButton active={tool === "eraser"} label="橡皮擦 (E)" onClick={() => switchTool("eraser")}>
               <svg viewBox="0 0 20 20"><path d="m4 13 7-7 5 5-5 5H6.5L4 13Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /><path d="M9.5 16H17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
             </DockButton>
 
             <DockButton label="脑图" active={tool === "topic"} disabled={!can("whiteboard.insertTopic")}
-              onClick={() => { setSelectedIds([]); setTool("topic"); }}>
+              onClick={() => { setSelectedIds([]); switchTool("topic"); }}>
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
                 <rect x="1.75" y="7.25" width="6" height="5.5" rx="1.5" />
                 <path d="M8 10h2m3-5h-1a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h1" />

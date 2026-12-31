@@ -1,3 +1,4 @@
+import { sheetSession } from "../support/sheetIdentity.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
 import { verifyOfflinePanel, downloadDraft } from "../support/offlineDraft.js";
@@ -236,7 +237,7 @@ test.describe("Spreadsheet canonical offline collaboration", () => {
   });
 
   test("a viewer sees a local cell shift only after reconnect and follows undo without reloading", async ({ page, context, request, browser }) => {
-    test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "Requires distinct owner and viewer sessions");
+    test.skip(!process.env.SHEET_TEST_KEY, "Requires distinct owner and viewer sessions");
     const viewer = "shift-readonly";
     const grant = await request.put(`${base}/${id}/collaborators/${viewer}`, { data: { role: "viewer" } });
     expect(grant.ok()).toBeTruthy();
@@ -244,7 +245,7 @@ test.describe("Spreadsheet canonical offline collaboration", () => {
     await editRemote(request, id, 1, "福田店", 1);
     await open(page, id);
     const original = await snapshot(request, id);
-    const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": viewer } });
+    const peer = await browser.newPage(sheetSession(viewer));
     const before = ["南山店", "福田店", "", ""];
     const after = ["", "", "南山店", "福田店"];
     try {

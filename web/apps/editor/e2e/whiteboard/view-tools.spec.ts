@@ -138,6 +138,7 @@ board("抓手和平移后切回指针，八档缩放、适应、重置和缩略�
 
 board("图形库按五十二个入口添加不同图形并重开", async ({ page, board: { read } }) => {
   board.setTimeout(90_000);
+  const area = canvas(page);
   const presets = [
     ["圆角矩形","roundedRect"],["圆形 / 椭圆","ellipse"],["菱形（判断）","diamond"],["三角形","triangle"],
     ["平行四边形","parallelogram"],["六边形","hexagon"],["五角星","star"],["对话标注","callout"],
@@ -147,6 +148,8 @@ board("图形库按五十二个入口添加不同图形并重开", async ({ page
   for (const [i,[label, shape]] of presets.entries()) {
     await button(page, "图形 (S)").click();
     await page.locator(".wb-popover-panel--shapes").getByRole("button",{name:label,exact:true}).click();
+    await expect(area).toHaveClass(/wb-cursor--shape/);
+    await area.click({ position: { x: 680 + (i % 6) * 60, y: 220 + Math.floor(i / 6) * 35 } });
     const field = page.getByRole("textbox",{name:"图形文字"});
     await expect(field).toBeFocused();
     await field.blur();

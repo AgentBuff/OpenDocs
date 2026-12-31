@@ -1,25 +1,46 @@
+import { MAX_COLUMNS, MAX_ROWS } from "./sheetDimensions.js";
 import { useEffect, useState } from "react";
 import type { GridRange, SheetModel } from "@open-office/schema/artifact";
 import { cellRef } from "@open-office/spreadsheet-ui";
-import { api, ApiRequestError, type SpreadsheetPolicy, type SpreadsheetRule } from "../api.js";
+import { api, ApiRequestError, type PrivateColumn, type SpreadsheetPolicy, type SpreadsheetRule } from "../api.js";
 
 export function privateColumn(policy: SpreadsheetPolicy | undefined, sheetId: string, column: number) {
-  return policy?.privateColumns?.find(c => c.sheetId === sheetId && c.column === column);
+  return policy?.privateColumns?.find(c => c.sheetId === sheetId && (c.wholeRow || c.column === column));
 }
-function hasHiddenRow(rows: readonly number[], first: number, last: number) {
+function lowerBound(rows: readonly number[], first: number) {
   let lo = 0, hi = rows.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     if (rows[mid] < first) lo = mid + 1;
     else hi = mid;
   }
-  return lo < rows.length && rows[lo] <= last;
+  return lo;
+}
+
+export function hasHiddenRow(privacy: PrivateColumn, first: number, last: number) {
+  const { assignedRows, hiddenRows, publicHeader } = privacy;
+  if (first > last) return true;
+  if (assignedRows) {
+    if (publicHeader && first === 0) first++;
+    if (first > last) return false;
+    const i = lowerBound(assignedRows, first);
+    return assignedRows[i] !== first || assignedRows[i + last - first] !== last;
+  }
+  return hiddenRows[lowerBound(hiddenRows, first)] <= last;
+}
+
+function inputAllowed({ inputPolicy: p }: PrivateColumn, first: number, last: number) {
+  if (!p) return true;
+  if (p.paused || first > last || last >= MAX_COLUMNS) return false;
+  if (p.allColumns) return true;
+  const i = lowerBound(p.columns, first);
+  return p.columns[i] === first && p.columns[i + last - first] === last;
 }
 
 export function cellAccess(policy: SpreadsheetPolicy | undefined, sheetId: string, row: number, column: number) {
-  const hidden = privateColumn(policy, sheetId, column)?.hiddenRows;
-  if (hidden && hasHiddenRow(hidden, row, row)) return "hidden";
-  let access: "edit" | "view" = "edit";
+  const privacy = privateColumn(policy, sheetId, column);
+  if (privacy && hasHiddenRow(privacy, row, row)) return "hidden";
+  let access: "edit" | "view" = privacy && ((row === 0 && privacy.publicHeader) || !inputAllowed(privacy, column, column)) ? "view" : "edit";
   for (const rule of policy?.rules ?? []) {
     const r = rule.range;
     if (rule.sheetId !== sheetId || (r && (row < r.startRow || row > r.endRow || column < r.startColumn || column > r.endColumn))) continue;
@@ -27,6 +48,15 @@ export function cellAccess(policy: SpreadsheetPolicy | undefined, sheetId: strin
     if (rule.defaultAccess === "view") access = "view";
   }
   return access;
+}
+
+export function rangeVisible(policy: SpreadsheetPolicy | undefined, sheetId: string, range: GridRange) {
+  return !policy?.rules.some(({ sheetId: id, defaultAccess, range: r }) =>
+    id === sheetId && defaultAccess === "hidden" && (!r || (r.startRow <= range.endRow &&
+      r.endRow >= range.startRow && r.startColumn <= range.endColumn && r.endColumn >= range.startColumn))) &&
+    !policy?.privateColumns?.some(c => c.sheetId === sheetId &&
+      (c.wholeRow || (c.column >= range.startColumn && c.column <= range.endColumn)) &&
+      hasHiddenRow(c, range.startRow, range.endRow));
 }
 
 // A range command is atomic. Check intersections, including blank cells,
@@ -38,8 +68,9 @@ export function rangeEditable(policy: SpreadsheetPolicy | undefined, sheetId: st
   return !pivots?.some(p => overlaps(p.output)) &&
     !policy?.rules.some(rule => rule.sheetId === sheetId && rule.defaultAccess !== "edit" &&
       (!rule.range || overlaps(rule.range))) &&
-    !policy?.privateColumns?.some(c => c.sheetId === sheetId && c.column >= range.startColumn &&
-      c.column <= range.endColumn && hasHiddenRow(c.hiddenRows, range.startRow, range.endRow));
+    !policy?.privateColumns?.some(c => c.sheetId === sheetId && (c.wholeRow || (c.column >= range.startColumn &&
+      c.column <= range.endColumn)) && ((c.publicHeader && range.startRow === 0) ||
+      !inputAllowed(c, range.startColumn, range.endColumn) || hasHiddenRow(c, range.startRow, range.endRow)));
 }
 function label(range: GridRange | null) {
   if (!range) return "整张工作表";
@@ -48,10 +79,10 @@ function label(range: GridRange | null) {
 }
 type Props = {
   id: string; sheetId: string; range: GridRange; sheets: SheetModel[]; revision: number;
-  owner: boolean; onClose(): void; onShare(): void;
+  owner: boolean; onClose(): void; onShare(): void; onLocate(sheetId: string, range: GridRange): void;
 };
 const readable = { hidden: "不可查看", view: "可查看", edit: "可编辑" };
-export function SpreadsheetProtection({ id, revision, sheetId, range, sheets, owner, onClose, onShare }: Props) {
+export function SpreadsheetProtection({ id, revision, sheetId, range, sheets, owner, onClose, onShare, onLocate }: Props) {
   const [policy, setPolicy] = useState<SpreadsheetPolicy>();
   const [people, setPeople] = useState<Awaited<ReturnType<typeof api.documentCollaborators>>>([]);
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState("");
@@ -83,17 +114,23 @@ export function SpreadsheetProtection({ id, revision, sheetId, range, sheets, ow
     setDraft(policy?.rules.find(r => r.sheetId === sheetId && label(r.range) === label(target)) ?? { sheetId, range: target, defaultAccess: "view", members: {} });
     setNotice("");
   };
+  const wholeRows = { ...range, startColumn: 0, endColumn: MAX_COLUMNS - 1 };
+  const wholeColumns = { ...range, startRow: 0, endRow: MAX_ROWS - 1 };
   const name = (id: string) => sheets.find(s => s.id === id)?.name ?? "已删除工作表";
   return <aside className="document-share ss-protection" aria-label="表格保护" onKeyDown={event => {
     event.stopPropagation(); if (event.key === "Escape") onClose();
   }}>
     <header><strong>表格保护</strong><button type="button" onClick={onClose}>关闭</button></header>
     {owner && policy && <>
-      <p>插入或删除行列时保护范围会跟随调整。不能删除保护边界或拆分区域，重叠时采用更严格的权限。</p>
+      <p>整行、整列保护覆盖后续新增的列或行。局部移动普通选区时，保护范围随内容分开，各块保留原权限。不能删除保护边界。重叠时采用更严格的权限。</p>
       <fieldset disabled={busy}>
         <legend>{name(draft.sheetId)} · {label(draft.range)}</legend>
         <div className="ss-protection__scope">
           <button aria-pressed={draft.sheetId === sheetId && label(range) === label(draft.range)} onClick={() => choose(range)}>当前选区 {label(range)}</button>
+          <button aria-pressed={draft.sheetId === sheetId && label(wholeRows) === label(draft.range)}
+            title="包括后续扩展的列" onClick={() => choose(wholeRows)}>整行保护</button>
+          <button aria-pressed={draft.sheetId === sheetId && label(wholeColumns) === label(draft.range)}
+            title="包括后续扩展的行" onClick={() => choose(wholeColumns)}>整列保护</button>
           <button aria-pressed={draft.sheetId === sheetId && !draft.range} onClick={() => choose(null)}>整张工作表</button>
         </div>
         <label>其他协作者<select aria-label="其他协作者" value={draft.defaultAccess} onChange={e => setDraft({ ...draft, defaultAccess: e.target.value as "hidden" | "view" })}>
@@ -116,7 +153,13 @@ export function SpreadsheetProtection({ id, revision, sheetId, range, sheets, ow
     {notice && <p role="status">{notice}</p>}
     {policy && <><strong>已保护范围（{policy.rules.length}）</strong>
       <ul>{policy.rules.map((rule, i) => <li key={i}>
-        <span>{name(rule.sheetId)} · {label(rule.range)}<br/>{owner ? "默认" : "你"}{readable[rule.defaultAccess]}</span>
+        <span>{owner && rule.range ? <button type="button" className="ss-protection__locate"
+          aria-label={"定位 " + name(rule.sheetId) + " " + label(rule.range)}
+          title="在工作表中定位保护范围" disabled={busy}
+          onClick={() => rule.range && onLocate(rule.sheetId, rule.range)}>
+          {name(rule.sheetId)} · {label(rule.range)}
+        </button> : name(rule.sheetId) + " · " + label(rule.range)}
+          <br/>{owner ? "默认" : "你"}{readable[rule.defaultAccess]}</span>
         {owner && <><button disabled={busy} onClick={() => { setDraft(rule); setNotice(""); }}>修改</button>
           <button disabled={busy} onClick={() => void save(policy.rules.filter(r => r !== rule))}>解除保护</button></>}
       </li>)}</ul></>}

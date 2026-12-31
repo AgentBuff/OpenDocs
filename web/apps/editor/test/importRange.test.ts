@@ -4,12 +4,14 @@ import { importRangeSize } from "../src/spreadsheet/ImportRangeDialog.js";
 
 describe("cross-file range selection", () => {
   it("keeps one-based input within Excel limits and the request budget", () => {
+    expect(importRangeSize("1:3")).toEqual({ rows: 3, columns: null });
+    expect(importRangeSize("$1048575:$1048576")).toEqual({ rows: 2, columns: null });
     expect(importRangeSize("$AA:$AC")).toEqual({ rows: null, columns: 3 });
     expect(importRangeSize("B:A")).toBeNull();
     expect(importRangeSize("XFE:XFE")).toBeNull();
     expect(importRangeSize("$XFD$1048576")).toEqual({ rows: 1, columns: 1 });
     expect(importRangeSize("a1:b5000")).toEqual({ rows: 5000, columns: 2 });
-    for (const s of ["$B$2:$A$3", "XFE1", "C1048577", "a1:c5000", "Sheet!A1", "B0", "1:3", "A1:"]) {
+    for (const s of ["$B$2:$A$3", "XFE1", "C1048577", "a1:c5000", "Sheet!A1", "B0", "0:1", "2:1", "1:10001", "1048577:1048577", "A1:"]) {
       expect(importRangeSize(s)).toBeNull();
     }
   });

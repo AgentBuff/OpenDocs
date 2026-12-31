@@ -546,3 +546,153 @@ async fn reminder_is_not_a_file_grant_and_stops_after_submission_revocation_or_p
         .unwrap();
     assert_eq!(due, None);
 }
+
+#[tokio::test]
+async fn result_row_privacy_uses_receipts_before_and_after_enabling() {
+    let app = TestApp::new().await;
+    let f = create(&app, "spreadsheet").await;
+    for user in ["lin", "sam"] {
+        call(
+            &app,
+            "alice",
+            "PUT",
+            &format!("{f}/collaborators/{user}"),
+            json!({"role":"editor"}),
+            204,
+        )
+        .await;
+    }
+    let page = write(
+        &app,
+        "alice",
+        &format!("{f}/collection"),
+        1,
+        "publish",
+        save(0, true),
+        200,
+    )
+    .await;
+    let form = url(&page);
+    let answers = |name: &str| json!({"answers":[[name],["否"],[]]});
+    write(&app, "lin", &form, 1, "first", answers("lin-secret"), 204).await;
+    let policy = format!("{f}/spreadsheet-protections");
+    let sheet = &page["current"]["sheetId"];
+    let settings = call(&app,"alice","PATCH",&policy,json!({"expectedVersion":0,"expectedRevision":3,"sheetId":sheet,"column":0,"enabled":true,"wholeRow":true}),200).await;
+    assert_eq!(&settings["collectionSheetId"], sheet);
+    write(&app, "sam", &form, 1, "second", answers("sam-secret"), 204).await;
+    for (user, other) in [("lin", "sam"), ("sam", "lin")] {
+        let snapshot = read(&app, user, &format!("{f}/snapshot")).await.to_string();
+        assert!(
+            snapshot.contains("姓名")
+                && snapshot.contains(&format!("{user}-secret"))
+                && !snapshot.contains(&format!("{other}-secret")),
+            "{snapshot}"
+        );
+        let policy = read(&app, user, &policy).await;
+        assert_eq!(
+            policy["privateColumns"][0]["hiddenRows"],
+            if user == "lin" {
+                json!([2])
+            } else {
+                json!([1])
+            }
+        );
+    }
+    let dest = create(&app, "spreadsheet").await;
+    write(
+        &app,
+        "alice",
+        &format!("{dest}/collection"),
+        1,
+        "move",
+        json!({"type":"attach","id":page["current"]["id"],"version":1,"count":2}),
+        400,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn masked_receipts_only_preview_answer_columns_for_participating_editors() {
+    let app = TestApp::new().await;
+    let f = create(&app, "spreadsheet").await;
+    let path = format!("{f}/collection");
+    let policy = format!("{f}/spreadsheet-protections");
+    let hints = format!("{f}/spreadsheet-privacy-preview");
+    let mut settings = save(0, true);
+    settings["form"]["questions"][0]["title"] = json!("联系号码");
+    let page = write(&app, "alice", &path, 1, "mask-publish", settings, 200).await;
+    let form = url(&page);
+    let sheet = &page["current"]["sheetId"];
+    let mut config = json!({"expectedVersion":0,"expectedRevision":2,"sheetId":sheet,
+        "column":0,"enabled":true,"wholeRow":true});
+    call(&app, "alice", "PATCH", &policy, config.clone(), 200).await;
+    config["expectedVersion"] = json!(1);
+    for column in [0, 1, 5, 2] {
+        config["maskRules"] = json!([{"column":column,"kind":"mobile"}]);
+        call(
+            &app,
+            "alice",
+            "PATCH",
+            &policy,
+            config.clone(),
+            if column == 2 { 200 } else { 400 },
+        )
+        .await;
+    }
+    write(
+        &app,
+        "alice",
+        &path,
+        2,
+        "change-question",
+        save(1, true),
+        400,
+    )
+    .await;
+    let answers = |phone: &str| json!({"answers":[[phone],["否"],[]]});
+    write(
+        &app,
+        "lin",
+        &form,
+        1,
+        "lin-entry",
+        answers("13800000001"),
+        204,
+    )
+    .await;
+    let mut body = json!({"sheetId":sheet,"rows":[0,1,2],"expectedVersion":2,"expectedRevision":3});
+    call(&app, "lin", "POST", &hints, body.clone(), 403).await;
+    call(
+        &app,
+        "alice",
+        "PUT",
+        &format!("{f}/collaborators/sam"),
+        json!({"role":"editor"}),
+        204,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "sam", "POST", &hints, body.clone(), 200).await,
+        json!([])
+    );
+    write(
+        &app,
+        "sam",
+        &form,
+        1,
+        "sam-entry",
+        answers("13800000002"),
+        204,
+    )
+    .await;
+    body["expectedRevision"] = json!(4);
+    assert_eq!(
+        call(&app, "sam", "POST", &hints, body, 200).await,
+        json!([{"row":1,"column":2,"suffix":"0001"}])
+    );
+    let snapshot = read(&app, "sam", &format!("{f}/snapshot"))
+        .await
+        .to_string();
+    assert!(!snapshot.contains("13800000001"));
+    assert!(snapshot.contains("13800000002"));
+}

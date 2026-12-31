@@ -1377,6 +1377,7 @@ checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
  "pkg-config",
+ "sqlcipher-src",
  "vcpkg",
 ]
 
@@ -1751,6 +1752,7 @@ dependencies = [
  "futures-core",
  "hex",
  "http-body-util",
+ "libsqlite3-sys",
  "lopdf",
  "oo-document",
  "oo-docx",
@@ -1789,6 +1791,7 @@ dependencies = [
  "js-sys",
  "oo-protocol",
  "oo-schema",
+ "pinyin",
  "serde",
  "serde_json",
  "thiserror",
@@ -1812,6 +1815,7 @@ name = "oo-xlsx"
 version = "0.1.0-alpha.1"
 dependencies = [
  "oo-schema",
+ "oo-spreadsheet",
  "oo-xml",
  "quick-xml",
  "serde",
@@ -1919,6 +1923,12 @@ name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "pkg-config"
@@ -2673,6 +2683,12 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
 ]
+
+[[package]]
+name = "sqlcipher-src"
+version = "420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd6b5280ed2593d07b2816ec531821c15c306903bcca224716f1fbcc2bbfedfe"
 
 [[package]]
 name = "sqlx"

@@ -2,7 +2,7 @@ import { openArtifactEvents } from "../runtime/fileAccessUpdates.js";
 import { authFetch } from "../auth/index.js";
 import { trackOfflineEngineLoad } from "../offline/registerOfflineShell.js";
 import { loadWasmMindmapEngine } from "@open-office/mindmap-engine";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { applyArtifactCommands, loadArtifactEngine } from "@open-office/artifact-engine";
 import { OpenOfficeSdk } from "@open-office/sdk";
 import type { ArtifactKind } from "@open-office/schema/artifact";
@@ -14,13 +14,22 @@ import { artifactCommandScopes } from "../runtime/offlineArtifactScopes.js";
 const sdk = new OpenOfficeSdk({ fetcher: authFetch });
 
 /** Lifecycle only: all local domain edits execute in the canonical WASM engine. */
-export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind, actorId: string, onlineOnly = false) {
+export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind, actorId: string, onlineOnly = false,
+  onPresence?: (data: string | null) => void, protectionVersion?: number) {
+  // The parent remounts on a change of effective permissions or grid geometry.
+  // An unrelated roster change can keep this session and its unsaved draft.
+  const version = useRef(protectionVersion);
+  useLayoutEffect(() => { version.current = protectionVersion; }, [protectionVersion]);
   const session = useMemo(() => new OfflineArtifactSession({
     artifactId, kind, actorId, onlineOnly,
     adapter: { apply: async (snapshot, envelope) => (await applyArtifactCommands(snapshot, envelope.commands)).snapshot },
     scopes: artifactCommandScopes,
     independentTarget: kind === "spreadsheet" ? independentCellTarget : undefined,
-    transport: { readSnapshot: () => api.getArtifact(artifactId), submit: (_id, envelope) => sdk.submit(envelope), history: id => sdk.history(id) },
+    transport: {
+      readSnapshot: () => api.getArtifact(artifactId, version.current),
+      submit: (id, envelope, mentions) => mentions?.length ? api.submitTransaction(id, envelope, mentions) : sdk.submit(envelope),
+      history: id => sdk.history(id),
+    },
   }), [artifactId, kind, actorId, onlineOnly]);
   const [state, setState] = useState(() => session.readState());
   useEffect(() => {
@@ -46,6 +55,10 @@ export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind
     // Mindmap already consumes this stream for projection hints and presence.
     if (kind === "mindmap" || !state.committedSnapshot) return;
     const source = openArtifactEvents(artifactId, state.committedSnapshot.artifact.revision);
+    if (onPresence) {
+      source.addEventListener("presence", event => onPresence((event as MessageEvent<string>).data));
+      source.addEventListener("error", () => onPresence(null));
+    }
     source.addEventListener("revision", event => {
       try {
         const notice: unknown = JSON.parse((event as MessageEvent<string>).data);
@@ -54,7 +67,7 @@ export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind
       } catch { /* Malformed stream data cannot change the canonical snapshot. */ }
     });
     return () => source.close();
-  }, [session, kind, artifactId, state.committedSnapshot?.artifact.revision]);
+  }, [session, kind, artifactId, state.committedSnapshot?.artifact.revision, onPresence]);
   useEffect(() => {
     if (!state.offline || !state.pendingCount) return;
     let stopped = false;

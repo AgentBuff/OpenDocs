@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { validLinkTooltip, webLink, type GridRange } from "@open-office/schema/artifact";
 import { parseRangeRef, rangeRef } from "@open-office/spreadsheet-ui";
 import { blankLinkSource, commonLink, hasLink, linkCommands, type LinkTarget } from "./spreadsheetLinks.js";
+import { rangeVisible } from "./SpreadsheetProtection.js";
 import type { SpreadsheetPolicy } from "../api.js";
 import { OnlineDocumentDialog } from "../OnlineDocumentDialog.js";
 import type { useSpreadsheetSession } from "./useSpreadsheetSession.js";
@@ -92,6 +93,10 @@ function CellLinkDialog({ session, target, policy, close }: Props) {
   const [ref, setRef] = useState(priorTarget ? rangeRef(priorTarget.range) : "");
   const sheets = session.model?.sheets ?? [];
   const destinationSheet = sheets.find(s => s.id === destination);
+  const names = (session.model?.metadata.namedRanges ?? []).filter(named =>
+    rangeVisible(policy, named.sheetId, named.range));
+  const [binding, setBinding] = useState(priorTarget?.namedRange);
+  const selectedName = names.findIndex(named => named.name === binding?.name && named.scopeSheetId === binding.scopeSheetId);
   const supportsInternal = session.availableCapabilities.has("spreadsheet.setCellInternalLink");
   const canLabel = !multi && !original?.formula && (original?.value == null || typeof original.value === "string");
   const initialText = canLabel ? String(original?.value ?? "") : "";
@@ -128,9 +133,7 @@ function CellLinkDialog({ session, target, policy, close }: Props) {
           setError("请选择目标工作表，地址应为 A1 到 XFD1048576 内的单元格或区域。");
           return;
         }
-        if (policy?.rules.some(rule => rule.sheetId === destination && rule.defaultAccess === "hidden"
-          && (!rule.range || (rule.range.startRow <= range.endRow && rule.range.endRow >= range.startRow
-            && rule.range.startColumn <= range.endColumn && rule.range.endColumn >= range.startColumn)))) {
+        if (!rangeVisible(policy, destination, range)) {
           setError("目标区域包含不可查看的单元格。");
           return;
         }
@@ -138,9 +141,9 @@ function CellLinkDialog({ session, target, policy, close }: Props) {
           setError("工作簿已发生变化，请重新打开链接设置并确认目标位置。");
           return;
         }
-        const fallback = destinationSheet.name + (ref.trim() ? "!" + rangeRef(range) : "");
+        const fallback = binding ? "查看区域" : destinationSheet.name + (ref.trim() ? "!" + rangeRef(range) : "");
         const nextText = label || (multi || (canLabel && !initialText.trim()) ? fallback : undefined);
-        commands = linkCommands(target, { internal: { sheetId: destination, range }, tooltip }, nextText, skipBlanks);
+        commands = linkCommands(target, { internal: { sheetId: destination, range, ...(binding ? { namedRange: binding } : {}) }, tooltip }, nextText, skipBlanks);
       } else {
         commands = linkCommands(target, remove ? null : { href: href.trim(), tooltip }, label || undefined, skipBlanks);
       }
@@ -185,17 +188,37 @@ function CellLinkDialog({ session, target, policy, close }: Props) {
         )}
         {internal ? (
           <>
+            {names.length > 0 && <label>
+              命名区域
+              <select aria-label="命名区域" value={selectedName} disabled={busy} onChange={event => {
+                const named = names[Number(event.target.value)];
+                setBinding(named && { name: named.name, scopeSheetId: named.scopeSheetId });
+                if (named) {
+                  setDestination(named.sheetId);
+                  setRef(rangeRef(named.range));
+                }
+                setError("");
+              }}>
+                <option value={-1}>手动指定地址</option>
+                {names.map((named, index) => {
+                  const scope = sheets.find(s => s.id === named.scopeSheetId)?.name ?? "工作簿";
+                  const sheet = sheets.find(s => s.id === named.sheetId)?.name;
+                  return <option key={index} value={index}>{named.name}（{scope}） · {sheet}!{rangeRef(named.range)}</option>;
+                })}
+              </select>
+              <small>{binding ? "链接跟随名称和引用区域的更改。删除名称后保留最后的地址。" : "选择名称可跟随区域变化，手动输入则按地址跳转。"}</small>
+            </label>}
             <label>
               目标工作表
               <select aria-label="目标工作表" value={destination} disabled={busy}
-                onChange={e => { setDestination(e.target.value); setError(""); }}>
+                onChange={e => { setBinding(undefined); setDestination(e.target.value); setError(""); }}>
                 {sheets.map(sheet => <option key={sheet.id} value={sheet.id}>{sheet.name}</option>)}
               </select>
             </label>
             <label>
               单元格或区域
               <input type="text" aria-label="单元格或区域" value={ref} disabled={busy} maxLength={32}
-                placeholder="例如 B3 或 B3:D8" onChange={e => { setRef(e.target.value); setError(""); }} />
+                placeholder="例如 B3 或 B3:D8" onChange={e => { setBinding(undefined); setRef(e.target.value); setError(""); }} />
               <small>留空时跳转到工作表左上角 A1。</small>
             </label>
           </>
@@ -217,7 +240,7 @@ function CellLinkDialog({ session, target, policy, close }: Props) {
           </label>
         )}
         {multi ? (
-          <BatchLinkOptions {...{ target, skipBlanks, setSkipBlanks, busy }} emptyText={internal ? "工作表名称和地址" : "链接地址"} />
+          <BatchLinkOptions {...{ target, skipBlanks, setSkipBlanks, busy }} emptyText={internal ? binding ? "“查看区域”" : "工作表名称和地址" : "链接地址"} />
         ) : canLabel ? (
           <label>
             显示文字
@@ -226,7 +249,7 @@ function CellLinkDialog({ session, target, policy, close }: Props) {
               maxLength={32767}
               disabled={busy}
               value={text}
-              placeholder={initialText || (internal ? "默认使用工作表名和地址" : "默认使用链接地址")}
+              placeholder={initialText || (internal ? binding ? "默认显示“查看区域”" : "默认使用工作表名和地址" : "默认使用链接地址")}
               onChange={(e) => setText(e.target.value)}
             />
           </label>

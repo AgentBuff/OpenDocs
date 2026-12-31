@@ -40,9 +40,9 @@ pub use migration::{
     migrate_artifact_v27_to_v28, migrate_artifact_v28_to_v29, migrate_artifact_v29_to_v30,
     migrate_artifact_v2_to_v3, migrate_artifact_v30_to_v31, migrate_artifact_v31_to_v32,
     migrate_artifact_v32_to_v33, migrate_artifact_v33_to_v34, migrate_artifact_v34_to_v35,
-    migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5, migrate_artifact_v5_to_v6,
-    migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8, migrate_artifact_v8_to_v9,
-    migrate_artifact_v9_to_v10, ArtifactMigrationError,
+    migrate_artifact_v35_to_v36, migrate_artifact_v3_to_v4, migrate_artifact_v4_to_v5,
+    migrate_artifact_v5_to_v6, migrate_artifact_v6_to_v7, migrate_artifact_v7_to_v8,
+    migrate_artifact_v8_to_v9, migrate_artifact_v9_to_v10, ArtifactMigrationError,
 };
 
 pub type ArtifactId = String;
@@ -51,7 +51,7 @@ pub type ElementId = String;
 pub type AssetId = String;
 
 /// 持久化 schema 版本，与服务端 revision、协同 clock 完全分离。
-pub const CURRENT_SCHEMA_VERSION: u16 = 35;
+pub const CURRENT_SCHEMA_VERSION: u16 = 36;
 
 /// 所有可编辑内容共享的外层信封。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2881,6 +2881,37 @@ pub struct SheetLink {
     pub range: GridRange,
 }
 
+/// Internal hyperlinks cache the resolved address for navigation. Only an
+/// explicit binding follows edits in the name manager.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CellLinkTarget {
+    pub sheet_id: String,
+    pub range: GridRange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_range: Option<NamedRangeKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NamedRangeKey {
+    pub name: String,
+    pub scope_sheet_id: Option<String>,
+}
+
+impl From<&SpreadsheetNamedRange> for CellLinkTarget {
+    fn from(named: &SpreadsheetNamedRange) -> Self {
+        Self {
+            sheet_id: named.sheet_id.clone(),
+            range: named.range,
+            named_range: Some(NamedRangeKey {
+                name: named.name.clone(),
+                scope_sheet_id: named.scope_sheet_id.clone(),
+            }),
+        }
+    }
+}
+
 impl CellModel {
     pub fn link_tooltip(&self) -> Option<&str> {
         self.attrs
@@ -2889,7 +2920,7 @@ impl CellModel {
             .filter(|text| valid_link_tooltip(text))
     }
 
-    pub fn internal_link(&self) -> Option<SheetLink> {
+    pub fn internal_link(&self) -> Option<CellLinkTarget> {
         serde_json::from_value(self.attrs.get(CELL_INTERNAL_LINK)?.clone()).ok()
     }
 
@@ -2912,13 +2943,18 @@ impl SpreadsheetModel {
                 )));
             }
         }
-        let mut named_ranges = HashSet::new();
+        let mut named_ranges = HashMap::new();
         for named in &self.metadata.named_ranges {
             if named.name.trim().is_empty()
-                || !named_ranges.insert((
-                    named.scope_sheet_id.as_deref(),
-                    named.name.to_ascii_lowercase(),
-                ))
+                || named_ranges
+                    .insert(
+                        (
+                            named.scope_sheet_id.as_deref(),
+                            named.name.to_ascii_lowercase(),
+                        ),
+                        named,
+                    )
+                    .is_some()
                 || !self.sheets.iter().any(|sheet| sheet.id == named.sheet_id)
                 || named
                     .scope_sheet_id
@@ -2966,6 +3002,18 @@ impl SpreadsheetModel {
                                 && link.range.validate(&link.sheet_id).is_ok()
                                 && link.range.end_row < 1_048_576
                                 && link.range.end_column < 16_384
+                                && link.named_range.as_ref().is_none_or(|key| {
+                                    named_ranges
+                                        .get(&(
+                                            key.scope_sheet_id.as_deref(),
+                                            key.name.to_ascii_lowercase(),
+                                        ))
+                                        .is_some_and(|named| {
+                                            named.name == key.name
+                                                && named.sheet_id == link.sheet_id
+                                                && named.range == link.range
+                                        })
+                                })
                         });
                     if !valid {
                         return Err(SchemaValidationError::InvalidValue(format!(
@@ -3044,6 +3092,17 @@ pub struct SheetModel {
     pub metadata: SheetMetadata,
 }
 
+/// Sparse column layout in CSS pixels at 100% zoom. Hiding keeps the width.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SheetColumnLayout {
+    pub column: u32,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
 /// Sparse, persisted row layout. Height uses Office points (1 pt = 4/3 CSS px).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3095,6 +3154,31 @@ pub enum SpreadsheetChartType {
     Scatter,
 }
 
+/// One inclusive row or column outline group on a worksheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineGroup {
+    pub start: u32,
+    pub end: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutlineAxis {
+    Row,
+    Column,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutlineAxisTarget {
+    Row,
+    Column,
+    Both,
+}
+
 /// Worksheet metadata and data-management rules. Rules are typed so adapters can report loss
 /// explicitly instead of putting opaque renderer flags into `CellModel.attrs`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3108,6 +3192,12 @@ pub struct SheetMetadata {
     pub charts: Vec<SpreadsheetChart>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_layout: Vec<SheetRowLayout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_layout: Vec<SheetColumnLayout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_groups: Vec<OutlineGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_groups: Vec<OutlineGroup>,
     #[serde(default)]
     pub visibility: SheetVisibility,
     #[serde(default)]
@@ -3130,9 +3220,72 @@ pub struct SheetMetadata {
     pub media: Vec<SheetMedia>,
 }
 
+/// Validates outline group invariants: `start <= end`, within worksheet axis limit,
+/// no exact duplicates, no partial overlaps (must be disjoint or strictly nested),
+/// and maximum nesting depth of 8.
+pub fn validate_outline_groups(
+    groups: &[OutlineGroup],
+    limit: u32,
+    sheet_id: &str,
+    axis_label: &str,
+) -> Result<(), SchemaValidationError> {
+    for (i, group) in groups.iter().enumerate() {
+        if group.start > group.end || group.end >= limit {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "sheet {sheet_id} {axis_label}分组范围无效：[{}..={}]",
+                group.start, group.end
+            )));
+        }
+        let mut depth: usize = 1;
+        for (j, other) in groups.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            if group.start == other.start && group.end == other.end {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} {axis_label}分组存在重复范围：[{}..={}]",
+                    group.start, group.end
+                )));
+            }
+            let disjoint = group.end < other.start || other.end < group.start;
+            if disjoint {
+                continue;
+            }
+            let other_contains = other.start <= group.start && group.end <= other.end;
+            let group_contains = group.start <= other.start && other.end <= group.end;
+            if !other_contains && !group_contains {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} {axis_label}分组不能部分重叠"
+                )));
+            }
+            if other_contains {
+                depth += 1;
+            }
+        }
+        if depth > 8 {
+            return Err(SchemaValidationError::InvalidValue(format!(
+                "sheet {sheet_id} {axis_label}分组嵌套层级不能超过 8 级"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl SheetMetadata {
     fn validate(&self, sheet_id: &str) -> Result<(), SchemaValidationError> {
         let mut rows = std::collections::HashSet::new();
+        let mut columns = std::collections::HashSet::new();
+        for entry in &self.column_layout {
+            if entry.column >= self.column_count.unwrap_or(16_384).min(16_384)
+                || !columns.insert(entry.column)
+                || entry.width.is_some_and(|w| !(1..=1785).contains(&w))
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {} column layout 无效",
+                    sheet_id
+                )));
+            }
+        }
         for entry in &self.row_layout {
             if entry.row >= self.row_count.unwrap_or(1_048_576)
                 || !rows.insert(entry.row)
@@ -3229,10 +3382,33 @@ impl SheetMetadata {
         }
         for rule in &self.conditional_formats {
             rule.range.validate(sheet_id)?;
+            if !rule.predicate.valid_visual() {
+                return Err(SchemaValidationError::InvalidValue(
+                    "条件格式的阈值、颜色或图标集无效".into(),
+                ));
+            }
+            match &rule.predicate {
+                ConditionalPredicate::Top10 { rank, percent, .. }
+                    if *rank > if *percent { 100 } else { 1000 } =>
+                {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "条件格式排名超出范围".into(),
+                    ));
+                }
+                ConditionalPredicate::AboveAverage { deviations, .. } if *deviations > 3 => {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "条件格式的标准差倍数不能超过 3".into(),
+                    ));
+                }
+                _ => {}
+            }
         }
         for rule in &self.data_validations {
             rule.range.validate(sheet_id)?;
+            rule.validate_options()?;
         }
+        validate_outline_groups(&self.row_groups, 1_048_576, sheet_id, "行")?;
+        validate_outline_groups(&self.column_groups, 16_384, sheet_id, "列")?;
         if let Some(filter) = &self.auto_filter {
             filter.range.validate(sheet_id)?;
             for column in &filter.columns {
@@ -3242,6 +3418,7 @@ impl SheetMetadata {
                         sheet_id, column.column
                     )));
                 }
+                column.predicate.validate(sheet_id)?;
             }
         }
         if let Some(sort) = &self.sort {
@@ -3320,9 +3497,80 @@ pub struct FilterColumn {
 pub enum FilterPredicate {
     Values(Vec<Value>),
     Contains(String),
+    NotContains(String),
     Equals(Value),
+    NotEquals(Value),
+    StartsWith(String),
+    EndsWith(String),
     GreaterThan(f64),
+    GreaterThanOrEqual(f64),
     LessThan(f64),
+    LessThanOrEqual(f64),
+    Between { min: f64, max: f64 },
+    IsBlank,
+    IsNotBlank,
+    FillColor(Option<String>),
+    FontColor(Option<String>),
+    Icon(Option<ConditionalIcon>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConditionalIcon {
+    pub icons: String,
+    pub index: u8,
+}
+
+pub fn icon_count(icons: &str) -> Option<usize> {
+    match icons {
+        "3Arrows" | "3ArrowsGray" | "3Flags" | "3TrafficLights1" | "3TrafficLights2" | "3Signs"
+        | "3Symbols" | "3Symbols2" => Some(3),
+        "4Arrows" | "4ArrowsGray" | "4RedToBlack" | "4Rating" | "4TrafficLights" => Some(4),
+        "5Arrows" | "5ArrowsGray" | "5Rating" | "5Quarters" => Some(5),
+        _ => None,
+    }
+}
+
+impl ConditionalIcon {
+    pub fn valid(&self) -> bool {
+        icon_count(&self.icons).is_some_and(|n| usize::from(self.index) < n)
+    }
+}
+
+impl FilterPredicate {
+    pub fn validate(&self, sheet_id: &str) -> Result<(), SchemaValidationError> {
+        match self {
+            Self::GreaterThan(n)
+            | Self::GreaterThanOrEqual(n)
+            | Self::LessThan(n)
+            | Self::LessThanOrEqual(n)
+                if !n.is_finite() =>
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} 筛选数值条件无效"
+                )));
+            }
+            Self::Between { min, max } if !min.is_finite() || !max.is_finite() || min > max => {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} 介于筛选范围无效"
+                )));
+            }
+            Self::Icon(Some(icon)) if !icon.valid() => {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} 图标筛选值无效"
+                )));
+            }
+            Self::FillColor(Some(color)) | Self::FontColor(Some(color))
+                if color.len() > 96 || color.chars().any(char::is_control) =>
+            {
+                return Err(SchemaValidationError::InvalidValue(format!(
+                    "sheet {sheet_id} 颜色筛选值无效"
+                )));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3351,6 +3599,8 @@ pub struct SortKey {
 #[serde(rename_all = "camelCase")]
 pub struct ConditionalFormatRule {
     pub id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_if_true: bool,
     pub range: GridRange,
     pub predicate: ConditionalPredicate,
     #[serde(default)]
@@ -3365,10 +3615,139 @@ pub enum ConditionalPredicate {
         value: Value,
     },
     Formula(String),
+    Top10 {
+        rank: u32,
+        percent: bool,
+        bottom: bool,
+    },
+    AboveAverage {
+        above: bool,
+        equal: bool,
+        deviations: u8,
+    },
     ColorScale {
         min: String,
         max: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        low: Option<ConditionalThreshold>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        high: Option<ConditionalThreshold>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        middle: Option<ScaleMidpoint>,
     },
+    #[serde(rename_all = "camelCase")]
+    DataBar {
+        color: String,
+        low: ConditionalThreshold,
+        high: ConditionalThreshold,
+        min_length: u8,
+        max_length: u8,
+        show_value: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    IconSet {
+        icons: String,
+        thresholds: Vec<IconThreshold>,
+        reverse: bool,
+        show_value: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum ConditionalThreshold {
+    Min,
+    Max,
+    Num(f64),
+    Percent(f64),
+    Percentile(f64),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScaleMidpoint {
+    pub threshold: ConditionalThreshold,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IconThreshold {
+    pub threshold: ConditionalThreshold,
+    pub exclusive: bool,
+}
+
+impl ConditionalThreshold {
+    fn valid(self) -> bool {
+        match self {
+            Self::Min | Self::Max => true,
+            Self::Num(n) => n.is_finite(),
+            Self::Percent(n) | Self::Percentile(n) => (0.0..=100.0).contains(&n),
+        }
+    }
+}
+
+impl ConditionalPredicate {
+    pub fn valid_visual(&self) -> bool {
+        use ConditionalThreshold::*;
+        let rgb = |s: &str| {
+            s.len() == 7
+                && s.starts_with('#')
+                && s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+        };
+        let ordered = |a: ConditionalThreshold, b: ConditionalThreshold| {
+            a.valid()
+                && b.valid()
+                && match (a, b) {
+                    (Num(x), Num(y))
+                    | (Percent(x), Percent(y))
+                    | (Percentile(x), Percentile(y)) => x <= y,
+                    (Max, _) | (_, Min) => false,
+                    _ => true,
+                }
+        };
+        match self {
+            Self::ColorScale {
+                min,
+                max,
+                low,
+                high,
+                middle,
+            } => {
+                let (lo, hi) = (low.unwrap_or(Min), high.unwrap_or(Max));
+                // Existing two-color rules can use short or unprefixed hex.
+                let endpoint = |c: &str| {
+                    let hex = c.strip_prefix('#').unwrap_or(c);
+                    matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                };
+                endpoint(min)
+                    && endpoint(max)
+                    && ordered(lo, hi)
+                    && middle.as_ref().is_none_or(|m| {
+                        rgb(&m.color) && ordered(lo, m.threshold) && ordered(m.threshold, hi)
+                    })
+            }
+            Self::DataBar {
+                color,
+                low,
+                high,
+                min_length,
+                max_length,
+                ..
+            } => {
+                rgb(color) && ordered(*low, *high) && min_length <= max_length && *max_length <= 100
+            }
+            Self::IconSet {
+                icons, thresholds, ..
+            } => {
+                icon_count(icons) == Some(thresholds.len())
+                    && thresholds.iter().all(|t| t.threshold.valid())
+                    // The first cfvo denotes the fallback bucket, with no lower cutoff.
+                    && thresholds[1..]
+                        .windows(2)
+                        .all(|pair| ordered(pair[0].threshold, pair[1].threshold))
+            }
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3382,6 +3761,26 @@ pub enum ComparisonOperator {
     LessThanOrEqual,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ValidationOperator {
+    #[default]
+    Between,
+    NotBetween,
+    Equal,
+    NotEqual,
+    GreaterThan,
+    GreaterThanOrEqual,
+    LessThan,
+    LessThanOrEqual,
+}
+
+impl ValidationOperator {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Between)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataValidationRule {
@@ -3390,18 +3789,180 @@ pub struct DataValidationRule {
     pub kind: DataValidationKind,
     #[serde(default)]
     pub allow_blank: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub warning_only: bool,
     #[serde(default)]
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub option_colors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum DataValidationKind {
     List(Vec<String>),
-    WholeNumber { min: i64, max: i64 },
-    Decimal { min: f64, max: f64 },
-    Date { min_serial: f64, max_serial: f64 },
+    ListRange(String),
+    WholeNumber {
+        #[serde(default)]
+        min: i64,
+        #[serde(default)]
+        max: i64,
+        #[serde(default, skip_serializing_if = "ValidationOperator::is_default")]
+        operator: ValidationOperator,
+    },
+    Decimal {
+        #[serde(default)]
+        min: f64,
+        #[serde(default)]
+        max: f64,
+        #[serde(default, skip_serializing_if = "ValidationOperator::is_default")]
+        operator: ValidationOperator,
+    },
+    Date {
+        #[serde(default)]
+        min_serial: f64,
+        #[serde(default)]
+        max_serial: f64,
+        #[serde(default, skip_serializing_if = "ValidationOperator::is_default")]
+        operator: ValidationOperator,
+    },
+    TextLength {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<u32>,
+        #[serde(default, skip_serializing_if = "ValidationOperator::is_default")]
+        operator: ValidationOperator,
+    },
+    Unique,
     CustomFormula(String),
+}
+
+pub const MULTI_SELECT_SEPARATORS: &[char] = &[',', '，', ';', '；', '、', '\r', '\n'];
+
+impl DataValidationRule {
+    pub fn validate_options(&self) -> Result<(), SchemaValidationError> {
+        if self.option_colors.len() > 512
+            || self.option_colors.values().any(|color| {
+                color.trim().is_empty() || color.len() > 64 || color.chars().any(char::is_control)
+            })
+        {
+            return Err(SchemaValidationError::InvalidValue(
+                "下拉选项颜色配置无效".into(),
+            ));
+        }
+        match &self.kind {
+            DataValidationKind::ListRange(reference) => {
+                if reference.trim().is_empty() {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "下拉引用区域不能为空".into(),
+                    ));
+                }
+            }
+            DataValidationKind::Decimal { min, max, operator } => {
+                if !min.is_finite() || !max.is_finite() {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "小数验证范围必须为有效数字".into(),
+                    ));
+                }
+                if matches!(
+                    operator,
+                    ValidationOperator::Between | ValidationOperator::NotBetween
+                ) && min > max
+                {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "验证最小值不能大于最大值".into(),
+                    ));
+                }
+            }
+            DataValidationKind::WholeNumber { min, max, operator } => {
+                if matches!(
+                    operator,
+                    ValidationOperator::Between | ValidationOperator::NotBetween
+                ) && min > max
+                {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "验证最小值不能大于最大值".into(),
+                    ));
+                }
+            }
+            DataValidationKind::Date {
+                min_serial,
+                max_serial,
+                operator,
+            } => {
+                if !min_serial.is_finite() || !max_serial.is_finite() {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "日期验证范围必须为有效序列号".into(),
+                    ));
+                }
+                if matches!(
+                    operator,
+                    ValidationOperator::Between | ValidationOperator::NotBetween
+                ) && min_serial > max_serial
+                {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "开始日期不能晚于结束日期".into(),
+                    ));
+                }
+            }
+            DataValidationKind::TextLength { min, max, operator } => match operator {
+                ValidationOperator::Between | ValidationOperator::NotBetween => {
+                    if min.is_none() && max.is_none() {
+                        return Err(SchemaValidationError::InvalidValue(
+                            "文本长度验证需要至少指定一个边界".into(),
+                        ));
+                    }
+                    if let (Some(lo), Some(hi)) = (min, max) {
+                        if lo > hi {
+                            return Err(SchemaValidationError::InvalidValue(
+                                "文本长度最小值不能大于最大值".into(),
+                            ));
+                        }
+                    }
+                }
+                _ => {
+                    if min.or(*max).is_none() {
+                        return Err(SchemaValidationError::InvalidValue(
+                            "文本长度验证需要指定目标长度".into(),
+                        ));
+                    }
+                }
+            },
+            DataValidationKind::List(_)
+            | DataValidationKind::Unique
+            | DataValidationKind::CustomFormula(_) => {}
+        }
+        if !self.multiple {
+            return Ok(());
+        }
+        match &self.kind {
+            DataValidationKind::List(options) => {
+                let mut seen = HashSet::new();
+                if options.is_empty()
+                    || options.iter().any(|item| {
+                        item.trim().is_empty()
+                            || item.trim() != item
+                            || item.contains(MULTI_SELECT_SEPARATORS)
+                            || !seen.insert(item)
+                    })
+                {
+                    return Err(SchemaValidationError::InvalidValue(
+                        "多选项不能重复、留空、带首尾空格或包含逗号、分号、顿号和换行".into(),
+                    ));
+                }
+            }
+            DataValidationKind::ListRange(_) => {}
+            _ => {
+                return Err(SchemaValidationError::InvalidValue(
+                    "只有下拉列表可以多选".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -5329,6 +5890,34 @@ mod tests {
     }
 
     #[test]
+    fn sparse_column_layout_validates_dimensions_and_unique_indices() {
+        let column = SheetColumnLayout {
+            column: 25,
+            width: Some(1785),
+            hidden: true,
+        };
+        let mut metadata = SheetMetadata {
+            column_count: Some(26),
+            column_layout: vec![column.clone()],
+            ..Default::default()
+        };
+        metadata.validate("s").unwrap();
+        let wire = serde_json::to_value(&metadata).unwrap();
+        assert_eq!(wire["columnLayout"][0]["width"], 1785);
+        assert_eq!(serde_json::from_value::<SheetMetadata>(wire).unwrap(), metadata);
+        metadata.column_layout.push(column);
+        assert!(metadata.validate("s").is_err());
+        metadata.column_layout.pop();
+        metadata.column_count = Some(25);
+        assert!(metadata.validate("s").is_err());
+        metadata.column_count = None;
+        metadata.column_layout[0].width = Some(0);
+        assert!(metadata.validate("s").is_err());
+        metadata.column_layout[0].width = Some(1786);
+        assert!(metadata.validate("s").is_err());
+    }
+
+    #[test]
     fn spreadsheet_chart_schema_is_typed_and_validates_local_ids_and_grid_bounds() {
         let chart = serde_json::json!({"id":"sales", "title":"销售", "type":"column",
             "range":{"startRow":0,"endRow":3,"startColumn":0,"endColumn":1},
@@ -5743,5 +6332,122 @@ mod tests {
             }}
         });
         assert!(serde_json::from_value::<ArtifactEnvelope>(legacy).is_err());
+    }
+
+    #[test]
+    fn v36_additive_filter_validation_and_outline_schema_is_backwards_compatible() {
+        // Legacy v36 payload without optionColors, operator, rowGroups, columnGroups still loads.
+        let legacy_rule: DataValidationRule = serde_json::from_value(serde_json::json!({
+            "id": "dv-legacy",
+            "range": { "startRow": 0, "startColumn": 0, "endRow": 5, "endColumn": 0 },
+            "kind": { "type": "wholeNumber", "value": { "min": 1, "max": 10 } },
+            "allowBlank": true,
+            "errorMessage": null
+        }))
+        .unwrap();
+        assert!(legacy_rule.option_colors.is_empty());
+        assert_eq!(
+            legacy_rule.kind,
+            DataValidationKind::WholeNumber {
+                min: 1,
+                max: 10,
+                operator: ValidationOperator::Between,
+            }
+        );
+        // Default operator and empty optionColors are omitted when re-serialized.
+        let encoded = serde_json::to_value(&legacy_rule).unwrap();
+        assert!(encoded.get("optionColors").is_none());
+        assert!(encoded["kind"]["value"].get("operator").is_none());
+
+        // New FilterPredicate variants roundtrip cleanly.
+        let predicates = vec![
+            FilterPredicate::NotContains("draft".into()),
+            FilterPredicate::NotEquals(serde_json::json!(42)),
+            FilterPredicate::StartsWith("AB".into()),
+            FilterPredicate::EndsWith("99".into()),
+            FilterPredicate::GreaterThanOrEqual(10.0),
+            FilterPredicate::LessThanOrEqual(20.0),
+            FilterPredicate::Between { min: 1.0, max: 5.0 },
+            FilterPredicate::IsBlank,
+            FilterPredicate::IsNotBlank,
+            FilterPredicate::FillColor(None),
+            FilterPredicate::FillColor(Some("#ffee00".into())),
+            FilterPredicate::FontColor(Some("#112233".into())),
+        ];
+        for predicate in predicates {
+            let json = serde_json::to_value(&predicate).unwrap();
+            let decoded: FilterPredicate = serde_json::from_value(json).unwrap();
+            assert_eq!(decoded, predicate);
+        }
+
+        // New DataValidationKind variants + optionColors roundtrip cleanly.
+        let mut colors = BTreeMap::new();
+        colors.insert("进行中".into(), "#1677ff".into());
+        let range_rule = DataValidationRule {
+            id: "dv-range".into(),
+            range: GridRange {
+                start_row: 0,
+                start_column: 0,
+                end_row: 10,
+                end_column: 0,
+            },
+            kind: DataValidationKind::ListRange("=Sheet2!A1:A5".into()),
+            allow_blank: true,
+            multiple: true,
+            warning_only: false,
+            error_message: None,
+            option_colors: colors,
+        };
+        range_rule.validate_options().unwrap();
+        let unique_rule: DataValidationRule = serde_json::from_value(serde_json::json!({
+            "id": "dv-unique",
+            "range": { "startRow": 0, "startColumn": 0, "endRow": 10, "endColumn": 0 },
+            "kind": { "type": "unique" },
+            "allowBlank": true
+        }))
+        .unwrap();
+        assert_eq!(unique_rule.kind, DataValidationKind::Unique);
+        unique_rule.validate_options().unwrap();
+
+        let text_len_rule: DataValidationRule = serde_json::from_value(serde_json::json!({
+            "id": "dv-len",
+            "range": { "startRow": 0, "startColumn": 0, "endRow": 10, "endColumn": 0 },
+            "kind": { "type": "textLength", "value": { "min": 2, "max": 8, "operator": "between" } },
+            "allowBlank": true
+        }))
+        .unwrap();
+        text_len_rule.validate_options().unwrap();
+
+        // Outline group invariants: nested OK up to 8, partial overlap and depth 9 rejected.
+        let nested_8: Vec<OutlineGroup> = (0..8u32)
+            .map(|d| OutlineGroup {
+                start: d,
+                end: 20 - d,
+                collapsed: false,
+            })
+            .collect();
+        validate_outline_groups(&nested_8, 1_048_576, "s1", "行").unwrap();
+
+        let mut nested_9 = nested_8.clone();
+        nested_9.push(OutlineGroup {
+            start: 8,
+            end: 12,
+            collapsed: false,
+        });
+        assert!(validate_outline_groups(&nested_9, 1_048_576, "s1", "行").is_err());
+
+        let overlap = vec![
+            OutlineGroup {
+                start: 1,
+                end: 5,
+                collapsed: false,
+            },
+            OutlineGroup {
+                start: 3,
+                end: 7,
+                collapsed: false,
+            },
+        ];
+        assert!(validate_outline_groups(&overlap, 1_048_576, "s1", "行").is_err());
     }
 }

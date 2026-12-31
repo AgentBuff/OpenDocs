@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
-import { base, board, button } from "./fixture.js";
+import { base, board, button, canvas } from "./fixture.js";
 import { checkedControl, checkedGuard } from "../support/toolbarChecks.js";
 import { deleteFixture } from "../support/fixtures.js";
 
@@ -171,12 +171,24 @@ board("泳道调整带动图形和连线，撤销重做后重开并拒绝误删"
     "应用设置",
     "取消",
   );
+  const pool = page.locator(".wb-pool");
+  const box = (await pool.boundingBox())!;
   await click(page, "图形 (S)");
   const lib = page.locator(".wb-popover-panel--shapes");
   await lib.getByLabel("图形分类").selectOption("flowchart");
   await expect(lib.getByRole("button")).toHaveCount(19);
   await lib.getByRole("button", { name: "开始或结束" }).click();
+  await expect(canvas(page)).toHaveClass(/wb-cursor--shape/);
+  // Drag-draw directly on top of vertical lane 2 of the swimlane pool.
+  await page.mouse.move(box.x + box.width * 0.42, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.58, box.y + box.height * 0.48, { steps: 6 });
+  await expect(page.locator(".wb-placement svg")).toBeVisible();
+  await page.mouse.up();
+  await expect(page.locator(".wb-node--shape.is-selected")).toBeVisible();
+  await page.keyboard.press("F2");
   const text = page.getByRole("textbox", { name: "图形文字" });
+  await expect(text).toBeFocused();
   await text.fill("采购申请");
   await text.blur();
   await page.getByLabel("文字边距").selectOption("16");
@@ -186,8 +198,6 @@ board("泳道调整带动图形和连线，撤销重做后重开并拒绝误删"
     .toMatchObject({ shape: "terminal", textInset: 16, text: "采购申请" });
   mark("图形库", "图形分类");
   mark("图形属性", "文字边距");
-  const pool = page.locator(".wb-pool");
-  const box = (await pool.boundingBox())!;
   await page.keyboard.press("l");
   await page.mouse.move(box.x + box.width * 0.44, box.y + box.height * 0.73);
   await page.mouse.down();

@@ -36,6 +36,51 @@ pub async fn submit_transaction(
     body: String,
 ) -> Result<Json<TransactionCommit>, AppError> {
     let prepared = transaction_kernel::prepare(&headers, &id, &body)?;
+    submit_prepared(state, user, id, prepared, None).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MentionRequest {
+    transaction: ArtifactCommandEnvelope,
+    mentions: Vec<String>,
+}
+
+pub async fn mention_transaction(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<MentionRequest>,
+) -> Result<Json<TransactionCommit>, AppError> {
+    use crate::artifact_routes::{authorize, Role};
+    authorize(&state, &user, &id, Role::Editor).await?;
+    let body = serde_json::to_string(&input.transaction)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let prepared = transaction_kernel::prepare(&headers, &id, &body)?;
+    if prepared.envelope.origin != TransactionOrigin::Local
+        || prepared.envelope.commands.len() != 1
+        || prepared.envelope.commands[0].type_id != "spreadsheet.setCell"
+    {
+        return Err(AppError::BadRequest(
+            "仅支持在单格输入文本时提及成员".into(),
+        ));
+    }
+    let members = state.oidc.active_members(&headers, &user).await?;
+    let selected = crate::review::spreadsheet_mentions::Selection {
+        recipients: input.mentions,
+        members,
+    };
+    submit_prepared(state, user, id, prepared, Some(selected)).await
+}
+
+async fn submit_prepared(
+    state: AppState,
+    user: CurrentUser,
+    id: String,
+    prepared: transaction_kernel::PreparedTransaction,
+    selected: Option<crate::review::spreadsheet_mentions::Selection>,
+) -> Result<Json<TransactionCommit>, AppError> {
     let history = spreadsheet_history_operation(&prepared.envelope)?;
 
     let _write_guard = state.write_lock.lock().await;
@@ -74,7 +119,29 @@ pub async fn submit_transaction(
         .await;
     }
 
-    execute(&state, &user, snapshot, prepared.envelope, policy, None).await
+    let notice = if let Some(selection) = selected {
+        let ArtifactPayload::Spreadsheet(model) = &snapshot.payload else {
+            return Err(AppError::Forbidden);
+        };
+        let command = spreadsheet_command_from_record(prepared.envelope.commands[0].clone())?;
+        Some(
+            selection
+                .prepare(&state, &user, &meta, model, &policy, command)
+                .await?,
+        )
+    } else {
+        None
+    };
+    execute(
+        &state,
+        &user,
+        snapshot,
+        prepared.envelope,
+        policy,
+        None,
+        notice,
+    )
+    .await
 }
 
 /// Public submissions can only pass server-built commands. Callers hold the
@@ -86,6 +153,7 @@ pub(crate) async fn execute(
     transaction: ArtifactCommandEnvelope,
     policy: crate::spreadsheet_protection::Policy,
     collection: Option<crate::collection::Update>,
+    notice: Option<crate::review::spreadsheet_mentions::Notice>,
 ) -> Result<Json<TransactionCommit>, AppError> {
     let id = transaction.artifact_id.clone();
     let transaction_id = transaction.transaction_id.clone();
@@ -121,11 +189,19 @@ pub(crate) async fn execute(
     let mut engine = SpreadsheetEngine::new(model, transaction.base_revision)
         .map_err(spreadsheet_engine_error)?;
     let (change_set, sorts) = engine
-        .execute_with_sorts(SpreadsheetCommandBatch {
-            base_revision: transaction.base_revision,
-            commands,
-        })
-        .map_err(spreadsheet_engine_error)?;
+        .execute_with_validation_view(
+            SpreadsheetCommandBatch {
+                base_revision: transaction.base_revision,
+                commands,
+            },
+            |model, changes| policy.validation_view(model, changes),
+        )
+        .map_err(|e| match e {
+            SpreadsheetEngineError::DataValidationRejected { .. } if policy.hidden() => {
+                AppError::BadRequest("输入未通过表格的数据验证，请核对允许值或联系所有者。".into())
+            }
+            other => spreadsheet_engine_error(other),
+        })?;
     references.check(state, user, &id, engine.model()).await?;
     let coordinates = coordinates.resolve(state, &id, sorts).await?;
     let writers = if let Some(update) = collection {
@@ -208,6 +284,7 @@ pub(crate) async fn execute(
         },
         &referenced_assets,
         Some(db::SheetUpdate {
+            notice,
             metadata: writers,
             schedule: db::SheetSchedule { smart, coordinates },
         }),
@@ -561,6 +638,7 @@ fn event_type_id(mutation: &SpreadsheetMutation) -> &'static str {
         }
         SpreadsheetMutation::DataValidationUpserted { .. } => "spreadsheet.dataValidationUpserted",
         SpreadsheetMutation::DataValidationRemoved { .. } => "spreadsheet.dataValidationRemoved",
+        SpreadsheetMutation::OutlineGroupsChanged { .. } => "spreadsheet.outlineGroupsChanged",
     }
 }
 
@@ -659,6 +737,16 @@ fn event_payload(mutation: &SpreadsheetMutation) -> serde_json::Value {
         } => serde_json::json!({
             "sheetId": sheet_id,
             "ruleId": rule_id,
+        }),
+        SpreadsheetMutation::OutlineGroupsChanged {
+            sheet_id,
+            axis,
+            after,
+            ..
+        } => serde_json::json!({
+            "sheetId": sheet_id,
+            "axis": axis,
+            "after": after,
         }),
     }
 }

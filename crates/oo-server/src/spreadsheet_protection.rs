@@ -18,9 +18,10 @@ use std::collections::BTreeMap;
 mod coordinates;
 pub(crate) use coordinates::CoordinatePlan;
 mod privacy;
-pub use privacy::toggle;
+mod validation;
 use privacy::PrivateColumn;
 pub(crate) use privacy::WriterUpdate;
+pub use privacy::{preview, toggle};
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -30,7 +31,9 @@ enum Access {
     Edit,
 }
 
-#[derive(Serialize, Deserialize)]
+const MAX_RULES: usize = 256;
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rule {
     sheet_id: String,
@@ -52,10 +55,16 @@ pub struct Policy {
     private_columns: Vec<PrivateColumn>,
     #[serde(rename = "collectionSheetId", skip_serializing_if = "Option::is_none")]
     collection_sheet_id: Option<String>,
+    #[serde(rename = "storageEncrypted", skip_serializing_if = "Option::is_none")]
+    storage_encrypted: Option<bool>,
     #[serde(skip)]
     restricted: bool,
     #[serde(skip)]
     revision: i64,
+    #[serde(skip)]
+    security_version: i64,
+    #[serde(skip)]
+    resolved_role: Option<Role>,
 }
 
 #[derive(Deserialize)]
@@ -66,23 +75,34 @@ pub struct Update {
     rules: Vec<Rule>,
 }
 
-async fn read(state: &AppState, id: &str) -> Result<Policy, AppError> {
-    let row: Option<(i64, String, String, i64)> = sqlx::query_as(
-        "SELECT p.version, p.rules_json, p.privacy_json, a.version FROM spreadsheet_protections p JOIN artifacts a ON a.id=p.artifact_id WHERE p.artifact_id = ?",
+pub(crate) async fn read(state: &AppState, id: &str) -> Result<Policy, AppError> {
+    let row: Option<(i64, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT COALESCE(p.version,0), COALESCE(p.rules_json,'[]'), COALESCE(p.privacy_json,'[]'),
+                a.version, COALESCE(s.version,0)
+         FROM artifacts a LEFT JOIN spreadsheet_protections p ON a.id=p.artifact_id
+         LEFT JOIN artifact_security s ON a.id=s.artifact_id WHERE a.id = ?",
     )
     .bind(id)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((version, json, privacy, revision)) = row else {
+    let Some((version, json, privacy, revision, security_version)) = row else {
         return Ok(Policy::default());
     };
+    let mut private_columns: Vec<PrivateColumn> = serde_json::from_str(&privacy)
+        .map_err(|_| AppError::Internal("隐私填写配置无效".into()))?;
+    if !private_columns.iter().all(PrivateColumn::valid_inputs) {
+        return Err(AppError::Internal("可填写列配置无效".into()));
+    }
+    privacy::resolve_receipts(state, id, &mut private_columns).await?;
     Ok(Policy {
         version,
         revision,
+        security_version,
+        resolved_role: None,
         restricted: false,
         collection_sheet_id: None,
-        private_columns: serde_json::from_str(&privacy)
-            .map_err(|_| AppError::Internal("隐私填写配置无效".into()))?,
+        storage_encrypted: None,
+        private_columns,
         rules: serde_json::from_str(&json)
             .map_err(|_| AppError::Internal("表格保护配置无效".into()))?,
     })
@@ -164,7 +184,18 @@ pub(crate) async fn revoke(
             *level = Access::View;
         }
     }
-    if changed {
+    if policy.revoke_assignments(member) {
+        let rules = serde_json::to_string(&policy.rules)
+            .map_err(|_| AppError::Internal("无法保存表格保护".into()))?;
+        let result = sqlx::query(
+            "UPDATE spreadsheet_protections SET version=version+1,rules_json=?,privacy_json=? WHERE artifact_id=? AND version=?",
+        )
+        .bind(rules).bind(privacy::encode(&policy.private_columns)?).bind(id).bind(policy.version)
+        .execute(&state.pool).await?;
+        if result.rows_affected() != 1 {
+            return Err(AppError::VersionConflict);
+        }
+    } else if changed {
         save(state, id, policy.version, policy.rules).await?;
     }
     Ok(())
@@ -187,7 +218,7 @@ pub async fn put(
     {
         return Err(AppError::VersionConflict);
     }
-    if update.rules.len() > 256 {
+    if update.rules.len() > MAX_RULES {
         return Err(AppError::BadRequest(
             "每个工作簿最多设置 256 条保护规则".into(),
         ));
@@ -195,9 +226,12 @@ pub async fn put(
     let members = db::list_collaborators(&state.pool, &id).await?;
     for (i, rule) in update.rules.iter().enumerate() {
         if !model.sheets.iter().any(|sheet| sheet.id == rule.sheet_id)
-            || rule
-                .range
-                .is_some_and(|r| r.end_row < r.start_row || r.end_column < r.start_column)
+            || rule.range.is_some_and(|r| {
+                r.end_row < r.start_row
+                    || r.end_column < r.start_column
+                    || r.end_row >= 1_048_576
+                    || r.end_column >= 16_384
+            })
             || rule.default_access == Access::Edit
             || update.rules[..i]
                 .iter()
@@ -252,6 +286,10 @@ pub async fn get(
         }
     }
     policy.collection_sheet_id = crate::collection::result_sheet(&state, &id).await?;
+    if role == Role::Owner {
+        policy.expose_rosters();
+        policy.storage_encrypted = Some(crate::storage_cipher::enabled());
+    }
     Ok(Json(policy))
 }
 
@@ -266,6 +304,7 @@ pub(crate) async fn restrictions(
     let mut policy = read(state, &meta.id).await?;
     if user.id == meta.owner_id {
         policy.rules.clear();
+        policy.resolved_role = Some(Role::Owner);
     } else {
         if policy.protected() && policy.revision != meta.version {
             return Err(AppError::VersionConflict);
@@ -303,7 +342,8 @@ fn overlaps(a: GridRange, b: GridRange) -> bool {
 impl Policy {
     // Non-owners receive only their effective levels, never the other grants.
     fn resolve(&mut self, user: &str, role: Role) {
-        self.resolve_privacy(user);
+        self.resolved_role = Some(role);
+        self.resolve_privacy(user, role);
         for rule in &mut self.rules {
             rule.default_access = rule
                 .members
@@ -318,6 +358,12 @@ impl Policy {
             rule.members.clear();
         }
     }
+    pub(crate) fn access_scope(&self) -> Option<(i64, i64, Role)> {
+        Some((self.version, self.security_version, self.resolved_role?))
+    }
+    pub(crate) fn version(&self) -> i64 {
+        self.version
+    }
     pub(crate) fn hidden(&self) -> bool {
         self.restricted
             || self
@@ -329,11 +375,32 @@ impl Policy {
         self.has_private() || !self.rules.is_empty()
     }
     fn allows(&self, sheet: &str, range: Option<GridRange>, required: Access) -> bool {
-        self.privacy_allows(sheet, range)
+        self.privacy_allows(sheet, range, required == Access::Edit)
             && !self.rules.iter().any(|r| {
                 r.sheet_id == sheet
                     && r.default_access < required
                     && r.range.zip(range).is_none_or(|(a, b)| overlaps(a, b))
+            })
+    }
+    // Unresolved policy for a candidate who already has file access. The
+    // caller passes the entire merge and excludes all private anchors.
+    pub(crate) fn mention_visible(
+        &self,
+        user: &str,
+        sheet: &str,
+        range: GridRange,
+        pivot: bool,
+    ) -> bool {
+        !(pivot && self.has_private())
+            && !self.rules.iter().any(|rule| {
+                rule.members
+                    .get(user)
+                    .copied()
+                    .unwrap_or(rule.default_access)
+                    == Access::Hidden
+                    && (pivot
+                        || (rule.sheet_id == sheet
+                            && rule.range.is_none_or(|r| overlaps(r, range))))
             })
     }
     pub(crate) fn can_view_range(&self, sheet: &str, range: GridRange) -> bool {
@@ -404,18 +471,29 @@ impl Policy {
     }
     fn link_visible(&self, attrs: &serde_json::Map<String, serde_json::Value>) -> bool {
         attrs.get(oo_schema::CELL_INTERNAL_LINK).is_none_or(|raw| {
-            serde_json::from_value::<oo_schema::SheetLink>(raw.clone())
-                .is_ok_and(|link| self.can_view_range(&link.sheet_id, link.range))
+            serde_json::from_value::<oo_schema::CellLinkTarget>(raw.clone())
+                .is_ok_and(|link| {
+                    (link.named_range.is_none() || !self.hidden())
+                        && self.can_view_range(&link.sheet_id, link.range)
+                })
         })
     }
     pub(crate) fn mask(&self, model: &mut SpreadsheetModel) {
+        self.mask_with_pending(model, |_, _| false);
+    }
+
+    fn mask_with_pending(
+        &self,
+        model: &mut SpreadsheetModel,
+        pending: impl Fn(&str, &oo_schema::CellModel) -> bool,
+    ) {
         if !self.hidden() {
             return;
         }
         model.metadata.named_ranges.clear();
         for sheet in &mut model.sheets {
             sheet.cells.retain(|c| {
-                self.attributed(&sheet.id, c)
+                (self.attributed(&sheet.id, c) || pending(&sheet.id, c))
                     && self.allows(&sheet.id, Some(point(c.row, c.column)), Access::View)
             });
             // Cached results may reference a hidden cell on any worksheet.
@@ -429,11 +507,19 @@ impl Policy {
                 }
             }
             // A saved filter or group may disclose values outside this projection.
+            // Value lists can cache results of formulas referencing another, hidden sheet.
+            sheet.metadata.auto_filter = None;
+            sheet.metadata.row_groups.clear();
+            sheet.metadata.column_groups.clear();
             sheet.metadata.smart_table = None;
             sheet.metadata.pivots.clear();
             sheet.metadata.media.clear();
             if !self.allows(&sheet.id, None, Access::View) {
+                let inputs = self.input_rules(&sheet.id, &sheet.metadata.data_validations);
                 sheet.metadata = Default::default();
+                sheet.metadata.data_validations = inputs;
+                // A blank assigned row may be beyond the default grid.
+                sheet.metadata.row_count = self.assigned_extent(&sheet.id);
             }
         }
     }
@@ -441,6 +527,38 @@ impl Policy {
         use SpreadsheetCommand::*;
         if !self.protected() {
             return Ok(());
+        }
+        // Permission checks and cell attribution refer to one coordinate space.
+        // Never accept a cell write in the same batch as a privacy rebase.
+        if self.has_private()
+            && commands.iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    InsertRows { .. }
+                        | DeleteRows { .. }
+                        | InsertColumns { .. }
+                        | DeleteColumns { .. }
+                )
+            })
+        {
+            if self.resolved_role != Some(Role::Owner) {
+                return Err(AppError::Forbidden);
+            }
+            if commands.iter().any(|cmd| {
+                !matches!(
+                    cmd,
+                    InsertRows { .. }
+                        | DeleteRows { .. }
+                        | InsertColumns { .. }
+                        | DeleteColumns { .. }
+                        | SetRowDimensions { .. }
+                        | SetColumnDimensions { .. }
+                )
+            }) {
+                return Err(AppError::BadRequest(
+                    "隐私填写期间请分开提交行列调整和内容修改".into(),
+                ));
+            }
         }
         for command in commands {
             if self.has_private() {
@@ -455,6 +573,7 @@ impl Policy {
                     ..
                 } => {
                     self.can_edit_range(sheet_id, point(*row, *column))
+                        && (target.named_range.is_none() || !self.hidden())
                         && self.can_view_range(&target.sheet_id, target.range)
                 }
                 SetCell {
@@ -523,6 +642,7 @@ impl Policy {
                     destination_sheet_id,
                     destination_range,
                     mode,
+                    ..
                 } => {
                     // A value-only fill can turn a cached formula result into a literal.
                     !(self.hidden() && *mode == SpreadsheetPasteMode::Values)
@@ -536,21 +656,29 @@ impl Policy {
                 | UpsertMedia { .. }
                 | DeleteMedia { .. }
                 | ShiftCells { .. }
-                | InsertRows { .. }
-                | DeleteRows { .. }
-                | InsertColumns { .. }
-                | DeleteColumns { .. }
                 | DeleteSheet { .. }
                 | RenameSheet { .. }
+                | EditNamedRange { .. }
                 | SetCalculationMode { .. } => false,
+                InsertRows { .. }
+                | DeleteRows { .. }
+                | InsertColumns { .. }
+                | DeleteColumns { .. } => self.resolved_role == Some(Role::Owner),
                 CreateSheet { id, .. } => !self.rules.iter().any(|r| r.sheet_id == *id),
-                SetRowLayout { sheet_id, .. }
+                SetAutoFilter { sheet_id, .. }
+                | UpsertFilterColumn { sheet_id, .. }
+                | ClearFilterColumn { sheet_id, .. }
+                | GroupAxis { sheet_id, .. }
+                | UngroupAxis { sheet_id, .. }
+                | SetAxisGroupCollapsed { sheet_id, .. }
+                | SetOutlineLevel { sheet_id, .. } => {
+                    !self.hidden() && self.allows(sheet_id, None, Access::Edit)
+                }
+                SetColumnLayout { sheet_id, .. }
+                | SetRowLayout { sheet_id, .. }
                 | UpsertChart { sheet_id, .. }
                 | DeleteChart { sheet_id, .. }
                 | SetFreezePane { sheet_id, .. }
-                | SetAutoFilter { sheet_id, .. }
-                | UpsertFilterColumn { sheet_id, .. }
-                | ClearFilterColumn { sheet_id, .. }
                 | SetRowDimensions { sheet_id, .. }
                 | SetColumnDimensions { sheet_id, .. }
                 | UpsertConditionalFormat { sheet_id, .. }
@@ -586,6 +714,31 @@ mod tests {
         policy.resolve("other", Role::Editor);
         policy
     }
+    #[test]
+    fn shared_column_layout_requires_sheet_wide_edit_access() {
+        let policy = masked_policy();
+        let resize = |id: &str| SpreadsheetCommand::SetColumnLayout {
+            sheet_id: id.into(),
+            columns: vec![oo_schema::SheetColumnLayout {
+                column: 2,
+                width: Some(120),
+                hidden: true,
+            }],
+        };
+        assert!(policy.check(&[resize("public")]).is_ok());
+        assert!(matches!(
+            policy.check(&[resize("private")]),
+            Err(AppError::Forbidden)
+        ));
+        let mut model: SpreadsheetModel = serde_json::from_value(json!({"sheets":[
+            {"id":"private","name":"Private","cells":[],"metadata":{
+                "columnLayout":[{"column":2,"width":120,"hidden":true}]
+            }}
+        ]})).unwrap();
+        policy.mask(&mut model);
+        assert!(model.sheets[0].metadata.column_layout.is_empty());
+    }
+
     #[test]
     fn hidden_sources_mask_pivot_results_and_filters_and_block_refresh() {
         let mut model:SpreadsheetModel=serde_json::from_value(json!({"sheets":[
@@ -648,6 +801,38 @@ mod tests {
         assert!(!view.can_edit_range("private", point(0, 2)));
     }
     #[test]
+    fn masked_names_are_not_exposed_through_visible_links() {
+        let mut model: SpreadsheetModel = serde_json::from_value(json!({
+            "metadata":{"namedRanges":[{"name":"Salary","sheetId":"other","range":point(1,1)}]},
+            "sheets":[
+                {"id":"private","name":"Private","cells":[]},
+                {"id":"other","name":"Other","cells":[{"row":0,"column":0,"value":"目录",
+                    "attrs":{"linkTooltip":"Salary","internalLink":{
+                        "sheetId":"other","range":point(1,1),"namedRange":{"name":"Salary"}
+                    }}}]}
+            ]
+        }))
+        .unwrap();
+        let policy = masked_policy();
+        let cell = &model.sheets[1].cells[0];
+        assert!(policy.can_view_range("other", point(1, 1)));
+        assert!(!policy.link_visible(&cell.attrs));
+        assert!(policy
+            .check(&[SpreadsheetCommand::SetCellInternalLink {
+                sheet_id: "other".into(),
+                row: 0,
+                column: 0,
+                target: cell.internal_link().unwrap(),
+                text: None,
+                tooltip: None,
+            }])
+            .is_err());
+        policy.mask(&mut model);
+        assert!(!serde_json::to_string(&model).unwrap().contains("Salary"));
+        assert_eq!(model.sheets[1].cells[0].value, Some(json!("目录")));
+    }
+
+    #[test]
     fn internal_links_respect_partial_protection_of_merged_destinations() {
         let mut model:SpreadsheetModel=serde_json::from_value(json!({"sheets":[
             {"id":"private","name":"Private","metadata":{"mergedRanges":[{"startRow":0,"endRow":0,"startColumn":0,"endColumn":1}]},"cells":[{"row":0,"column":0,"value":"secret"}]},
@@ -677,9 +862,17 @@ mod tests {
     fn mask_drops_hidden_cells_and_cross_sheet_cached_results() {
         let mut model:SpreadsheetModel=serde_json::from_value(json!({"sheets":[
             {"id":"private","name":"Private","cells":[{"row":0,"column":0,"value":"secret"},{"row":0,"column":1,"value":"public"}]},
-            {"id":"other","name":"Other","cells":[{"row":1,"column":1,"formula":"=Private!A1","value":"secret","attrs":{"cached":"secret"}}]}
+            {"id":"other","name":"Other","metadata":{"autoFilter":{"range":{"startRow":0,"endRow":3,"startColumn":1,"endColumn":1},
+              "columns":[{"column":1,"predicate":{"type":"values","value":["secret"]}}]}},"cells":[{"row":1,"column":1,"formula":"=Private!A1","value":"secret","attrs":{"cached":"secret"}}]}
         ]})).unwrap();
         let policy = masked_policy();
+        assert!(model.sheets[1].metadata.auto_filter.is_some());
+        assert!(policy
+            .check(&[SpreadsheetCommand::SetAutoFilter {
+                sheet_id: "other".into(),
+                range: None
+            }])
+            .is_err());
         policy.mask(&mut model);
         let data = serde_json::to_string(&model).unwrap();
         assert!(!data.contains("secret"));
@@ -687,6 +880,7 @@ mod tests {
         assert!(policy.rules[0].members.is_empty());
         assert!(policy
             .check(&[SpreadsheetCommand::FillRange {
+                pattern: Default::default(),
                 source_sheet_id: "other".into(),
                 source_range: point(1, 1),
                 destination_sheet_id: "other".into(),
@@ -709,11 +903,13 @@ mod tests {
             cells: vec![],
             mode: SpreadsheetPasteMode::All,
             cut_id: None,
+            options: Default::default(),
             source_origin: None,
         };
         assert!(policy.check(&[paste(1)]).is_ok());
         assert!(policy.check(&[paste(1), paste(2)]).is_err());
         let fill = |src, dst| SpreadsheetCommand::FillRange {
+            pattern: Default::default(),
             source_sheet_id: "private".into(),
             source_range: point(src, 1),
             destination_sheet_id: "private".into(),

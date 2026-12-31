@@ -1028,6 +1028,41 @@ pub fn migrate_artifact_v34_to_v35(
     {
         return Err(ArtifactMigrationError::InvalidEnvelope);
     }
+    raw["schemaVersion"] = 35.into();
+    migrate_artifact_v35_to_v36(raw)
+}
+
+/// Existing list rules remain single-choice, and all previous constraints remain blocking.
+pub fn migrate_artifact_v35_to_v36(
+    mut raw: Value,
+) -> Result<ArtifactEnvelope, ArtifactMigrationError> {
+    let version = raw
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .ok_or(ArtifactMigrationError::InvalidEnvelope)?;
+    if version != 35 {
+        return Err(ArtifactMigrationError::UnsupportedSourceVersion(version));
+    }
+    if raw.pointer("/payload/kind").and_then(Value::as_str) == Some("spreadsheet") {
+        for sheet in raw
+            .pointer("/payload/data/sheets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if sheet
+                .pointer("/metadata/dataValidations")
+                .and_then(Value::as_array)
+                .is_some_and(|rules| {
+                    rules
+                        .iter()
+                        .any(|r| r.get("multiple").is_some() || r.get("warningOnly").is_some())
+                })
+            {
+                return Err(ArtifactMigrationError::InvalidEnvelope);
+            }
+        }
+    }
     raw["schemaVersion"] = Value::Number(CURRENT_SCHEMA_VERSION.into());
     let artifact: ArtifactEnvelope = serde_json::from_value(raw)?;
     artifact.validate()?;
@@ -1571,6 +1606,39 @@ mod tests {
         let mut raw = serde_json::to_value(&old).unwrap();
         raw["schemaVersion"] = 24.into();
         assert_eq!(migrate_artifact_v24_to_v25(raw).unwrap(), old);
+    }
+
+    #[test]
+    fn v35_preserves_blocking_rules_and_rejects_preseeded_validation_flags() {
+        let current = ArtifactEnvelope::new(
+            "prior",
+            crate::ArtifactPayload::Spreadsheet(crate::SpreadsheetModel {
+                sheets: vec![crate::SheetModel {
+                    id: "s".into(),
+                    name: "Sheet".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        );
+        let mut raw = serde_json::to_value(&current).unwrap();
+        raw["schemaVersion"] = 35.into();
+        raw["payload"]["data"]["sheets"][0]["metadata"]["dataValidations"] = serde_json::json!([{
+            "id":"r","range":{"startRow":0,"endRow":2,"startColumn":1,"endColumn":1},
+            "kind":{"type":"list","value":["01","02"]}
+        }]);
+        let migrated = migrate_artifact_v35_to_v36(raw.clone()).unwrap();
+        let crate::ArtifactPayload::Spreadsheet(book) = migrated.payload else {
+            panic!()
+        };
+        let rule = &book.sheets[0].metadata.data_validations[0];
+        assert!(!rule.multiple && !rule.warning_only);
+        for flag in ["multiple", "warningOnly"] {
+            let mut invalid = raw.clone();
+            invalid["payload"]["data"]["sheets"][0]["metadata"]["dataValidations"][0][flag] =
+                true.into();
+            assert!(migrate_artifact_v35_to_v36(invalid).is_err());
+        }
     }
 
     #[test]

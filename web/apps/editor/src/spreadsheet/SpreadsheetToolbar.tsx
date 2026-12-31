@@ -1,11 +1,18 @@
+import type { PasteChoice } from "./spreadsheetClipboard.js";
+import { VisualGallery } from "./VisualFields.js";
 import { FontPicker } from "../typography/FontPicker.js";
 import { useId, useState, type ReactNode } from "react";
-import type { ComparisonOperator, ConditionalFormatRule, DataValidationKind } from "@open-office/schema/artifact";
+import type { ComparisonOperator, ConditionalFormatRule } from "@open-office/schema/artifact";
+import { ConditionalRuleManager, type ConditionalManagerProps } from "./ConditionalRuleManager.js";
+import { QuickConditions } from "./QuickConditions.js";
+import { StatisticalFields, validStatistic, type StatisticalPredicate } from "./StatisticalFields.js";
+import { conditionalLabel } from "./spreadsheetConditionalRules.js";
 import { SpreadsheetTableStyles } from "./SpreadsheetTableStyles.js";
 import { Popover, Select } from "@open-office/ui";
 import {
   NUMBER_FORMAT_PRESETS,
   type SpreadsheetSemanticCommand,
+  autoFunctions, type AutoFunction, type SumDirection,
   type CellShift,
   type TableStyleOptions,
   type TableStylePreset,
@@ -23,13 +30,6 @@ import type { ChartType } from "./chartEngine.js";
 
 export type RibbonTab = RibbonTabId | "tableStyle";
 
-export interface ConditionalFormatRuleSummary {
-  id: string;
-  operator: string;
-  value: number;
-  summary?: string;
-}
-
 export type SpreadsheetExport = "xlsx" | "xlsxNotes" | "xlsxValues" | "csv" | "tsv" | "html";
 export const valuesExportLabel = "导出 Excel（仅保留值）";
 
@@ -42,6 +42,7 @@ export interface SpreadsheetToolbarProps {
   disabled: boolean;
   styleState: ToolbarStyleState;
   selectionActive: boolean;
+  multiAreaOrigin?: string;
   canMergeToggle: boolean;
   mergeActive: boolean;
   filterActive: boolean;
@@ -57,7 +58,10 @@ export interface SpreadsheetToolbarProps {
   onRedo: () => void;
   onCopy: () => void;
   onCut: () => void;
-  onPaste: () => void;
+  onPaste: (choice?:PasteChoice) => void;
+  onPasteSpecial: () => void;
+  canPasteWidths?: boolean;
+  canPasteLinks?: boolean;
   onClearContents: () => void;
   onClearFormatting: () => void;
   onFontFamily: (family: string) => void;
@@ -76,6 +80,7 @@ export interface SpreadsheetToolbarProps {
   onMergeCenter: () => void;
   onMergeIdentical?: () => void;
   onNumberFormat: (format: string) => void;
+  onOpenCellFormat?: () => void;
   onShiftCells?: (direction: CellShift) => void;
   onInsertRowAbove?: () => void;
   onInsertRowBelow?: () => void;
@@ -84,12 +89,21 @@ export interface SpreadsheetToolbarProps {
   onInsertColumnRight?: () => void;
   onDeleteColumn?: () => void;
   onFindReplace: () => void;
+  onCustomSort?: () => void;
   onSort: (direction: "ascending" | "descending") => void;
+  onPersonalSortColumn?: (direction: "ascending" | "descending") => void;
+  onOpenPersonalSortDialog?: () => void;
+  personalFilter?: boolean;
+  canShareFilter?: boolean;
+  onPersonalFilter?: () => void;
+  onOpenSavedFilterViews?: () => void;
   onFilterToggle: () => void;
+  onOpenConditionFilter?: () => void;
+  hasAnyColumnFilter?: boolean;
+  onClearAllFilters?: () => void;
   onFreezeToggle: () => void;
   onFreezePreset?: (mode: "topRow" | "firstCol" | "atSelection" | "unfreeze") => void;
-  /** AutoSum：引擎级 =SUM 插入。 */
-  onAutoSum: () => void;
+  onAutoSum: (fn?:AutoFunction, direction?:SumDirection) => void;
   /** 条件格式：CellIs / Formula / ColorScale 规则 upsert。 */
   onUpsertConditionalFormat: (rule: {
     id: string;
@@ -99,19 +113,40 @@ export interface SpreadsheetToolbarProps {
     color?: string;
   }) => void;
   onUpsertConditionalRule?: (rule: Omit<ConditionalFormatRule, "range">) => void;
-  onHighlightDuplicates?: () => void;
+  onHighlightDuplicates?: (source: "conditional" | "data") => void;
+  hasDuplicateHighlight?: boolean;
+  onClearDuplicateHighlight?: () => void;
+  onRejectDuplicates?: () => void;
+  hasRejectDuplicates?: boolean;
+  onClearRejectDuplicates?: () => void;
   onHighlightBlanks?: () => void;
   /** 删除一条条件格式规则。 */
   onDeleteConditionalFormat: (ruleId: string) => void;
   onClearConditionalFormats: () => void;
   /** 当前 sheet 的条件格式规则投影。 */
-  conditionalFormatRules: ReadonlyArray<ConditionalFormatRuleSummary>;
+  conditionalManager: Omit<ConditionalManagerProps, "disabled" | "canDelete" | "remove">;
+  onClearSelectedRules: () => void;
   filterRule: { column: number; label: string } | null;
-  onApplyFilterRule: (type: "contains" | "equals" | "greaterThan" | "lessThan", value: string) => void;
   onClearFilterRule: () => void;
-  dataValidationRules: ReadonlyArray<{ id: string; label: string }>;
-  onApplyDataValidation: (input: { type: DataValidationKind["type"]; first: string; second: string; allowBlank: boolean; errorMessage: string }) => void;
-  onDeleteDataValidation: (ruleId: string) => void;
+  onEditDataValidation?: (ruleId?: string) => void;
+  onOpenDropdownValidation?: () => void;
+  onOpenValidationRules?: () => void;
+  circleInvalidData?: boolean;
+  onToggleCircleInvalidData?: () => void;
+  hasSelectionValidation?: boolean;
+  onClearSelectionValidation?: () => void;
+  onGroupRows?: () => void;
+  onGroupColumns?: () => void;
+  canUngroupRows?: boolean;
+  canUngroupColumns?: boolean;
+  onUngroupRows?: () => void;
+  onUngroupColumns?: () => void;
+  hasOutlineGroups?: boolean;
+  onExpandAllGroups?: () => void;
+  onCollapseAllGroups?: () => void;
+  onOpenSubtotal?: () => void;
+  onOpenImportData?: () => void;
+  onOpenImportRange?: () => void;
   /** 格式刷：复制聚焦样式，下一次选区应用。 */
   onPaintFormatToggle: () => void;
   paintFormatArmed: boolean;
@@ -120,14 +155,15 @@ export interface SpreadsheetToolbarProps {
   onOpenFunctionDialog?: () => void;
   onRecalculate?: () => void;
   calculationMode?: "automatic" | "manual";
+  onOpenNames?: () => void;
   onSetCalculationMode?: (mode: "automatic" | "manual") => void;
   onOpenChart?: (type?: ChartType) => void;
   onOpenPivot?: () => void;
   onOpenSplitColumn?: () => void;
   onOpenRemoveDuplicates?: () => void;
   onToggleCheckboxCells?: () => void;
-  onQuickDropdownValidation?: () => void;
   onTransposePaste?: () => void;
+  onDirectionalFill?: (direction: import("./spreadsheetFill.js").FillDirection) => void;
   onCleanRange?: (mode: "trim" | "upper" | "lower" | "fillZero") => void;
   onOpenTemplates?: () => void;
   onExport?: (format: SpreadsheetExport) => void;
@@ -156,6 +192,8 @@ export interface SpreadsheetToolbarProps {
   onToggleGridlines?: () => void;
   showFormulas?: boolean;
   onToggleFormulas?: () => void;
+  onTrace?: (downstream:boolean)=>void;
+  onRemoveTrace?: ()=>void;
   showZeroValues?: boolean;
   onToggleZeroValues?: () => void;
   themeName?: string;
@@ -166,7 +204,7 @@ export interface SpreadsheetToolbarProps {
   onZoomChange?: (zoom: number) => void;
 }
 
-type Icon = "attachment" | "fill" | "undo" | "redo" | "paste" | "copy" | "cut" | "table" | "cell" | "chart" | "spark" | "shape" | "link" | "pin" | "image" | "comment" | "filter" | "sort" | "columns" | "group" | "validate" | "check" | "shield" | "history" | "import" | "sum" | "formula" | "search" | "eye" | "freeze" | "moon" | "tool" | "eraser" | "pdf" | "magic" | "print" | "grid" | "more" | "alignLeft" | "alignCenter" | "alignRight" | "alignTop" | "alignMiddle" | "alignBottom" | "wrap" | "merge" | "currency" | "percent" | "thousands";
+type Icon = "traceIn" | "traceOut" | "attachment" | "fill" | "undo" | "redo" | "paste" | "copy" | "cut" | "table" | "cell" | "chart" | "spark" | "shape" | "link" | "pin" | "image" | "comment" | "filter" | "filterView" | "sort" | "columns" | "duplicates" | "dropdown" | "group" | "outline" | "validate" | "check" | "shield" | "history" | "import" | "sum" | "formula" | "search" | "eye" | "freeze" | "moon" | "tool" | "eraser" | "pdf" | "magic" | "print" | "grid" | "more" | "alignLeft" | "alignCenter" | "alignRight" | "alignTop" | "alignMiddle" | "alignBottom" | "wrap" | "merge" | "currency" | "percent" | "thousands";
 type Action = {
   label: string;
   icon: Icon;
@@ -177,6 +215,7 @@ type Action = {
   /** 该动作对应的语义命令；缺席表示纯占位/尚未接入引擎。 */
   capability?: SpreadsheetSemanticCommand["typeId"];
 };
+type MenuEntry = Action | { divider: true; key: string };
 
 /** 过滤掉服务端未发布对应命令的动作，避免渲染必然 400 的按钮。 */
 function gateActions(actions: Action[], available: ReadonlySet<string>): Action[] {
@@ -191,7 +230,17 @@ function Glyph({ name }: { name: Icon }) {
     undo: <path {...p} d="M8 4 4.5 7.5 8 11M5 7.5h5a3.5 3.5 0 1 1 0 7H8" />, redo: <path {...p} d="m10 4 3.5 3.5L10 11m3-3.5H8a3.5 3.5 0 1 0 0 7h2" />,
     paste: <><rect {...p} x="5" y="4" width="8" height="10" rx="1" /><path {...p} d="M7 4V2.5h4V4M7 8h4M7 10.5h4" /></>, copy: <><rect {...p} x="6" y="5" width="7.5" height="8" rx=".8" /><path {...p} d="M4 11V3.8c0-.5.3-.8.8-.8H11" /></>, cut: <><circle {...p} cx="5" cy="12" r="1.6" /><circle {...p} cx="12" cy="12" r="1.6" /><path {...p} d="m6.3 10.9 5.1-7M11.7 10.9 6.6 3.9" /></>,
     table: <><rect {...p} x="2.7" y="3" width="12.6" height="12" rx=".7" /><path {...p} d="M2.7 7h12.6M2.7 11h12.6M7 3v12M11 3v12" /></>, cell: <><rect {...p} x="3" y="3" width="12" height="12" rx=".7" /><path {...p} d="M6 6h6M6 9h6M6 12h3" /></>, chart: <path {...p} d="M3 15V3M3 15h12M6 12V9M9 12V5M12 12V7" />, spark: <><path {...p} d="m2.5 12 3-3.5 2.6 1.7L11 5l4.5 2" /><path {...p} d="M2.5 15h13" /></>, shape: <><circle {...p} cx="6" cy="6" r="2.6" /><rect {...p} x="9" y="9" width="5.5" height="5.5" rx=".5" /></>, link: <><path {...p} d="M7.2 11.2 6 12.4a2.4 2.4 0 0 1-3.4-3.4l2.8-2.8A2.4 2.4 0 0 1 8.8 6" /><path {...p} d="m10.8 6.8 1.2-1.2A2.4 2.4 0 1 1 15.4 9l-2.8 2.8A2.4 2.4 0 0 1 9.2 12" /><path {...p} d="m6.7 11.3 4.6-4.6" /></>, pin: <><circle {...p} cx="9" cy="8" r="4.8" /><path {...p} d="M9 12.8v2M7.3 8h3.4M9 6.3v3.4" /></>, image: <><rect {...p} x="2.5" y="3" width="13" height="12" rx="1" /><circle {...p} cx="6.2" cy="6.8" r="1.1" /><path {...p} d="m3 13 3.5-3.5 2.4 2 2.1-1.8 4 3.3" /></>, comment: <><path {...p} d="M3 3.5h12v8H8l-3.5 3v-3H3z" /><path {...p} d="M6 6.5h6M6 8.5h4" /></>,
-    filter: <path {...p} d="M2.5 3.5h13l-5.1 5.7v4l-2.8 1.3V9.2z" />, sort: <path {...p} d="M5 3v11M2.8 11.8 5 14l2.2-2.2M11 3h4M11 6h3M11 9h2" />, columns: <path {...p} d="M4 3v12M9 3v12M14 3v12M2.5 5.5h3M7.5 8h3M12.5 11h3" />, group: <><rect {...p} x="3" y="3" width="5.5" height="5.5" rx=".8" /><rect {...p} x="9.5" y="9.5" width="5.5" height="5.5" rx=".8" /><path {...p} d="m8.5 6 2 2" /></>, validate: <><rect {...p} x="3" y="3" width="12" height="12" rx=".8" /><path {...p} d="m5.5 9 2 2 5-5" /></>, check: <path {...p} d="m3 9 3.5 3.5L15 4" />, shield: <><path {...p} d="M9 2.5 14 4v4c0 3.3-2 5.7-5 7.5C6 13.7 4 11.3 4 8V4z" /><path {...p} d="M9 6v4M9 12h.01" /></>, history: <path {...p} d="M3 8.5A6 6 0 1 0 5 4M3 3.5V8h4.5" />, import: <path {...p} d="M9 2.5v9M5.5 8 9 11.5 12.5 8M3 14.5h12" />,
+    filter: <path {...p} d="M2.5 3.5h13l-5.1 5.7v4l-2.8 1.3V9.2z" />,
+    filterView: <><path {...p} d="M2.5 3.5h10.5L9 8.1v3.3l-2.2 1.1V8.1z" /><circle {...p} cx="13.2" cy="12.5" r="2.2" /><path {...p} d="M13.2 12.5h.01" /></>,
+    sort: <path {...p} d="M5 3v11M2.8 11.8 5 14l2.2-2.2M11 3h4M11 6h3M11 9h2" />,
+    columns: <path {...p} d="M4 3v12M9 3v12M14 3v12M2.5 5.5h3M7.5 8h3M12.5 11h3" />,
+    duplicates: <><rect {...p} x="2.8" y="3.2" width="8.4" height="8.4" rx="1.2" /><path {...p} d="M6.8 11.6v2.2a1.2 1.2 0 0 0 1.2 1.2h6a1.2 1.2 0 0 0 1.2-1.2v-6a1.2 1.2 0 0 0-1.2-1.2h-2.8" /><path {...p} d="M5.2 7.4h3.6" /></>,
+    dropdown: <><rect {...p} x="2.5" y="4.5" width="13" height="9" rx="2" /><path {...p} d="M5.2 9h4M11.3 8.1 12.8 9.7 14.3 8.1" /></>,
+    group: <><rect {...p} x="3" y="3" width="5.5" height="5.5" rx=".8" /><rect {...p} x="9.5" y="9.5" width="5.5" height="5.5" rx=".8" /><path {...p} d="m8.5 6 2 2" /></>,
+    outline: <><rect {...p} x="2.5" y="10.2" width="5" height="5" rx=".9" /><path {...p} d="M4 12.7h2M5 10.2V4.5h2M9.5 4.5h6M9.5 8.5h6M9.5 12.7h6" /></>,
+    validate: <><rect {...p} x="3" y="3" width="12" height="12" rx=".8" /><path {...p} d="m5.5 9 2 2 5-5" /></>, check: <path {...p} d="m3 9 3.5 3.5L15 4" />, shield: <><path {...p} d="M9 2.5 14 4v4c0 3.3-2 5.7-5 7.5C6 13.7 4 11.3 4 8V4z" /><path {...p} d="M9 6v4M9 12h.01" /></>, history: <path {...p} d="M3 8.5A6 6 0 1 0 5 4M3 3.5V8h4.5" />, import: <path {...p} d="M9 2.5v9M5.5 8 9 11.5 12.5 8M3 14.5h12" />,
+    traceIn: <path {...p} d="M2 2h5v4H2zM2 12h5v4H2zM8 4h2l5 5-5 5H8M9 9h6m-2-2 2 2-2 2" />,
+    traceOut: <path {...p} d="M11 2h5v4h-5zM11 12h5v4h-5zM2 9h3l4-5M5 9l4 5M6 4h3v3M6 14h3v-3" />,
     sum: <path {...p} d="M13.5 3.5h-8L10 9l-4.5 5.5h8" />, formula: <path {...p} d="M4 3.5h10M5 14.5l5-11M7 8.5h5M4 14.5h10" />, search: <><circle {...p} cx="7.5" cy="7.5" r="4" /><path {...p} d="m10.5 10.5 4 4" /></>, eye: <><path {...p} d="M2.5 9s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4-6.5-4-6.5-4Z" /><circle {...p} cx="9" cy="9" r="1.6" /></>, freeze: <path {...p} d="M9 2.5v13M3.4 5.8l11.2 6.4M14.6 5.8 3.4 12.2M4.7 3.6l8.6 10.8M13.3 3.6 4.7 14.4" />, moon: <path {...p} d="M14 11.6A5.5 5.5 0 0 1 6.4 4 5.5 5.5 0 1 0 14 11.6Z" />, tool: <path {...p} d="m11.8 3.2 3 3-7.9 7.9-3.2.2.2-3.2zM10.4 4.6l3 3" />, eraser: <><path {...p} d="m4 11 6.8-7 3.3 3.2-6.7 7H4.8L3 12.4z" /><path {...p} d="m8.2 6.7 3.3 3.2M7.5 14.2H15" /></>, pdf: <><path {...p} d="M5 2.5h5l3 3V15H5a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1Z" /><path {...p} d="M10 2.5v3h3M6 11h6M6 8h3" /></>, magic: <path {...p} d="m4 14 7.7-7.7M10.5 3.8l.5-1.3.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5zM4.2 7.4l.7-1.9.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7z" />, print: <path {...p} d="M5 6V2.8h8V6M5 12H3.5v-5h11v5H13M5 10h8v5H5z" />, grid: <><rect {...p} x="3" y="3" width="12" height="12" rx=".6" /><path {...p} d="M3 7h12M3 11h12M7 3v12M11 3v12" /></>, more: <><circle fill="currentColor" cx="4" cy="9" r="1" /><circle fill="currentColor" cx="9" cy="9" r="1" /><circle fill="currentColor" cx="14" cy="9" r="1" /></>,
     alignLeft: <path {...p} d="M3 4h10M3 7.3h7M3 10.7h11.5M3 14h8" />, alignCenter: <path {...p} d="M4 4h10M5.5 7.3h7M3 10.7h12M5 14h8" />, alignRight: <path {...p} d="M5 4h10M8 7.3h7M3.5 10.7H15M7 14h8" />,
     alignTop: <path {...p} d="M3 3.5h12M6 6h6M7 8.8h4M8 11.6h2M9 15V6" />, alignMiddle: <path {...p} d="M3 9h12M6 4.5h6M7 6.8h4M7 11.2h4M6 13.5h6" />, alignBottom: <path {...p} d="M3 14.5h12M6 12h6M7 9.2h4M8 6.4h2M9 3v9" />,
@@ -245,6 +294,7 @@ function HomeTile({ label, icon, disabled, onClick, menu, active }: Action & { a
       disabled={disabled}
       onClick={onClick}
       title={label}
+      aria-label={label}
       aria-pressed={active}
     >
       <Glyph name={icon} />
@@ -297,6 +347,30 @@ function rowColumnActions(props: SpreadsheetToolbarProps): Action[] {
   ];
 }
 
+function renderMenuEntries(entries: MenuEntry[], disabled: boolean | undefined, close: () => void) {
+  return entries.map((entry) => {
+    if ("divider" in entry) {
+      return <hr key={entry.key} className="ssr__menu-divider" />;
+    }
+    return (
+      <button
+        key={entry.label}
+        type="button"
+        role="menuitem"
+        className={`ssr__option${entry.pressed ? " is-active" : ""}`}
+        aria-pressed={entry.pressed}
+        disabled={disabled || entry.disabled}
+        onClick={() => {
+          entry.onClick?.();
+          close();
+        }}
+      >
+        {entry.label}
+      </button>
+    );
+  });
+}
+
 function ActionMenu({
   label,
   icon,
@@ -304,7 +378,7 @@ function ActionMenu({
   actions,
   tile = false,
   active = false,
-}: Action & { actions: Action[]; tile?: boolean; active?: boolean }) {
+}: Action & { actions: MenuEntry[]; tile?: boolean; active?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover
@@ -314,21 +388,7 @@ function ActionMenu({
       role="menu"
       content={
         <div aria-label={label} className="ssr__optionlist">
-          {actions.map((action) => (
-            <button
-              key={action.label}
-              type="button"
-              role="menuitem"
-              className={`ssr__option${action.pressed ? " is-active" : ""}`}
-              disabled={disabled || action.disabled}
-              onClick={() => {
-                action.onClick?.();
-                setOpen(false);
-              }}
-            >
-              {action.label}
-            </button>
-          ))}
+          {renderMenuEntries(actions, disabled, () => setOpen(false))}
         </div>
       }
     >
@@ -347,6 +407,67 @@ function ActionMenu({
         {!tile && <i className="ssr__chevron" />}
       </button>
     </Popover>
+  );
+}
+
+function SplitTile({
+  label,
+  menuLabel,
+  icon,
+  primaryTitle,
+  active = false,
+  primaryDisabled,
+  menuDisabled,
+  onPrimaryClick,
+  actions,
+}: {
+  label: string;
+  menuLabel: string;
+  icon: Icon;
+  primaryTitle?: string;
+  active?: boolean;
+  primaryDisabled?: boolean;
+  menuDisabled?: boolean;
+  onPrimaryClick?: () => void;
+  actions: MenuEntry[];
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`ssr__split-tile${active ? " is-active" : ""}`}>
+      <button
+        type="button"
+        className={`ssr__split-main${active ? " is-active" : ""}`}
+        title={primaryTitle ?? label}
+        aria-label={label}
+        aria-pressed={active}
+        disabled={primaryDisabled}
+        onClick={onPrimaryClick}
+      >
+        <Glyph name={icon} />
+        <span>{label}</span>
+      </button>
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        placement="bottom-start"
+        role="menu"
+        content={
+          <div aria-label={menuLabel} className="ssr__optionlist">
+            {renderMenuEntries(actions, menuDisabled, () => setOpen(false))}
+          </div>
+        }
+      >
+        <button
+          type="button"
+          className={`ssr__split-caret${active ? " is-active" : ""}`}
+          title={menuLabel}
+          aria-label={menuLabel}
+          disabled={menuDisabled}
+        >
+          <i className="ssr__chevron" />
+        </button>
+      </Popover>
+    </div>
   );
 }
 
@@ -491,16 +612,11 @@ const CF_PRESET_STYLES = [
   { id: "blue", label: "浅蓝填充深蓝字", bg: "#e8f3ff", fg: "#165dff" },
 ] as const;
 
-const COLOR_SCALE_PRESETS = [
-  { id: "red-green", label: "红 — 绿色阶", min: "#ffccc7", max: "#b7eb8f" },
-  { id: "blue-white", label: "白 — 蓝色阶", min: "#f0f5ff", max: "#69b1ff" },
-  { id: "yellow-green", label: "黄 — 绿色阶", min: "#fffbe6", max: "#95de64" },
-] as const;
-
 function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbarProps; inactive: boolean }) {
   const thresholdId = useId();
+  const [statistic, setStatistic] = useState<StatisticalPredicate>({ type: "top10", value: { bottom: false, rank: 10, percent: false } });
   const [operator, setOperator] = useState<ComparisonOperator>("greaterThan");
-  const [view, setView] = useState<"menu" | "new" | "formula" | "colorScale" | "manage">("menu");
+  const [view, setView] = useState<"menu" | "new" | "formula" | "dataBar" | "iconSet" | "colorScale" | "statistic" | "quick" | "manage">("menu");
   const operators: Array<[ComparisonOperator, string]> = [
     ["greaterThan", "大于"],
     ["lessThan", "小于"],
@@ -515,7 +631,32 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
   const parsed = Number(threshold);
   const valid = threshold !== "" && Number.isFinite(parsed);
   const canUpsert = props.availableCapabilities.has("spreadsheet.upsertConditionalFormat");
+  const canDelete = !props.disabled && props.availableCapabilities.has("spreadsheet.deleteConditionalFormat");
   const chosenStyle = CF_PRESET_STYLES.find((s) => s.id === stylePreset) ?? CF_PRESET_STYLES[0];
+
+  const applyStyled = (predicate: ConditionalFormatRule["predicate"]) => props.onUpsertConditionalRule?.({
+    id: "cf-" + crypto.randomUUID(), predicate,
+    style: {
+      numberFormat: null, alignment: null, borders: null,
+      font: { family: null, size: null, bold: true, italic: false, strikethrough: false, underline: false, color: chosenStyle.fg },
+      fill: { foreground: null, background: chosenStyle.bg },
+    },
+  });
+  const presets = (
+    <div className="ssr__cf-presets">
+      {CF_PRESET_STYLES.map((preset) => (
+        <button
+          key={preset.id}
+          type="button"
+          className={`ssr__cf-swatch${stylePreset === preset.id ? " is-active" : ""}`}
+          style={{ background: preset.bg, color: preset.fg }}
+          onClick={() => setStylePreset(preset.id)}
+        >
+          {preset.label.slice(0, 2)}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <div className="ssr__cformat">
@@ -527,7 +668,7 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
           <button
             type="button"
             disabled={inactive || !canUpsert}
-            onClick={() => props.onHighlightDuplicates?.()}
+            onClick={() => props.onHighlightDuplicates?.("conditional")}
           >
             高亮重复值
           </button>
@@ -538,18 +679,33 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
           >
             高亮空值
           </button>
+          <button type="button" onClick={() => setView("quick")}>区间、文本与错误值 <span>›</span></button>
+          <button type="button" onClick={() => {
+            setStatistic({ type: "top10", value: { bottom: false, rank: 10, percent: false } });
+            setView("statistic");
+          }}>前后排名 <span>›</span></button>
+          <button type="button" onClick={() => {
+            setStatistic({ type: "aboveAverage", value: { above: true, equal: false, deviations: 0 } });
+            setView("statistic");
+          }}>平均值 <span>›</span></button>
           <button type="button" onClick={() => setView("formula")}>
             自定义公式 <span>›</span>
           </button>
+          <button type="button" onClick={() => setView("dataBar")}>数据条 <span>›</span></button>
+          <button type="button" onClick={() => setView("iconSet")}>图标集 <span>›</span></button>
           <button type="button" onClick={() => setView("colorScale")}>
             色阶 <span>›</span>
           </button>
           <hr />
           <button type="button" onClick={() => setView("new")}>新建条件格式</button>
           <button type="button" onClick={() => setView("manage")}>管理条件格式</button>
+          <button type="button" disabled={inactive || !canDelete || !canUpsert || !props.conditionalManager.rules.length}
+            onClick={props.onClearSelectedRules}>
+            清除所选区域规则
+          </button>
           <button
             type="button"
-            disabled={inactive || !props.conditionalFormatRules.length || !props.availableCapabilities.has("spreadsheet.deleteConditionalFormat")}
+            disabled={inactive || !props.conditionalManager.rules.length || !props.availableCapabilities.has("spreadsheet.deleteConditionalFormat")}
             onClick={props.onClearConditionalFormats}
           >
             清除本工作表规则
@@ -558,7 +714,7 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
       )}
 
       {view !== "menu" && (
-        <div className="ssr__condition-editor">
+        <div className={"ssr__condition-editor" + (["manage","colorScale","dataBar","iconSet"].includes(view) ? " is-managing" : "")}>
           <button type="button" className="ssr__condition-back" onClick={() => setView("menu")}>
             ‹ 条件格式
           </button>
@@ -569,7 +725,9 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
                 ? "自定义公式条件格式"
                 : view === "colorScale"
                   ? "色阶渐变规则"
-                  : "当前工作表规则"}
+                  : view === "dataBar" ? "数据条" : view === "iconSet" ? "图标集"
+                  : view === "quick" ? "区间、文本与错误值"
+                  : view === "statistic" ? (statistic.type === "top10" ? "前后排名" : "平均值") : "当前工作表规则"}
           </strong>
 
           {view === "new" && (
@@ -609,22 +767,27 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
                   应用
                 </button>
               </div>
-              <div className="ssr__cf-presets">
-                {CF_PRESET_STYLES.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`ssr__cf-swatch${stylePreset === preset.id ? " is-active" : ""}`}
-                    style={{ background: preset.bg, color: preset.fg }}
-                    onClick={() => setStylePreset(preset.id)}
-                  >
-                    {preset.label.slice(0, 2)}
-                  </button>
-                ))}
-              </div>
+              {presets}
               <p>应用到当前选区，满足条件自动高亮显示。</p>
             </>
           )}
+
+          {view === "quick" && <div className="ss-cf-edit">
+            {presets}
+            <QuickConditions origin={props.conditionalManager.areas[0]} disabled={inactive || !canUpsert}
+              apply={value => applyStyled({type: "formula", value})} />
+            <p>保存后可在管理条件格式中编辑公式。</p>
+          </div>}
+
+          {view === "statistic" && <div className="ss-cf-edit">
+            <StatisticalFields predicate={statistic} change={setStatistic} />
+            {presets}
+            <p>{statistic.type === "top10" ? "按区域分别排名，并列数字一起高亮。" : "按区域分别计算，忽略文本和空白。"}</p>
+            <div className="ss-cf-line ss-cf-actions">
+              <button type="button" className="primary" disabled={inactive || !canUpsert || !validStatistic(statistic)}
+                onClick={() => applyStyled(statistic)}>应用</button>
+            </div>
+          </div>}
 
           {view === "formula" && (
             <>
@@ -642,66 +805,34 @@ function ConditionalFormatPanel({ props, inactive }: { props: SpreadsheetToolbar
                   type="button"
                   className="ssr__home-mini"
                   disabled={inactive || !customFormula.trim().startsWith("=") || !canUpsert}
-                  onClick={() =>
-                    props.onUpsertConditionalRule?.({
-                      id: `cf-formula-${Date.now()}`,
-                      predicate: { type: "formula", value: customFormula.trim() },
-                      style: {
-                        numberFormat: null,
-                        font: { family: null, size: null, bold: true, italic: false, strikethrough: false, underline: false, color: chosenStyle.fg },
-                        fill: { foreground: null, background: chosenStyle.bg },
-                        alignment: null,
-                        borders: null,
-                      },
-                    })
-                  }
+                  onClick={() => applyStyled({ type: "formula", value: customFormula.trim() })}
                 >
                   应用
                 </button>
               </div>
-              <p>公式相对于选区左上角求值，返回 TRUE 时高亮。</p>
+              {presets}
+              <p>{props.multiAreaOrigin ? "以首个区域的 " + props.multiAreaOrigin + " 为起点，其他区域自动调整相对引用。" : "公式相对于选区左上角求值，返回 TRUE 时高亮。"}</p>
             </>
           )}
 
-          {view === "colorScale" && (
-            <div className="ssr__cf-scale-list">
-              {COLOR_SCALE_PRESETS.map((scalePreset) => (
-                <button
-                  key={scalePreset.id}
-                  type="button"
-                  className="ssr__cf-scale-btn"
-                  disabled={inactive || !canUpsert}
-                  onClick={() =>
-                    props.onUpsertConditionalRule?.({
-                      id: `cf-scale-${Date.now()}`,
-                      predicate: { type: "colorScale", value: { min: scalePreset.min, max: scalePreset.max } },
-                      style: { numberFormat: null, font: null, fill: null, alignment: null, borders: null },
-                    })
-                  }
-                >
-                  <span
-                    className="ssr__cf-scale-bar"
-                    style={{ background: `linear-gradient(90deg, ${scalePreset.min}, ${scalePreset.max})` }}
-                  />
-                  <span>{scalePreset.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {props.conditionalFormatRules.length === 0 && view === "manage" && <p>当前工作表没有条件格式规则</p>}
-          {props.conditionalFormatRules.length > 0 && (
+          {(view === "colorScale" || view === "dataBar" || view === "iconSet") &&
+            <VisualGallery kind={view} disabled={inactive || !canUpsert} apply={predicate =>
+              props.onUpsertConditionalRule?.({id: "cf-" + crypto.randomUUID(), predicate,
+                style: { numberFormat:null, font:null, fill:null, alignment:null, borders:null }})}/>}
+          {view === "manage" && <ConditionalRuleManager {...props.conditionalManager}
+            disabled={props.disabled || !canUpsert} canDelete={canDelete} remove={props.onDeleteConditionalFormat} />}
+          {view !== "manage" && props.conditionalManager.rules.length > 0 && (
             <div className="ssr__cformat-rules" role="list" aria-label="现有规则">
-              {props.conditionalFormatRules.map((rule) => (
+              {props.conditionalManager.rules.map((rule) => (
                 <div key={rule.id} className="ssr__cformat-rule" role="listitem">
                   <span>
-                    {rule.summary ?? `${operators.find((entry) => entry[0] === rule.operator)?.[1] ?? rule.operator} ${rule.value}`}
+                    {conditionalLabel(rule)}
                   </span>
                   <button
                     type="button"
                     className="ssr__cformat-delete"
                     title="删除规则"
-                    disabled={!props.availableCapabilities.has("spreadsheet.deleteConditionalFormat")}
+                    disabled={!canDelete}
                     onClick={() => props.onDeleteConditionalFormat(rule.id)}
                   >
                     ×
@@ -737,6 +868,28 @@ function chartMenuActions(props: SpreadsheetToolbarProps): Action[] {
   ];
 }
 
+function AutoSumButton({props,tile=false}:{props:SpreadsheetToolbarProps;tile?:boolean}) {
+  const disabled=props.disabled || !props.availableCapabilities.has("spreadsheet.setCell");
+  const actions:MenuEntry[]=[
+    ...(Object.keys(autoFunctions) as AutoFunction[]).map(fn=>({
+      label:fn==="COUNT" ? "计数（数字）" : autoFunctions[fn].label,
+      icon:"sum" as const,onClick:()=>props.onAutoSum(fn),
+    })),
+    {divider:true,key:"direction"},
+    {label:"按行求和",icon:"sum",onClick:()=>props.onAutoSum("SUM","rows")},
+    {label:"按列求和",icon:"sum",onClick:()=>props.onAutoSum("SUM","columns")},
+    {divider:true,key:"functions"},
+    {label:"其他函数…",icon:"formula",disabled:props.readOnlyCell,onClick:props.onOpenFunctionDialog},
+  ];
+  const apply=()=>props.onAutoSum("SUM");
+  return tile ? <SplitTile label="自动求和" menuLabel="自动汇总选项" primaryTitle="自动求和 (Alt + =)" icon="sum"
+    primaryDisabled={disabled} menuDisabled={disabled} onPrimaryClick={apply} actions={actions}/> :
+    <div className="ssr__merge-split">
+      <HomeMini label="求和" icon="sum" disabled={disabled} onClick={apply}/>
+      <ActionMenu label="自动汇总选项" icon="more" disabled={disabled} actions={actions}/>
+    </div>;
+}
+
 function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inactive: boolean }) {
   const [borderOpen, setBorderOpen] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
@@ -744,6 +897,7 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
   const canFormat = can("spreadsheet.formatRange");
   const canMerge = can("spreadsheet.mergeCells") && can("spreadsheet.unmergeCells");
   const sizeLabel = props.styleState.size != null ? String(props.styleState.size) : "10";
+  const noPaste = props.readOnlyCell || props.disabled || !props.clipboardHasContent || !can("spreadsheet.pasteRange");
   const formatLabel = props.styleState.numberFormat
     ? (NUMBER_FORMAT_PRESETS.find((preset) => preset.key === props.styleState.numberFormat)?.label ?? props.styleState.numberFormat)
     : "常规";
@@ -751,7 +905,22 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
   return (
     <div className="ssr__homebar" role="toolbar" aria-label="开始">
       <div className="ssr__home-stack">
-        <HomeMini iconOnly label="粘贴" icon="paste" disabled={props.readOnlyCell || props.disabled || !props.clipboardHasContent || !can("spreadsheet.pasteRange")} onClick={props.onPaste} />
+        <div className="ssr__paste">
+          <HomeMini iconOnly label="粘贴" icon="paste" disabled={noPaste} onClick={()=>props.onPaste()} />
+          <ActionMenu label="选择性粘贴" icon="more" disabled={noPaste} actions={[
+            {label:"仅粘贴数值",icon:"paste",onClick:()=>props.onPaste("values")},
+            {label:"仅粘贴公式",icon:"paste",onClick:()=>props.onPaste("formulas")},
+            {label:"仅粘贴格式",icon:"paste",onClick:()=>props.onPaste("formats")},
+            {label:"粘贴数值和格式",icon:"paste",onClick:()=>props.onPaste("valuesFormats")},
+            {divider:true,key:"width"},
+            {label:"保留源列宽粘贴",icon:"columns",disabled:!props.canPasteWidths,onClick:()=>props.onPaste("keepWidths")},
+            {label:"仅粘贴列宽",icon:"columns",disabled:!props.canPasteWidths,onClick:()=>props.onPaste("widths")},
+            {divider:true,key:"transpose"},
+            {label:"转置粘贴",icon:"table",onClick:props.onTransposePaste},
+            {label:"粘贴链接",icon:"paste",disabled:!props.canPasteLinks,onClick:()=>props.onPaste("links")},
+            {label:"选择性粘贴…",icon:"paste",onClick:props.onPasteSpecial},
+          ]}/>
+        </div>
         <div>
           <HomeMini iconOnly label="剪切" icon="cut" disabled={inactive || !can("spreadsheet.clearRange")} onClick={props.onCut} />
           <HomeMini iconOnly label="复制" icon="copy" disabled={props.disabled || !props.selectionActive} onClick={props.onCopy} />
@@ -826,6 +995,7 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
             placement="bottom-start"
             content={
               <SpreadsheetTableStyles
+                allowFilter={!props.multiAreaOrigin}
                 onPick={(preset, options) => {
                   props.onTableStyle(preset, options);
                   setTableOpen(false);
@@ -900,8 +1070,11 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
           value={props.styleState.numberFormat ?? "General"}
           wide
           disabled={inactive || !canFormat}
-          options={NUMBER_FORMAT_PRESETS.map((preset) => ({ value: preset.key, label: `${preset.label}（${preset.sample}）` }))}
-          onPick={props.onNumberFormat}
+          options={[
+            ...NUMBER_FORMAT_PRESETS.map((preset) => ({ value: preset.key, label: `${preset.label}（${preset.sample}）` })),
+            ...(props.onOpenCellFormat ? [{value:"more", label:"更多数字格式…"}] : []),
+          ]}
+          onPick={value => value === "more" ? props.onOpenCellFormat?.() : props.onNumberFormat(value)}
         />
         <div className="ssr__home-numberrow">
           <HomeMini iconOnly label="货币" icon="currency" disabled={inactive || !canFormat} onClick={() => props.onNumberFormat("¥#,##0.00")} />
@@ -911,14 +1084,19 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
       </div>
 
       <div className="ssr__home-pairgrid ssr__home-data-grid">
-        <HomeMini label="筛选" icon="filter" disabled={props.disabled || !can("spreadsheet.setAutoFilter")} onClick={props.onFilterToggle} active={props.filterActive} />
+        <HomeMini label="筛选" icon="filter" disabled={!props.personalFilter && (props.disabled || props.canShareFilter === false || !can("spreadsheet.setAutoFilter"))} onClick={props.onFilterToggle} active={props.filterActive} />
         <ActionMenu
           label="排序"
           icon="sort"
-          disabled={inactive || !can("spreadsheet.sortRange")}
-          actions={[
+          disabled={props.personalFilter ? props.disabled || !props.onPersonalSortColumn : inactive || !can("spreadsheet.sortRange")}
+          actions={props.personalFilter ? [
+            { label: "个人升序", icon: "sort", onClick: () => props.onPersonalSortColumn?.("ascending") },
+            { label: "个人降序", icon: "sort", onClick: () => props.onPersonalSortColumn?.("descending") },
+            { label: "个人多级排序…", icon: "sort", disabled: !props.onOpenPersonalSortDialog, onClick: props.onOpenPersonalSortDialog },
+          ] : [
             { label: "升序", icon: "sort", onClick: () => props.onSort("ascending") },
             { label: "降序", icon: "sort", onClick: () => props.onSort("descending") },
+            { label: "自定义排序", icon: "sort", disabled: !props.onCustomSort, onClick: () => props.onCustomSort?.() },
           ]}
         />
         <ActionMenu
@@ -929,8 +1107,8 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
           actions={freezeMenuActions(props)}
         />
         <HomeMini label="模板" icon="magic" disabled={props.disabled} onClick={props.onOpenTemplates} />
-        <HomeMini label="求和" icon="sum" disabled={props.disabled || !can("spreadsheet.setCell")} onClick={props.onAutoSum} />
-        <HomeMini label="查找" icon="search" disabled={props.disabled || !can("spreadsheet.replaceRange")} onClick={props.onFindReplace} />
+        <AutoSumButton props={props}/>
+        <HomeMini label="查找" icon="search" disabled={props.disabled} onClick={props.onFindReplace} />
       </div>
 
       <div className="ssr__home-tiles">
@@ -947,8 +1125,8 @@ function HomeRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inact
           actions={[
             { label: "插入图表", icon: "chart", disabled: !props.availableCapabilities.has("spreadsheet.upsertChart"), onClick: () => props.onOpenChart?.("column") },
             { label: "数据透视表", icon: "table", disabled: !props.onOpenPivot, onClick: props.onOpenPivot },
-            { label: "删除重复项", icon: "copy", disabled: inactive, onClick: props.onOpenRemoveDuplicates },
-            { label: "分列", icon: "columns", disabled: inactive, onClick: props.onOpenSplitColumn },
+            { label: "删除重复项", icon: "copy", disabled: inactive || !props.onOpenRemoveDuplicates, onClick: props.onOpenRemoveDuplicates },
+            { label: "分列", icon: "columns", disabled: inactive || !props.onOpenSplitColumn, onClick: props.onOpenSplitColumn },
             { label: "插入复选框", icon: "check", disabled: inactive, onClick: props.onToggleCheckboxCells },
             { label: "免费表格模板", icon: "magic", onClick: props.onOpenTemplates },
           ]}
@@ -1028,7 +1206,7 @@ function FormulaRibbon({ props }: { props: SpreadsheetToolbarProps }) {
     <div className="ssr__formula-bar" role="toolbar" aria-label="公式">
       <div className="ssr__formula-tiles">
         <HomeTile label="插入函数" icon="formula" disabled={props.disabled || props.readOnlyCell} onClick={props.onOpenFunctionDialog} />
-        <HomeTile label="自动求和" icon="sum" disabled={props.disabled || props.readOnlyCell} onClick={props.onAutoSum} />
+        <AutoSumButton props={props} tile/>
       </div>
       <div className="ssr__formula-matrix">
         <div>
@@ -1081,7 +1259,13 @@ function FormulaRibbon({ props }: { props: SpreadsheetToolbarProps }) {
             { label: "立即计算", icon: "formula", onClick: props.onRecalculate },
           ]}
         />
+        <HomeTile label="名称管理器" icon="cell" disabled={props.disabled || !props.onOpenNames} onClick={props.onOpenNames} />
         <HomeTile label="显示公式" icon="eye" active={props.showFormulas} onClick={props.onToggleFormulas} />
+      </div>
+      <div className="ssr__formula-tiles">
+        <HomeTile label="追踪引用" icon="traceIn" disabled={!props.onTrace} onClick={()=>props.onTrace?.(false)} />
+        <HomeTile label="追踪从属" icon="traceOut" disabled={!props.onTrace} onClick={()=>props.onTrace?.(true)} />
+        <HomeTile label="移去箭头" icon="eraser" disabled={!props.onRemoveTrace} onClick={props.onRemoveTrace} />
       </div>
     </div>
   );
@@ -1107,7 +1291,7 @@ function InsertRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; ina
         <HomeTile label="在线文档" icon="cell" disabled={!props.onLink} onClick={() => props.onLink?.(true)} />
         <HomeTile label="批注" icon="comment" disabled={!props.onAddReview} onClick={props.onAddReview} />
         <HomeTile label="复选框" icon="check" disabled={inactive} onClick={props.onToggleCheckboxCells} />
-        <HomeTile label="下拉选项" icon="validate" disabled={inactive} onClick={props.onQuickDropdownValidation} />
+        <HomeTile label="下拉选项" icon="dropdown" disabled={inactive || !props.onOpenDropdownValidation} onClick={props.onOpenDropdownValidation} />
         <HomeTile label="函数公式" icon="formula" disabled={inactive} onClick={props.onOpenFunctionDialog} />
         <HomeTile label="免费模板" icon="magic" disabled={props.disabled} onClick={props.onOpenTemplates} />
       </div>
@@ -1117,79 +1301,186 @@ function InsertRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; ina
 
 function DataRibbon({ props, inactive }: { props: SpreadsheetToolbarProps; inactive: boolean }) {
   const can = (typeId: string) => props.availableCapabilities.has(typeId);
-  const [filterType, setFilterType] = useState<"contains" | "equals" | "greaterThan" | "lessThan">("contains");
-  const [filterValue, setFilterValue] = useState("");
-  const [validationType, setValidationType] = useState<DataValidationKind["type"]>("list");
-  const bounded = validationType !== "list" && validationType !== "customFormula";
-  const [first, setFirst] = useState("");
-  const [second, setSecond] = useState("");
-  const [allowBlank, setAllowBlank] = useState(true);
-  const [errorMessage, setErrorMessage] = useState("");
+  const canToggleSharedFilter = !props.disabled && props.canShareFilter !== false && can("spreadsheet.setAutoFilter");
+  const canClearFilter = props.personalFilter ? !props.disabled : !props.disabled && props.canShareFilter !== false && can("spreadsheet.clearFilter");
+  const filterMenuActions: MenuEntry[] = [
+    {
+      label: props.filterActive && !props.personalFilter ? "关闭筛选" : "启用筛选",
+      icon: "filter",
+      disabled: !!props.personalFilter || !canToggleSharedFilter,
+      onClick: props.onFilterToggle,
+    },
+    {
+      label: "按条件筛选当前列…",
+      icon: "filter",
+      disabled: props.disabled || !props.onOpenConditionFilter,
+      onClick: props.onOpenConditionFilter,
+    },
+    {
+      label: "清除当前列筛选",
+      icon: "eraser",
+      disabled: !props.filterRule || !canClearFilter,
+      onClick: props.onClearFilterRule,
+    },
+    {
+      label: "清除全部筛选",
+      icon: "eraser",
+      disabled: !props.hasAnyColumnFilter || !canClearFilter || !props.onClearAllFilters,
+      onClick: props.onClearAllFilters,
+    },
+    { divider: true, key: "filter-personal-sep" },
+    {
+      label: props.personalFilter ? "退出个人筛选" : "开启个人筛选",
+      icon: "filterView",
+      pressed: !!props.personalFilter,
+      disabled: props.disabled || !props.onPersonalFilter,
+      onClick: props.onPersonalFilter,
+    },
+    {
+      label: "我的筛选视图…",
+      icon: "eye",
+      disabled: props.disabled || !props.onOpenSavedFilterViews,
+      onClick: props.onOpenSavedFilterViews,
+    },
+  ];
+  const filterViewActions: MenuEntry[] = [
+    {
+      label: props.personalFilter ? "退出个人筛选" : "开启个人筛选",
+      icon: "filterView",
+      pressed: !!props.personalFilter,
+      disabled: !props.onPersonalFilter,
+      onClick: props.onPersonalFilter,
+    },
+    {
+      label: "我的筛选视图…",
+      icon: "eye",
+      disabled: !props.onOpenSavedFilterViews,
+      onClick: props.onOpenSavedFilterViews,
+    },
+  ];
+  const sortActions: MenuEntry[] = props.personalFilter
+    ? [
+        { label: "个人升序", icon: "sort", disabled: !props.onPersonalSortColumn, onClick: () => props.onPersonalSortColumn?.("ascending") },
+        { label: "个人降序", icon: "sort", disabled: !props.onPersonalSortColumn, onClick: () => props.onPersonalSortColumn?.("descending") },
+        { label: "个人多级排序…", icon: "sort", disabled: !props.onOpenPersonalSortDialog, onClick: props.onOpenPersonalSortDialog },
+      ]
+    : [
+        { label: "升序排列 (A → Z)", icon: "sort", onClick: () => props.onSort("ascending") },
+        { label: "降序排列 (Z → A)", icon: "sort", onClick: () => props.onSort("descending") },
+        { label: "自定义排序…", icon: "sort", disabled: !props.onCustomSort, onClick: props.onCustomSort },
+      ];
+  const duplicateActions: MenuEntry[] = [
+    { label: "高亮重复项", icon: "magic", disabled: !can("spreadsheet.upsertConditionalFormat") || !props.onHighlightDuplicates, onClick: () => props.onHighlightDuplicates?.("data") },
+    { label: "取消高亮重复项", icon: "eraser", disabled: !props.hasDuplicateHighlight || !can("spreadsheet.deleteConditionalFormat") || !props.onClearDuplicateHighlight, onClick: props.onClearDuplicateHighlight },
+    { divider: true, key: "dup-remove-sep" },
+    { label: "删除重复项…", icon: "duplicates", disabled: !props.onOpenRemoveDuplicates, onClick: props.onOpenRemoveDuplicates },
+    { divider: true, key: "dup-reject-sep" },
+    { label: "拒绝录入重复项", icon: "shield", disabled: !can("spreadsheet.upsertDataValidation") || !props.onRejectDuplicates, onClick: props.onRejectDuplicates },
+    { label: "取消拒绝录入重复项", icon: "eraser", disabled: !props.hasRejectDuplicates || !can("spreadsheet.deleteDataValidation") || !props.onClearRejectDuplicates, onClick: props.onClearRejectDuplicates },
+  ];
+  const validationActions: MenuEntry[] = [
+    { label: "新建 / 编辑数据验证…", icon: "validate", disabled: inactive || !props.onEditDataValidation, onClick: () => props.onEditDataValidation?.() },
+    { label: "管理验证规则…", icon: "table", disabled: !props.onOpenValidationRules, onClick: props.onOpenValidationRules },
+    { label: "圈释无效数据", icon: "eye", pressed: !!props.circleInvalidData, disabled: !props.onToggleCircleInvalidData, onClick: props.onToggleCircleInvalidData },
+    { label: "清除选区验证", icon: "eraser", disabled: inactive || !props.hasSelectionValidation || !can("spreadsheet.deleteDataValidation") || !props.onClearSelectionValidation, onClick: props.onClearSelectionValidation },
+  ];
+  const groupActions: MenuEntry[] = [
+    { label: "创建行分组", icon: "outline", disabled: inactive || !can("spreadsheet.groupAxis") || !props.onGroupRows, onClick: props.onGroupRows },
+    { label: "创建列分组", icon: "outline", disabled: inactive || !can("spreadsheet.groupAxis") || !props.onGroupColumns, onClick: props.onGroupColumns },
+    { divider: true, key: "group-ungroup-sep" },
+    { label: "取消行分组", icon: "eraser", disabled: inactive || !props.canUngroupRows || !can("spreadsheet.ungroupAxis") || !props.onUngroupRows, onClick: props.onUngroupRows },
+    { label: "取消列分组", icon: "eraser", disabled: inactive || !props.canUngroupColumns || !can("spreadsheet.ungroupAxis") || !props.onUngroupColumns, onClick: props.onUngroupColumns },
+    { divider: true, key: "group-expand-sep" },
+    { label: "全部展开", icon: "outline", disabled: !props.hasOutlineGroups || !can("spreadsheet.setOutlineLevel") || !props.onExpandAllGroups, onClick: props.onExpandAllGroups },
+    { label: "全部折叠", icon: "outline", disabled: !props.hasOutlineGroups || !can("spreadsheet.setOutlineLevel") || !props.onCollapseAllGroups, onClick: props.onCollapseAllGroups },
+  ];
+  const dataToolsActions: MenuEntry[] = [
+    { label: "分类汇总…", icon: "sum", disabled: inactive || !props.onOpenSubtotal, onClick: props.onOpenSubtotal },
+    { label: "导入数据 (CSV/TSV)…", icon: "import", disabled: inactive || !props.onOpenImportData, onClick: props.onOpenImportData },
+    { label: "跨文件引用 (IMPORTRANGE)…", icon: "link", disabled: inactive || !props.onOpenImportRange, onClick: props.onOpenImportRange },
+  ];
+
   return (
-    <div className="ssr__bar ssr__data-tools" role="toolbar" aria-label="数据">
-      <div className="ssr__data-card">
-        <strong>筛选当前列</strong>
-        <Select inline size="sm" aria-label="筛选条件" value={filterType} onChange={(event) => setFilterType(event.target.value as typeof filterType)}>
-          <option value="contains">包含</option>
-          <option value="equals">等于</option>
-          <option value="greaterThan">大于</option>
-          <option value="lessThan">小于</option>
-        </Select>
-        <input aria-label="筛选值" value={filterValue} onChange={(event) => setFilterValue(event.target.value)} />
-        <button type="button" disabled={inactive || !filterValue.trim() || !can("spreadsheet.upsertFilterColumn")} onClick={() => props.onApplyFilterRule(filterType, filterValue)}>应用筛选</button>
-        <button type="button" disabled={props.disabled || !props.filterRule || !can("spreadsheet.clearFilter")} onClick={props.onClearFilterRule}>清除{props.filterRule ? `（${props.filterRule.label}）` : ""}</button>
-        <button type="button" disabled={inactive || !can("spreadsheet.sortRange")} onClick={() => props.onSort("ascending")}>升序</button>
-        <button type="button" disabled={inactive || !can("spreadsheet.sortRange")} onClick={() => props.onSort("descending")}>降序</button>
-        <button type="button" disabled={props.disabled || !can("spreadsheet.setAutoFilter")} aria-pressed={props.filterActive} onClick={props.onFilterToggle}>{props.filterActive ? "关闭筛选" : "启用筛选"}</button>
+    <div className="ssr__bar" role="toolbar" aria-label="数据">
+      <div className="ssr__group">
+        <SplitTile
+          label="筛选"
+          menuLabel="筛选选项"
+          icon="filter"
+          primaryTitle={props.filterActive ? (props.personalFilter ? "退出个人筛选" : "关闭筛选") : "启用筛选"}
+          active={props.filterActive}
+          primaryDisabled={!props.personalFilter && !canToggleSharedFilter}
+          menuDisabled={props.disabled}
+          onPrimaryClick={props.onFilterToggle}
+          actions={filterMenuActions}
+        />
+        <ActionMenu
+          label="筛选视图"
+          icon="filterView"
+          tile
+          active={!!props.personalFilter}
+          disabled={props.disabled || (!props.onPersonalFilter && !props.onOpenSavedFilterViews)}
+          actions={filterViewActions}
+        />
+        <ActionMenu
+          label="排序"
+          icon="sort"
+          tile
+          disabled={props.personalFilter ? props.disabled || !props.onPersonalSortColumn : inactive || !can("spreadsheet.sortRange")}
+          actions={sortActions}
+        />
       </div>
 
-      <div className="ssr__data-card">
-        <strong>数据验证</strong>
-        <Select inline size="sm" aria-label="验证类型" value={validationType} onChange={(event) => {
-          const next = event.target.value as typeof validationType;
-          if (next !== validationType) {
-            setFirst("");
-            setSecond("");
-            setValidationType(next);
-          }
-        }}>
-          <option value="list">列表（逗号分隔）</option>
-          <option value="wholeNumber">整数范围</option>
-          <option value="decimal">小数范围</option>
-          <option value="date">日期序列范围</option>
-          <option value="customFormula">自定义公式</option>
-        </Select>
-        <input aria-label={bounded ? "最小值" : validationType === "list" ? "允许值" : "验证公式"}
-          placeholder={bounded ? "最小值" : validationType === "list" ? "例如 甲,乙" : "=A1>0"}
-          title={validationType === "customFormula" ? "相对于选区左上角，公式结果为真时允许输入" : undefined}
-          value={first} onChange={(event) => setFirst(event.target.value)} />
-        {bounded && <input aria-label="最大值" placeholder="最大值" value={second} onChange={(event) => setSecond(event.target.value)} />}
-        <label><input type="checkbox" checked={allowBlank} onChange={(event) => setAllowBlank(event.target.checked)} />允许空白</label>
-        <input aria-label="错误提示" placeholder="可选错误提示" value={errorMessage} onChange={(event) => setErrorMessage(event.target.value)} />
-        <button type="button" disabled={inactive || !first.trim() || (bounded && !second.trim()) || !can("spreadsheet.upsertDataValidation")} onClick={() => props.onApplyDataValidation({ type: validationType, first, second, allowBlank, errorMessage })}>应用验证</button>
+      <div className="ssr__group">
+        <HomeTile label="分列" icon="columns" disabled={inactive || !props.onOpenSplitColumn} onClick={props.onOpenSplitColumn} />
+        <ActionMenu label="重复项" icon="duplicates" tile disabled={inactive} actions={duplicateActions} />
       </div>
 
-      <div className="ssr__data-card" aria-label="现有数据验证">
-        <strong>现有规则</strong>
-        {props.dataValidationRules.length === 0 ? (
-          <span>无</span>
-        ) : (
-          props.dataValidationRules.map((rule) => (
-            <span key={rule.id}>
-              {rule.label}
-              <button type="button" aria-label={`删除 ${rule.label}`} disabled={!can("spreadsheet.deleteDataValidation")} onClick={() => props.onDeleteDataValidation(rule.id)}>×</button>
+      <div className="ssr__group">
+        <ActionMenu
+          label="数据验证"
+          icon="validate"
+          tile
+          active={!!props.circleInvalidData}
+          disabled={props.disabled}
+          actions={validationActions}
+        />
+        <HomeTile label="下拉选项" icon="dropdown" disabled={inactive || !props.onOpenDropdownValidation} onClick={props.onOpenDropdownValidation} />
+        <HomeTile label="复选框" icon="check" disabled={inactive || !props.onToggleCheckboxCells} onClick={props.onToggleCheckboxCells} />
+      </div>
+
+      <div className="ssr__group">
+        <ActionMenu
+          label="分组"
+          icon="outline"
+          tile
+          disabled={props.disabled || (!can("spreadsheet.groupAxis") && !can("spreadsheet.setOutlineLevel"))}
+          actions={groupActions}
+        />
+        <HomeTile label="透视表" icon="table" disabled={props.disabled || !props.onOpenPivot} onClick={props.onOpenPivot} />
+        <Popover
+          placement="bottom-start"
+          popupClassName="ssr__wide-popup"
+          content={<ConditionalFormatPanel props={props} inactive={inactive} />}
+        >
+          <button
+            type="button"
+            className="ssr__home-tile"
+            title="条件格式"
+            aria-label="条件格式"
+            disabled={props.disabled || !can("spreadsheet.upsertConditionalFormat")}
+          >
+            <span className="ssr__tile-icon">
+              <Glyph name="magic" />
+              <i className="ssr__chevron" />
             </span>
-          ))
-        )}
+            <span>条件格式</span>
+          </button>
+        </Popover>
       </div>
 
-      <div className="ssr__data-card">
-        <strong>数据工具</strong>
-        <button type="button" disabled={props.disabled || !props.onOpenPivot} onClick={props.onOpenPivot}>透视表</button>
-        <button type="button" disabled={inactive} onClick={props.onOpenSplitColumn}>分列</button>
-        <button type="button" disabled={inactive} onClick={props.onOpenRemoveDuplicates}>删除重复项</button>
-        <button type="button" disabled={inactive} onClick={props.onToggleCheckboxCells}>复选框</button>
-        <button type="button" disabled={inactive} onClick={props.onTransposePaste}>转置粘贴</button>
+      <div className="ssr__group">
+        <ActionMenu label="数据工具" icon="import" tile disabled={props.disabled} actions={dataToolsActions} />
       </div>
     </div>
   );
@@ -1237,8 +1528,20 @@ function EfficiencyRibbon({ props, inactive }: { props: SpreadsheetToolbarProps;
   return (
     <div className="ssr__bar" role="toolbar" aria-label="效率工具">
       <div className="ssr__group">
-        <ActionButton label="删除重复项" icon="copy" disabled={inactive} onClick={props.onOpenRemoveDuplicates} />
-        <ActionButton label="分列" icon="columns" disabled={inactive} onClick={props.onOpenSplitColumn} />
+        <ActionButton label="删除重复项" icon="copy" disabled={inactive || !props.onOpenRemoveDuplicates} onClick={props.onOpenRemoveDuplicates} />
+        <ActionButton label="分列" icon="columns" disabled={inactive || !props.onOpenSplitColumn} onClick={props.onOpenSplitColumn} />
+        <ActionMenu
+          label="填充"
+          icon="cell"
+          tile
+          disabled={props.disabled || !props.onDirectionalFill}
+          actions={[
+            { label: "向下填充", icon: "cell", onClick: () => props.onDirectionalFill?.("down") },
+            { label: "向右填充", icon: "cell", onClick: () => props.onDirectionalFill?.("right") },
+            { label: "向上填充", icon: "cell", onClick: () => props.onDirectionalFill?.("up") },
+            { label: "向左填充", icon: "cell", onClick: () => props.onDirectionalFill?.("left") },
+          ]}
+        />
         <ActionMenu
           label="批量清洗"
           icon="eraser"
@@ -1335,6 +1638,7 @@ export function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
       {props.tab === "tableStyle" && props.tableStyleContext ? (
         <div className="ssr__bar" role="toolbar" aria-label="表格样式">
           <SpreadsheetTableStyles
+            allowFilter={!props.multiAreaOrigin}
             ribbon
             currentOptions={props.tableStyleContext.options}
             currentPreset={props.tableStyleContext.preset}

@@ -542,21 +542,32 @@ pub fn export_svg(
             .map(|edge| &edge.style)
             .unwrap_or(&model.settings.connector);
         let color = safe_svg_color(style.color.as_deref(), "#94a3b8");
-        let points = route
-            .points
-            .iter()
-            .map(|point| format!("{},{}", point.x, point.y))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let kind = if explicit {
+            "explicit-edge"
+        } else {
+            "tree-edge"
+        };
+        let path = match (style.shape, route.points.as_slice()) {
+            (oo_schema::MindmapConnectorShape::Curve, [a, b, c, d]) => format!(
+                "M {} {} C {} {}, {} {}, {} {}",
+                a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y
+            ),
+            (oo_schema::MindmapConnectorShape::Straight, [a, .., d]) => {
+                format!("M {} {} L {} {}", a.x, a.y, d.x, d.y)
+            }
+            _ => format!(
+                "M {}",
+                route
+                    .points
+                    .iter()
+                    .map(|p| format!("{} {}", p.x, p.y))
+                    .collect::<Vec<_>>()
+                    .join(" L ")
+            ),
+        };
         writeln!(
             svg,
-            r#"<polyline data-kind="{}" points="{}" fill="none" stroke="{}" stroke-width="{}"{}{} stroke-linecap="round" stroke-linejoin="round"/>"#,
-            if explicit {
-                "explicit-edge"
-            } else {
-                "tree-edge"
-            },
-            points,
+            r#"<path data-kind="{kind}" d="{path}" fill="none" stroke="{}" stroke-width="{}"{}{} stroke-linecap="round" stroke-linejoin="round"/>"#,
             color,
             style.width,
             if style.dashed {
@@ -2059,6 +2070,42 @@ mod tests {
             exported.loss_report.header_summary().as_deref(),
             Some("boundary:1,formula:1,nodeImage:1,summary:1")
         );
+    }
+
+    #[test]
+    fn svg_preserves_projected_tree_anchors_and_connector_shapes() {
+        use oo_schema::MindmapConnectorShape::{Curve, Orthogonal, Straight};
+        let mut model = model_with_asset();
+        model.settings.layout = oo_schema::MindmapLayoutKind::Organization;
+        let projection =
+            MindmapProjection::build(&model, MindmapLayoutOptions::default(), MindmapTheme::Light)
+                .unwrap();
+        let [a, b, c, d] = projection.edges.routes[0].points.as_slice() else {
+            panic!("missing points")
+        };
+        for (shape, path) in [
+            (Straight, format!("M {} {} L {} {}", a.x, a.y, d.x, d.y)),
+            (
+                Curve,
+                format!(
+                    "M {} {} C {} {}, {} {}, {} {}",
+                    a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y
+                ),
+            ),
+            (
+                Orthogonal,
+                format!(
+                    "M {} {} L {} {} L {} {} L {} {}",
+                    a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y
+                ),
+            ),
+        ] {
+            model.settings.connector.shape = shape;
+            let svg = export_svg(&model, &[asset()]).unwrap();
+            assert!(svg
+                .text
+                .contains(&format!(r#"data-kind="tree-edge" d="{path}""#)));
+        }
     }
 
     #[test]

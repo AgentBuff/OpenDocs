@@ -12,6 +12,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use oo_schema::{ArtifactEnvelope, ArtifactPayload, SchemaValidationError, SpreadsheetModel};
 
 use super::CellAddress;
+mod axes;
+mod trace;
+pub use trace::{trace_formula, FormulaTrace, TraceArrow};
+pub(crate) use axes::parse_axis;
+use crate::calculation::{Calculator, LocalArea};
 
 const MAX_RANGE_CELLS: u64 = 100_000;
 const MAX_FORMULA_ROWS: i64 = 1_048_576;
@@ -23,6 +28,12 @@ pub struct FormulaDependencyIndex {
     dependencies: BTreeMap<CellAddress, BTreeSet<CellAddress>>,
     /// source cell -> formula cells that read the source.
     dependents: BTreeMap<CellAddress, BTreeSet<CellAddress>>,
+    // Never expand A:A into a million edges. Reverse queries also match
+    // currently absent cells so the first write to a blank row invalidates it.
+    axes: BTreeMap<CellAddress, Vec<LocalArea>>,
+    // Resolved targets can change when a precedent changes without a formula edit.
+    dynamic: BTreeSet<CellAddress>,
+    populated: BTreeSet<CellAddress>,
 }
 
 impl FormulaDependencyIndex {
@@ -47,7 +58,11 @@ impl FormulaDependencyIndex {
     /// parse misses instead of typed errors.
     pub fn from_validated_model(model: &SpreadsheetModel) -> Result<Self, FormulaDependencyError> {
         let sheet_lookup = build_sheet_lookup(model)?;
+        let names = crate::names::Names::new(model);
         let mut dependencies = BTreeMap::new();
+        let mut axes = BTreeMap::new();
+        let mut dynamic = BTreeSet::new();
+        let mut tracer = DynamicTracer::new(model);
         let mut dependents: BTreeMap<CellAddress, BTreeSet<CellAddress>> = BTreeMap::new();
 
         for sheet in &model.sheets {
@@ -60,7 +75,15 @@ impl FormulaDependencyIndex {
                     row: cell.row,
                     column: cell.column,
                 };
-                let references = parse_references(formula, &sheet.id, &sheet_lookup)?;
+                let mut ranges = Vec::new();
+                let formula = names.bind(&sheet.id, formula);
+                let mut references = parse_references(&formula, &sheet.id, &sheet_lookup, &mut ranges)?;
+                if tracer.extend(&formula_address, &formula, &mut references, &mut ranges) {
+                    dynamic.insert(formula_address.clone());
+                }
+                if !ranges.is_empty() {
+                    axes.insert(formula_address.clone(), ranges);
+                }
                 let references: BTreeSet<_> = references.into_iter().collect();
                 for reference in &references {
                     dependents
@@ -73,9 +96,17 @@ impl FormulaDependencyIndex {
             }
         }
 
+        let populated = if axes.is_empty() {
+            BTreeSet::new()
+        } else {
+            populated_cells(model)
+        };
         Ok(Self {
             dependencies,
             dependents,
+            axes,
+            dynamic,
+            populated,
         })
     }
 
@@ -84,19 +115,21 @@ impl FormulaDependencyIndex {
     }
 
     pub fn dependencies_of(&self, formula: &CellAddress) -> Vec<CellAddress> {
-        self.dependencies
-            .get(formula)
-            .into_iter()
-            .flat_map(|references| references.iter().cloned())
-            .collect()
+        let mut cells = self.dependencies.get(formula).cloned().unwrap_or_default();
+        if let Some(axes) = self.axes.get(formula) {
+            cells.extend(self.populated.iter().filter(|a| covers(axes, a)).cloned());
+        }
+        cells.into_iter().collect()
     }
 
     pub fn dependents_of(&self, source: &CellAddress) -> Vec<CellAddress> {
-        self.dependents
-            .get(source)
-            .into_iter()
-            .flat_map(|dependents| dependents.iter().cloned())
-            .collect()
+        let mut cells = self.dependents.get(source).cloned().unwrap_or_default();
+        for (formula, axes) in &self.axes {
+            if covers(axes, source) {
+                cells.insert(formula.clone());
+            }
+        }
+        cells.into_iter().collect()
     }
 
     /// Returns changed cells and the complete reverse-dependent closure as a bounded topology.
@@ -148,6 +181,14 @@ impl FormulaDependencyIndex {
             }
         }
 
+        for (formula, axes) in &self.axes {
+            graph.entry(formula.clone()).or_default().extend(
+                self.dependencies
+                    .keys()
+                    .filter(|a| covers(axes, a))
+                    .cloned(),
+            );
+        }
         let mut index = 0;
         let mut indices = BTreeMap::new();
         let mut lowlinks = BTreeMap::new();
@@ -197,8 +238,24 @@ impl FormulaDependencyIndex {
         changed: &[CellAddress],
     ) -> Result<FormulaDependencySubgraph, FormulaDependencyError> {
         let lookup = build_sheet_lookup(model)?;
-        let changed_set: BTreeSet<_> = changed.iter().cloned().collect();
+        let names = crate::names::Names::new(model);
+        let tracked = !self.axes.is_empty();
+        let mut changed_set: BTreeSet<_> = changed.iter().cloned().collect();
+        if !self.dynamic.is_empty() {
+            // Walk the old graph before removing any edges. Address text, offsets
+            // and sizes can all come from other formulas in this transaction.
+            changed_set.extend(
+                self.affected_topology(changed)
+                    .nodes
+                    .into_iter()
+                    .filter(|a| self.dynamic.contains(a)),
+            );
+        }
+        let mut tracer = DynamicTracer::new(model);
         for address in &changed_set {
+            self.dynamic.remove(address);
+            self.axes.remove(address);
+            self.populated.remove(address);
             // Only the outgoing edges of a changed cell can become stale: a
             // content change never affects which formulas read this address
             // (the incoming `dependents` edges are keyed by the address, not
@@ -233,19 +290,34 @@ impl FormulaDependencyIndex {
             else {
                 continue;
             };
+            if tracked {
+                self.populated.insert(address.clone());
+            }
             let Some(formula) = cell.formula.as_deref() else {
                 continue;
             };
-            let references: BTreeSet<_> = parse_references(formula, &address.sheet_id, &lookup)?
-                .into_iter()
-                .collect();
+            let mut ranges = Vec::new();
+            let bound = names.bind(&address.sheet_id, formula);
+            let mut references = parse_references(&bound, &address.sheet_id, &lookup, &mut ranges)?;
+            if tracer.extend(address, &bound, &mut references, &mut ranges) {
+                self.dynamic.insert(address.clone());
+            }
+            let references: BTreeSet<_> = references.into_iter().collect();
             for reference in &references {
                 self.dependents
                     .entry(reference.clone())
                     .or_default()
                     .insert(address.clone());
             }
+            if !ranges.is_empty() {
+                self.axes.insert(address.clone(), ranges);
+            }
             self.dependencies.insert(address.clone(), references);
+        }
+        if self.axes.is_empty() {
+            self.populated.clear();
+        } else if !tracked {
+            self.populated = populated_cells(model);
         }
         Ok(self.affected_topology(changed))
     }
@@ -328,6 +400,36 @@ pub(super) fn rewrite_in_band(
         let (sheet_name, cell_start) = parse_sheet_prefix(&chars, index);
         if sheet_name.is_some() {
             index = cell_start;
+        }
+        if let Some((area, end)) = parse_axis(&chars, index)
+            .filter(|_| sheet_name.is_some() || !has_identifier_before(&chars, index))
+        {
+            let applies = sheet_name
+                .as_deref()
+                .map_or(Some(current_sheet_id), |name| {
+                    sheet_lookup
+                        .get(&normalize_sheet_name(name))
+                        .map(String::as_str)
+                })
+                == Some(edited_sheet_id);
+            if applies && area.axis == axis && band.is_none() {
+                let old: String = chars[index..end].iter().collect();
+                match area.rewrite(op) {
+                    Some(token) => {
+                        changed |= old != token;
+                        out.extend(&chars[start..index]);
+                        out.push_str(&token);
+                    }
+                    None => {
+                        out.push_str("#REF!");
+                        changed = true;
+                    }
+                }
+            } else {
+                out.extend(&chars[start..end]);
+            }
+            index = end;
+            continue;
         }
         let Some((first, mut end)) = parse_cell_ref(&chars, index) else {
             out.extend(chars[start..start + 1].iter());
@@ -440,6 +542,18 @@ pub fn translate_formula_for_copy(formula: &str, row_delta: i64, column_delta: i
         let (sheet_name, cell_start) = parse_sheet_prefix(&chars, index);
         if sheet_name.is_some() {
             index = cell_start;
+        }
+        if let Some((area, end)) = parse_axis(&chars, index)
+            .filter(|_| sheet_name.is_some() || !has_identifier_before(&chars, index))
+        {
+            if let Some(token) = area.translate(row_delta, column_delta) {
+                out.extend(&chars[start..index]);
+                out.push_str(&token);
+            } else {
+                out.push_str("#REF!");
+            }
+            index = end;
+            continue;
         }
         let Some((coordinate, end)) = parse_cell_ref(&chars, index) else {
             out.push(chars[start]);
@@ -633,7 +747,16 @@ fn cell_token(
         out.push('$');
     }
     let (row, column) = coordinate;
-    let mut column = column;
+    out.push_str(&column_label(column));
+    if row_absolute {
+        out.push('$');
+    }
+    out.push_str(&(row + 1).to_string());
+    out
+}
+
+pub(super) fn column_label(mut column: u32) -> String {
+    let mut out = String::new();
     let mut letters = Vec::new();
     loop {
         letters.push((b'A' + (column % 26) as u8) as char);
@@ -644,10 +767,6 @@ fn cell_token(
         column -= 1;
     }
     out.extend(letters.into_iter().rev());
-    if row_absolute {
-        out.push('$');
-    }
-    out.push_str(&(row + 1).to_string());
     out
 }
 
@@ -718,10 +837,94 @@ fn normalize_sheet_name(name: &str) -> String {
     name.trim().to_ascii_lowercase()
 }
 
+fn populated_cells(model: &SpreadsheetModel) -> BTreeSet<CellAddress> {
+    model
+        .sheets
+        .iter()
+        .flat_map(|sheet| {
+            sheet.cells.iter().map(|cell| CellAddress {
+                sheet_id: sheet.id.clone(),
+                row: cell.row,
+                column: cell.column,
+            })
+        })
+        .collect()
+}
+
+fn covers(axes: &[LocalArea], source: &CellAddress) -> bool {
+    axes.iter().any(|area| area.contains(source))
+}
+
+/// Record only the targets the calculator actually resolves, including targets
+/// whose values fail or are blank. An unselected IF branch has no current target.
+struct DynamicTracer<'a> {
+    model: &'a SpreadsheetModel,
+    calculator: Option<Calculator<'a>>,
+}
+
+impl<'a> DynamicTracer<'a> {
+    fn new(model: &'a SpreadsheetModel) -> Self {
+        Self {
+            model,
+            calculator: None,
+        }
+    }
+
+    fn extend(
+        &mut self,
+        address: &CellAddress,
+        formula: &str,
+        references: &mut Vec<CellAddress>,
+        areas: &mut Vec<LocalArea>,
+    ) -> bool {
+        let has = |name: &[u8]| {
+            formula
+                .as_bytes()
+                .windows(name.len())
+                .any(|w| w.eq_ignore_ascii_case(name))
+        };
+        if !(has(b"INDIRECT") || has(b"OFFSET") || (formula.contains(':') && has(b"INDEX"))) {
+            return false;
+        }
+        if self.calculator.is_none() {
+            let Ok(mut calc) = Calculator::new(self.model) else {
+                return false;
+            };
+            calc.reference_trace = Some(HashMap::new());
+            self.calculator = Some(calc);
+        }
+        let calc = self.calculator.as_mut().unwrap();
+        let _ = calc.evaluate_cell(address);
+        if let Some(targets) = calc.reference_trace.as_ref().and_then(|t| t.get(address)) {
+            for area in targets {
+                if area.width == 1 && area.height == 1 {
+                    references.push(area.origin.clone());
+                } else if !areas.contains(area) {
+                    areas.push(area.clone());
+                }
+            }
+        }
+        true
+    }
+}
+
 fn parse_references(
     formula: &str,
     current_sheet: &str,
     sheet_lookup: &HashMap<String, String>,
+    axes: &mut Vec<LocalArea>,
+) -> Result<Vec<CellAddress>, FormulaDependencyError> {
+    scan_references(formula, current_sheet, sheet_lookup, axes, false)
+}
+
+// The interactive tracer needs one rectangle per reference, even for
+// very large ranges. The recalculation index keeps its expansion limit.
+fn scan_references(
+    formula: &str,
+    current_sheet: &str,
+    sheet_lookup: &HashMap<String, String>,
+    axes: &mut Vec<LocalArea>,
+    compact: bool,
 ) -> Result<Vec<CellAddress>, FormulaDependencyError> {
     let chars: Vec<char> = formula.chars().collect();
     let mut references = BTreeSet::new();
@@ -736,6 +939,25 @@ fn parse_references(
         let (sheet_name, cell_start) = parse_sheet_prefix(&chars, index);
         if sheet_name.is_some() {
             index = cell_start;
+        }
+        if let Some((area, end)) = parse_axis(&chars, index)
+            .filter(|_| sheet_name.is_some() || !has_identifier_before(&chars, index))
+        {
+            let id = sheet_name.as_deref().map_or(Some(current_sheet), |name| {
+                sheet_lookup
+                    .get(&normalize_sheet_name(name))
+                    .map(String::as_str)
+            });
+            if let Some(id) = id {
+                let ((row,column),(end_row,end_column)) = area.corners();
+                axes.push(LocalArea {
+                    origin: CellAddress { sheet_id:id.to_owned(), row, column },
+                    width: end_column - column + 1,
+                    height: end_row - row + 1,
+                });
+            }
+            index = end;
+            continue;
         }
         let Some((first, mut end)) = parse_cell_ref(&chars, index) else {
             index = start + 1;
@@ -775,6 +997,19 @@ fn parse_references(
             if let Some((second, range_end)) = parse_cell_ref(&chars, end + 1) {
                 let rows = first.0.abs_diff(second.0) as u64 + 1;
                 let columns = first.1.abs_diff(second.1) as u64 + 1;
+                if compact {
+                    axes.push(LocalArea {
+                        origin: CellAddress {
+                            sheet_id,
+                            row: first.0.min(second.0),
+                            column: first.1.min(second.1),
+                        },
+                        width: columns as u32,
+                        height: rows as u32,
+                    });
+                    index = range_end;
+                    continue;
+                }
                 let count = rows.saturating_mul(columns);
                 if count > MAX_RANGE_CELLS {
                     return Err(FormulaDependencyError::RangeTooLarge(count));
@@ -798,7 +1033,7 @@ fn parse_references(
     Ok(references.into_iter().collect())
 }
 
-fn skip_string(chars: &[char], mut index: usize) -> usize {
+pub(super) fn skip_string(chars: &[char], mut index: usize) -> usize {
     index += 1;
     while index < chars.len() {
         if chars[index] == '"' {
@@ -843,7 +1078,14 @@ pub(super) fn retarget_sheet(
             }
             continue;
         };
-        let Some((_, mut end)) = parse_cell_ref(&chars, start) else {
+        let Some(mut end) = parse_axis(&chars, start)
+            .map(|(_, end)| end)
+            .or_else(|| parse_cell_ref(&chars, start).map(|(_, end)| end).filter(|&end| !has_identifier_after(&chars, end)))
+            .or_else(|| {
+                let end = start + chars[start..].iter().take_while(|&&c| is_sheet_char(c)).count();
+                (end > start && crate::names::valid_name(&chars[start..end].iter().collect::<String>())).then_some(end)
+            })
+        else {
             i = start;
             continue;
         };
@@ -878,7 +1120,7 @@ pub(super) fn retarget_sheet(
     Some(out)
 }
 
-fn parse_sheet_prefix(chars: &[char], index: usize) -> (Option<String>, usize) {
+pub(crate) fn parse_sheet_prefix(chars: &[char], index: usize) -> (Option<String>, usize) {
     if chars.get(index) == Some(&'\'') {
         let mut cursor = index + 1;
         let mut name = String::new();
@@ -904,7 +1146,7 @@ fn parse_sheet_prefix(chars: &[char], index: usize) -> (Option<String>, usize) {
     while cursor < chars.len() && is_sheet_char(chars[cursor]) {
         cursor += 1;
     }
-    if cursor > index && chars.get(cursor) == Some(&'!') {
+    if cursor > index && chars.get(cursor) == Some(&'!') && chars.get(cursor + 1) != Some(&'=') {
         return (
             Some(chars[index..cursor].iter().collect::<String>()),
             cursor + 1,
@@ -971,13 +1213,13 @@ pub(crate) fn is_sheet_char(character: char) -> bool {
 }
 
 fn has_identifier_before(chars: &[char], index: usize) -> bool {
-    index > 0 && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_')
+    index > 0 && is_sheet_char(chars[index - 1])
 }
 
 fn has_identifier_after(chars: &[char], index: usize) -> bool {
     chars
         .get(index)
-        .is_some_and(|character| character.is_alphanumeric() || *character == '_')
+        .is_some_and(|character| is_sheet_char(*character))
 }
 
 fn topological_order(
@@ -1108,6 +1350,138 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_targets_follow_computed_addresses_and_blank_area_writes() {
+        let mut book = model();
+        book.sheets[1].cells.clear();
+        book.sheets[0].cells = vec![
+            cell(0, 0, "=1"),
+            cell(0, 1, r#"="D"&A1"#),
+            cell(0, 2, "=INDIRECT(B1)"),
+            cell(0, 4, "=C1*2"),
+            cell(0, 5, "=SUM(OFFSET('Sheet 2'!A1,0,1,A1,2))"),
+        ];
+        let here = |row, column| CellAddress {
+            sheet_id: "sheet-1".into(),
+            row,
+            column,
+        };
+        let other = |row, column| CellAddress {
+            sheet_id: "sheet-2".into(),
+            row,
+            column,
+        };
+        let mut index = FormulaDependencyIndex::from_model(&book).unwrap();
+        assert_eq!(index.dependents_of(&here(0, 3)), [here(0, 2)]);
+        assert!(index.dependents_of(&other(1, 1)).is_empty());
+        book.sheets[0].cells[0] = cell(0, 0, "=2");
+        let graph = index.update(&book, &[here(0, 0)]).unwrap();
+        assert!(graph.nodes.contains(&here(0, 4)));
+        assert_eq!(index, FormulaDependencyIndex::from_model(&book).unwrap());
+        assert!(index.dependents_of(&here(0, 3)).is_empty());
+        assert_eq!(index.dependents_of(&here(1, 3)), [here(0, 2)]);
+        assert_eq!(index.dependents_of(&other(1, 1)), [here(0, 5)]);
+        book.sheets[1].cells.push(cell(1, 1, "=4"));
+        let affected = index.update(&book, &[other(1, 1)]).unwrap();
+        assert!(affected.nodes.contains(&here(0, 5)));
+        assert!(index.dependencies_of(&here(0, 5)).contains(&other(1, 1)));
+        book.sheets[0].cells[2] = cell(0, 2, r#"=INDIRECT("E1")"#);
+        assert!(index.update(&book, &[here(0, 2)]).unwrap().cyclic);
+        book.sheets[0].cells[2] = cell(0, 2, "=10");
+        assert!(!index.update(&book, &[here(0, 2)]).unwrap().cyclic);
+        assert_eq!(index, FormulaDependencyIndex::from_model(&book).unwrap());
+    }
+
+    #[test]
+    fn whole_axis_dependencies_cover_new_cells_deletions_and_cycles() {
+        let mut book = model();
+        book.sheets[0].cells = vec![cell(0, 0, "=SUM('Sheet 2'!B:D)+SUM('Sheet 2'!4:6)")];
+        book.sheets[1].cells.clear();
+        let mut index = FormulaDependencyIndex::from_model(&book).unwrap();
+        let formula = CellAddress {
+            sheet_id: "sheet-1".into(),
+            row: 0,
+            column: 0,
+        };
+        let source = CellAddress {
+            sheet_id: "sheet-2".into(),
+            row: 1_048_575,
+            column: 2,
+        };
+        assert_eq!(index.dependents_of(&source), vec![formula.clone()]);
+        assert!(index.dependencies_of(&formula).is_empty());
+        assert!(index
+            .dependents_of(&CellAddress {
+                column: 4,
+                ..source.clone()
+            })
+            .is_empty());
+        assert_eq!(
+            index.dependents_of(&CellAddress {
+                row: 3,
+                column: 123,
+                ..source.clone()
+            }),
+            vec![formula.clone()]
+        );
+        book.sheets[1]
+            .cells
+            .push(cell(source.row, 2, "='Sheet 1'!A1"));
+        assert!(
+            index
+                .update(&book, std::slice::from_ref(&source))
+                .unwrap()
+                .cyclic
+        );
+        assert!(index.has_cycle());
+        assert_eq!(index.dependencies_of(&formula), vec![source.clone()]);
+        book.sheets[1].cells.clear();
+        assert!(
+            !index
+                .update(&book, std::slice::from_ref(&source))
+                .unwrap()
+                .cyclic
+        );
+        assert!(!index.has_cycle());
+        book.sheets[0].cells.clear();
+        index.update(&book, &[formula]).unwrap();
+        assert!(index.dependents_of(&source).is_empty());
+    }
+
+    #[test]
+    fn whole_axis_copy_structural_changes_and_retargeting_preserve_locks_and_literals() {
+        let f = "=SUM('Sheet 2'!$B:D,$2:4)+COUNTIF(A:A,\"B:D\")";
+        let lookup = rewrite_sheet_lookup(&model());
+        assert_eq!(
+            translate_formula_for_copy(f, 1, 2),
+            "=SUM('Sheet 2'!$B:F,$2:5)+COUNTIF(C:C,\"B:D\")"
+        );
+        assert_eq!(
+            translate_formula_for_copy("=SUM(A:A)", 0, -1),
+            "=SUM(#REF!)"
+        );
+        let insert = RewriteOp::Insert { at: 2, count: 1 };
+        let rewrite =
+            |axis, op| rewrite_formula_references(f, "sheet-1", "sheet-2", &lookup, axis, op);
+        assert_eq!(
+            rewrite(RewriteAxis::Column, insert),
+            Some(f.replace("$B:D", "$B:E"))
+        );
+        assert_eq!(rewrite(RewriteAxis::Row, insert), None);
+        assert_eq!(
+            rewrite(RewriteAxis::Column, RewriteOp::Delete { at: 1, count: 3 }),
+            Some(f.replace("'Sheet 2'!$B:D", "#REF!"))
+        );
+        assert_eq!(
+            retarget_sheet(f, &lookup, "sheet-2", Some("'其他'!")),
+            Some(f.replace("'Sheet 2'!", "'其他'!"))
+        );
+        assert_eq!(
+            retarget_sheet(f, &lookup, "sheet-2", None),
+            Some(f.replace("'Sheet 2'!$B:D", "#REF!"))
+        );
+    }
+
+    #[test]
     fn unquoted_unicode_sheets_calculate_and_track_relative_and_absolute_references() {
         let mut book = model();
         book.sheets[0].name = "明细表".into();
@@ -1208,7 +1582,13 @@ mod tests {
 
     #[test]
     fn numeric_function_names_are_not_references_when_followed_by_parentheses() {
-        let deps = parse_references("=LOG10(A1)+log10 (B1)", "sheet-1", &HashMap::new()).unwrap();
+        let deps = parse_references(
+            "=LOG10(A1)+log10 (B1)",
+            "sheet-1",
+            &HashMap::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert_eq!(deps.len(), 2);
         assert_eq!(
             translate_formula_for_copy("=LOG10(A1)+log10 (B$2)+LOG10", 1, 1),
@@ -1437,4 +1817,64 @@ mod perf_bench {
             subgraph.nodes.len()
         );
     }
+}
+
+/// Convert Excel's stored spill-reference calls without changing quoted text,
+/// structured references, sheet qualifiers or absolute-address markers.
+pub fn translate_spill_references(formula: &str, encode: bool) -> Option<String> {
+    const PREFIX: &str = "_xlfn.ANCHORARRAY(";
+    if (encode && !formula.contains('#')) || (!encode && !formula.contains('_')) {
+        return None;
+    }
+    let chars: Vec<_> = formula.chars().collect();
+    let mut out = String::new();
+    let (mut i, mut last, mut depth) = (0, 0, 0usize);
+    while i < chars.len() {
+        if chars[i] == '"' {
+            i = skip_string(&chars, i);
+            continue;
+        }
+        if chars[i] == '[' {
+            depth += 1;
+        }
+        if chars[i] == ']' {
+            depth = depth.saturating_sub(1);
+        }
+        if depth > 0 || has_identifier_before(&chars, i) {
+            i += 1;
+            continue;
+        }
+        let start = if encode {
+            i
+        } else if chars.get(i..i + PREFIX.len()).is_some_and(|s| {
+            s.iter()
+                .zip(PREFIX.chars())
+                .all(|(c, p)| c.eq_ignore_ascii_case(&p))
+        }) {
+            i + PREFIX.len()
+        } else {
+            i += 1;
+            continue;
+        };
+        let (_, pos) = parse_sheet_prefix(&chars, start);
+        if let Some((_, end)) = parse_cell_ref(&chars, pos) {
+            if chars.get(end) == Some(if encode { &'#' } else { &')' }) {
+                out.extend(&chars[last..i]);
+                if encode {
+                    out.push_str(PREFIX)
+                }
+                out.extend(&chars[start..end]);
+                out.push(if encode { ')' } else { '#' });
+                last = end + 1;
+                i = last;
+                continue;
+            }
+        }
+        i = pos.max(i + 1);
+    }
+    if last == 0 {
+        return None;
+    }
+    out.extend(&chars[last..]);
+    Some(out)
 }

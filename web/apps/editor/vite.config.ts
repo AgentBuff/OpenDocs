@@ -53,6 +53,7 @@ export default defineConfig({
     // 固定绑定本地 IPv4，避免 Vite 自动落到 IPv6 或占用其它服务的端口。
     host: "127.0.0.1",
     port: 5174,
+    strictPort: true,
     // 走代理而不是直连后端，前端代码里就不必区分开发和生产的 API 地址。
     proxy: {
       "/api": { target: API_TARGET, changeOrigin: true },

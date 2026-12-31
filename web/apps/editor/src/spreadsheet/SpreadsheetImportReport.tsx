@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { downloadAuthenticatedFile } from "../auth/index.js";
 import { startFileDownload } from "../interaction/fileDownload.js";
 import { FloatingNoticeCard } from "../chrome/FloatingNotice.js";
 
@@ -16,6 +18,15 @@ function describe(warning: string) {
 export function SpreadsheetImportReport({ id, title, warnings, close }: {
   id: string; title: string; warnings: readonly string[]; close(): void;
 }) {
+  const [error, setError] = useState("");
+  async function original() {
+    setError("");
+    try {
+      await downloadAuthenticatedFile("/api/artifacts/" + encodeURIComponent(id) + "/source", title || "表格.xlsx");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "下载失败，请确认访问权限后重试。");
+    }
+  }
   function download() {
     const a = document.createElement("a");
     a.download = (title || "表格") + "-导入报告.txt";
@@ -26,10 +37,11 @@ export function SpreadsheetImportReport({ id, title, warnings, close }: {
   return <FloatingNoticeCard as="aside" tone="warning" ariaLabel="Excel 导入报告"
     title={'导入完成，' + warnings.length + ' 项差异需确认'}
     actions={<>
-      <a href={"/api/artifacts/" + encodeURIComponent(id) + "/source"} download>下载原始文件</a>
+      <button type="button" onClick={() => void original()}>下载原始文件</button>
       <button type="button" onClick={download}>下载导入报告</button>
       <button type="button" className="oo-notify-btn--primary" onClick={close}>关闭报告</button>
     </>}>
+    {error && <p role="alert">{error}</p>}
     <p>建议对照原文件检查。刷新或离开前可下载完整报告。</p>
     <ul className="oo-notify-card__list">
       {warnings.slice(0, 50).map((warning, index) => {

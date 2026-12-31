@@ -22,6 +22,7 @@ import type {
   InlineStylePatch,
   MindmapConnectorShape,
   MindmapConnectorStyle,
+  MindmapEdge,
   MindmapLayoutKind,
   MindmapNode,
   MindmapNodeStyle,
@@ -2633,7 +2634,7 @@ export function MindmapStudio({ id, title, role = "owner", importWarnings = [], 
                       <span>视图导航</span>
                       <span>{model.nodes.length} 主题</span>
                     </div>
-                    <MiniMap projection={projection} selectedIds={selectedIds} onFocus={(nid) => focusNode(nid)} />
+                    <MiniMap projection={projection} shape={model.settings.connector.shape} edges={edgeById} selectedIds={selectedIds} onFocus={(nid) => focusNode(nid)} />
                   </div>
                 }
               >
@@ -2907,10 +2908,14 @@ function RichTextView({ node }: { node: MindmapNode }) {
 
 function MiniMap({
   projection,
+  shape,
+  edges,
   selectedIds,
   onFocus,
 }: {
   projection: MindmapProjection;
+  shape: MindmapConnectorShape;
+  edges: ReadonlyMap<string, MindmapEdge>;
   selectedIds: string[];
   onFocus: (id: string) => void;
 }) {
@@ -2924,9 +2929,11 @@ function MiniMap({
   return (
     <svg className="mindmap-minimap__svg" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-label="脑图小地图">
       {routes.map((route) => (
-        <polyline
+        <path
           key={route.edgeId ?? `${route.parentId}:${route.childId}`}
-          points={route.points.map((pt) => `${pt.x * scale},${pt.y * scale}`).join(" ")}
+          d={routePath(route.points, route.edgeId ? edges.get(route.edgeId)?.style.shape ?? shape : shape)}
+          transform={`scale(${scale})`}
+          vectorEffect="non-scaling-stroke"
           className="mindmap-minimap__link"
         />
       ))}
@@ -2954,7 +2961,7 @@ function nodeStyle(
   return {
     left: layout.x,
     top: layout.y,
-    minWidth: layout.width,
+    width: layout.width,
     minHeight: layout.height,
     background: style.fillColor ?? defaults.fillColor,
     borderColor: style.borderColor ?? defaults.borderColor,
@@ -2969,9 +2976,9 @@ function routePath(points: Point[], shape: MindmapConnectorShape): string {
   const start = points[0]!;
   const end = points.at(-1)!;
   if (shape === "straight") return `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
-  if (shape === "curve") {
-    const mid = (start.x + end.x) / 2;
-    return `M ${start.x} ${start.y} C ${mid} ${start.y}, ${mid} ${end.y}, ${end.x} ${end.y}`;
+  if (shape === "curve" && points.length === 4) {
+    const first = points[1]!, second = points[2]!;
+    return `M ${start.x} ${start.y} C ${first.x} ${first.y}, ${second.x} ${second.y}, ${end.x} ${end.y}`;
   }
   return `M ${points.map((pt) => `${pt.x} ${pt.y}`).join(" L ")}`;
 }

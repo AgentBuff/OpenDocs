@@ -139,6 +139,8 @@ describe("artifact full-fidelity duplication command builders", () => {
             mergedRanges: [{ startRow: 0, startColumn: 0, endRow: 0, endColumn: 2 }],
             freeze: { rows: 1, columns: 1 },
             rowLayout: [{ row: 0, height: 28, hidden: false }],
+            columnLayout: [{column:1,width:184,hidden:true}],
+            columnGroups: [{start:1,end:2,collapsed:true}],
             charts: [{ id: "chartA", title: "销售", type: "column", range: { startRow: 0, startColumn: 0, endRow: 1, endColumn: 1 }, seriesInRows: false, showLegend: true, showDataLabels: true }],
             autoFilter: { range: { startRow: 0, startColumn: 0, endRow: 10, endColumn: 3 }, columns: [{ column: 0, predicate: { type: "contains", value: "华东" } }] },
             conditionalFormats: [{
@@ -178,9 +180,12 @@ describe("artifact full-fidelity duplication command builders", () => {
     };
 
     const range = { startRow: 1, endRow: 2, startColumn: 3, endColumn: 4 };
-    model.sheets[0]!.cells[0]!.attrs.internalLink = { sheetId: "s2", range };
+    model.sheets[0]!.cells[0]!.attrs.internalLink = { sheetId: "s2", range, namedRange: { name: "销售额", scopeSheetId: "s1" } };
     model.sheets[0]!.cells[2]!.attrs.internalLink = { sheetId: "s1", range };
+    model.metadata.namedRanges.push({name:"销售额",sheetId:"s2",scopeSheetId:"s1",range});
     const cmds = buildDuplicateWorkbookCommands(model, "dest-sheet-0", "dup");
+    expect(cmds.find(c => c.typeId === "spreadsheet.editNamedRange")?.payload)
+      .toMatchObject({before:null,after:{name:"销售额",sheetId:"dup-sheet-1",scopeSheetId:"dest-sheet-0",range}});
     expect(cmds.some((c) => c.typeId === "spreadsheet.setCalculationMode")).toBe(true);
     expect(cmds.some((c) => c.typeId === "spreadsheet.renameSheet")).toBe(true);
     expect(cmds.some((c) => c.typeId === "spreadsheet.createSheet")).toBe(true);
@@ -206,6 +211,15 @@ describe("artifact full-fidelity duplication command builders", () => {
     const links = (commands: typeof cmds) => commands.filter(c => c.typeId === "spreadsheet.setCell")
       .map(c => (c.payload.attrs as {internalLink?: {sheetId: string}}).internalLink?.sheetId).filter(Boolean);
     expect(links(cmds)).toEqual(["dup-sheet-1", "dest-sheet-0"]);
+    for (const [commands, scopeSheetId] of [[cmds, "dest-sheet-0"], [singleSheetCmds, "copied-sheet"]] as const) {
+      expect(commands.find(c => c.typeId === "spreadsheet.setColumnLayout")?.payload)
+        .toMatchObject({sheetId:scopeSheetId,columns:[{column:1,width:184,hidden:true}]});
+      expect(commands.find(c => c.typeId === "spreadsheet.setAxisGroupCollapsed")?.payload)
+        .toMatchObject({sheetId:scopeSheetId,axis:"column",start:1,end:2,collapsed:true});
+      expect(commands.find(c => c.typeId === "spreadsheet.setCell")?.payload).toMatchObject({
+        attrs: { internalLink: { namedRange: { name: "销售额", scopeSheetId } } },
+      });
+    }
     expect(links(singleSheetCmds)).toEqual(["s2", "copied-sheet"]);
     expect(model.sheets[0]!.cells[2]!.attrs.internalLink.sheetId).toBe("s1");
     expect(singleSheetCmds.filter((c) => c.typeId === "spreadsheet.setCell")).toHaveLength(3);

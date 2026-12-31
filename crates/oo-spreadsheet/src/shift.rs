@@ -96,12 +96,19 @@ impl StructuralEdit {
         sheet: &SheetModel,
         names: &[SpreadsheetNamedRange],
     ) -> Result<(), SpreadsheetEngineError> {
-        let Some((lo, hi)) = self.band else {
-            return Ok(());
+        let (lo, hi) = self.band.unwrap_or((0, u32::MAX));
+        let (at, count) = match self.op {
+            RemapOp::Insert(at, count) | RemapOp::Delete(at, count) => (at, count),
         };
-        let at = match self.op {
-            RemapOp::Insert(at, _) | RemapOp::Delete(at, _) => at,
+        let limit = match self.axis {
+            SheetAxis::Row => MAX_SHEET_ROWS,
+            SheetAxis::Column => MAX_SHEET_COLUMNS,
         };
+        if at >= limit || count > limit - at {
+            return Err(SpreadsheetEngineError::InvalidMutation(
+                "操作范围超出工作表边界".into(),
+            ));
+        }
         let m = &sheet.metadata;
         for &range in &m.merged_ranges {
             let (_, start) = self.coordinates(range.start_row, range.start_column);
@@ -115,10 +122,33 @@ impl StructuralEdit {
         let RemapOp::Insert(_, count) = self.op else {
             return Ok(());
         };
-        let limit = match self.axis {
-            SheetAxis::Row => 1_048_576,
-            SheetAxis::Column => 16_384,
-        };
+        if self.band.is_none() {
+            let (size, frozen) = match self.axis {
+                SheetAxis::Row => (m.row_count, m.freeze.rows),
+                SheetAxis::Column => (m.column_count, m.freeze.columns),
+            };
+            if size.is_some_and(|n| n > limit - count)
+                || (at < frozen && frozen > limit - count)
+                || (matches!(self.axis, SheetAxis::Column)
+                    && m.column_layout
+                        .iter()
+                        .any(|c| c.column >= at && c.column >= limit - count))
+                || (matches!(self.axis, SheetAxis::Row)
+                    && m.row_layout
+                        .iter()
+                        .any(|r| r.row >= at && r.row >= limit - count))
+                || (match self.axis {
+                    SheetAxis::Row => &m.row_groups,
+                    SheetAxis::Column => &m.column_groups,
+                }
+                .iter()
+                .any(|g| g.end >= at && g.end >= limit - count))
+            {
+                return Err(SpreadsheetEngineError::InvalidMutation(
+                    "插入后行列数、行布局或分组会超出工作表边界".into(),
+                ));
+            }
+        }
         let overflow = |row, column| {
             let (p, cross) = self.coordinates(row, column);
             lo <= cross && cross <= hi && p >= at && p >= limit - count
@@ -213,6 +243,53 @@ mod tests {
                 ..Default::default()
             }],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn whole_axes_reject_overflow_before_any_coordinate_changes() {
+        use SpreadsheetCommand::*;
+        let mut model = book(vec![value(MAX_SHEET_ROWS - 1, 0)]);
+        model.sheets[0].metadata.column_count = Some(MAX_SHEET_COLUMNS);
+        let mut engine = SpreadsheetEngine::new(model.clone(), 0).unwrap();
+        for cmd in [
+            InsertRows {
+                sheet_id: "data".into(),
+                at: 1,
+                count: 1,
+            },
+            InsertColumns {
+                sheet_id: "data".into(),
+                at: 0,
+                count: 1,
+            },
+            DeleteColumns {
+                sheet_id: "data".into(),
+                at: MAX_SHEET_COLUMNS - 1,
+                count: 2,
+            },
+            DeleteRows {
+                sheet_id: "data".into(),
+                at: u32::MAX,
+                count: 1,
+            },
+            InsertRows {
+                sheet_id: "data".into(),
+                at: 1,
+                count: u32::MAX,
+            },
+            SetRowDimensions {
+                sheet_id: "data".into(),
+                rows: Some(MAX_SHEET_ROWS + 1),
+            },
+            SetColumnDimensions {
+                sheet_id: "data".into(),
+                columns: Some(MAX_SHEET_COLUMNS + 1),
+            },
+        ] {
+            assert!(execute(&mut engine, cmd).is_err());
+            assert_eq!(engine.model(), &model);
+            assert_eq!(engine.revision(), 0);
         }
     }
 

@@ -76,7 +76,7 @@ export function ShareDirectory({ id, disabled, pick }: {
   const granted = organization ? [{...organization, name:"全体成员"}, ...departments].filter(item => item.role) : [];
   return <section className="share-directory" aria-label="成员目录">
     <div className="share-directory__bar">
-      <strong>{organization?.name ?? "最近授权"}</strong>
+      <strong>{organization?.name ?? "成员目录"}</strong>
       <button type="button" aria-expanded={open} disabled={busy}
         onClick={() => { setOpen(!open); setDepartment(""); setGrant(organization?.role ?? "none"); setSearch(""); setNotice(""); }}>选择成员</button>
     </div>
@@ -103,7 +103,7 @@ export function ShareDirectory({ id, disabled, pick }: {
           <small>{item.displayName !== item.userId && item.userId}
             {item.departmentId && " · " + departments.find(dept => dept.id === item.departmentId)?.name}</small>
         </button>)}
-        {matches.length === 0 && <p>{!organization && !members.length ? "还没有授权记录，可直接填写用户 ID。" : "未找到匹配成员"}</p>}
+        {matches.length === 0 && <p>{!organization && !members.length ? "没有可用成员，请核对当前租户。" : "未找到匹配成员"}</p>}
         {matches.length > 40 && <p>显示前 40 人，请输入更完整的姓名或 ID。</p>}
       </div>
       {organization && <>

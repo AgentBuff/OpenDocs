@@ -8,6 +8,7 @@ description = "open-office 稀疏 Spreadsheet Artifact engine"
 [dependencies]
 base64 = { workspace = true }
 imagesize = "0.13"
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 oo-schema = { workspace = true }
 oo-protocol = { workspace = true }
 serde = { workspace = true }

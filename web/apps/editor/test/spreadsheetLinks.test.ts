@@ -45,3 +45,20 @@ describe("spreadsheet link selection", () => {
     expect(() => captureLinkTarget("a", huge, [], [], 1, false)).toThrow("10,000");
   });
 });
+
+it("captures disjoint rectangles, respects merged anchors and checks the combined limit", () => {
+  const second = { ...range, startRow: 3, endRow: 3 };
+  const target = captureLinkTarget("a", [range, second], [range], [
+    { row: 0, column: 0, value: 0, attrs: {} },
+    { row: 2, column: 0, value: 9, attrs: {} },
+    { row: 3, column: 1, formula: "=A1", attrs: {} },
+  ], 2, false);
+  expect(target.location).toBe("A1:D1、A4:D4");
+  expect(target.sources).toHaveLength(5);
+  expect(linkCommands(target, { href }, undefined, true).map(c => [c.payload.row, c.payload.column]))
+    .toEqual([[0, 0], [3, 1]]);
+  const column = { ...range, endColumn: 0, endRow: 5000 };
+  expect(() => captureLinkTarget("a", [column, { ...column, startColumn: 1, endColumn: 1 }], [], [], 1, true)).toThrow("10,000");
+  expect(() => captureLinkTarget("a", [range, range], [], [], 1, true)).toThrow("重叠");
+  expect(() => captureLinkTarget("a", [range, { ...second, startColumn: 1 }], [second], [], 1, true)).toThrow("完整");
+});

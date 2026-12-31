@@ -1,3 +1,4 @@
+import { DEFAULT_ROWS, DEFAULT_COLUMNS } from "./sheetDimensions.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { previewPivot, type PivotPreview } from "@open-office/artifact-engine";
 import type { GridRange, PivotFields, SpreadsheetPivot } from "@open-office/schema/artifact";
@@ -107,7 +108,7 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
     if (!fields) return;
     const next = value === "" ? null : Number(value);
     setConfig({ ...fields, [role]: next,
-      ...(role === "columnField" && next === null ? { columnLevels: [], columnLabel: null, columnSort: null, columnSubtotals: false } : {}),
+      ...(role === "columnField" && next === null ? { columnLevels: [], columnLabel: null, columnSort: null, columnSubtotals: false, hiddenColumnSubtotals: [] } : {}),
       ...(role === "filterField" ? { filterValue: null, additionalFilterValues: [] } : {}) });
   };
   const filterValues = fields?.filterValue == null ? [] : [fields.filterValue, ...fields.additionalFilterValues ?? []];
@@ -152,18 +153,13 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
         <button type="button" aria-haspopup="dialog" className="ss-pivot__add" disabled={pending || busy}
           onClick={() => setFilterOpen("settings")}>多选筛选值</button>
       )}
-      {role === "rowField" && Boolean(fields.rowLevels?.length) &&
-        <label className="ss-pivot__subtotal"><input type="checkbox" aria-label="显示行小计" checked={!!fields.rowSubtotals}
-          onChange={e => setConfig({ ...fields, rowSubtotals: e.target.checked })} />显示行小计</label>}
-      {role === "columnField" && Boolean(fields.columnLevels?.length) &&
-        <label className="ss-pivot__subtotal"><input type="checkbox" aria-label="显示列小计" checked={!!fields.columnSubtotals}
-          onChange={e => setConfig({ ...fields, columnSubtotals: e.target.checked })} />显示列小计</label>}
       {role !== "filterField" && <PivotExtraFields fields={fields} axis={role} headers={view.headers} offset={offset} onChange={setConfig} />}
     </div>;
   };
   const pickerSheet = model.sheets.find(s => s.id === (picking === "source" ? sourceId : sheetId))!;
   const bounds = useMemo(() => {
-    let rows = 1200, columns = 104;
+    let rows = Math.max(DEFAULT_ROWS, pickerSheet.metadata.rowCount ?? 0);
+    let columns = Math.max(DEFAULT_COLUMNS, pickerSheet.metadata.columnCount ?? 0);
     for (const cell of pickerSheet.cells) {
       rows = Math.max(rows, cell.row + 5);
       columns = Math.max(columns, cell.column + 5);
@@ -190,7 +186,7 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
         <p>{pickerSheet.name} · {chosen ?? "请在下方表格中选择"}</p>
       </div></header>
       <div className="ss-pivot__picker">
-        <SpreadsheetGrid id={snapshot.artifact.artifactId} sheetId={pickerSheet.id} sheet={pickerSheet}
+        <SpreadsheetGrid dateSystem={model.metadata.dateSystem} id={snapshot.artifact.artifactId} sheetId={pickerSheet.id} sheet={pickerSheet}
           projectWindow={session.projectWindow} revision={session.revision} renderBounds={bounds}
           selection={picked} canEdit={false} editing={null} onSelect={choose}
           onSelectRow={row => picking === "source" ? setPicked({ kind: "row", row }) : choose(row, 0)}
@@ -238,6 +234,7 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
               setConfig({ ...fields, rowField: fields.columnField, columnField: fields.rowField,
                 rowLevels: fields.columnLevels, columnLevels: fields.rowLevels,
                 rowSubtotals: fields.columnSubtotals, columnSubtotals: fields.rowSubtotals,
+                hiddenRowSubtotals: fields.hiddenColumnSubtotals, hiddenColumnSubtotals: fields.hiddenRowSubtotals,
                 rowLabel: fields.columnLabel, columnLabel: fields.rowLabel, rowSort: fields.columnSort, columnSort: fields.rowSort });
             }}>交换行列</button>
           </div>

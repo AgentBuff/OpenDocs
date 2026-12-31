@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::convert::Infallible;
 use std::time::Duration;
 
-use crate::artifact_routes::{authorize, load_artifact, Role};
+use crate::artifact_routes::{authorize, load_artifact, load_canonical_artifact, Role};
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::{db, AppState};
@@ -101,30 +101,53 @@ pub async fn stream(
     user: CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<EventStreamQuery>,
+    closing: Option<axum::Extension<tokio::sync::watch::Receiver<bool>>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, AppError> {
-    let (_, mut artifact) = load_artifact(&state, &user, &id).await?;
+    let (_, mut artifact) = load_canonical_artifact(&state, &user, &id).await?;
     let mut revision = query.since_revision.unwrap_or(artifact.revision);
     let token = crate::auth::extract_bearer(&headers)
         .ok_or(AppError::Unauthorized)?
         .to_owned();
     let output = async_stream::stream! {
         let mut last_presence = String::new();
+        let mut last_access = None;
         loop {
+            if closing.as_ref().is_some_and(|signal| *signal.borrow()) { break; }
             if state.oidc.require_active(&token, &user.id, &user.tenant_id).await.is_err() {
                 break;
             }
             let Ok(meta) = authorize(&state, &user, &id, Role::Viewer).await else { break; };
             if meta.version as u64 != artifact.revision {
-                let Ok((_, next)) = load_artifact(&state, &user, &id).await else { break; };
+                let Ok((_, next)) = load_canonical_artifact(&state, &user, &id).await else { break; };
                 artifact = next;
             }
             let current_revision = artifact.revision;
             let Ok(presence) = crate::presence::current_page(&state, &user, &meta, &artifact).await else { break; };
+            // Permissions can change without a workbook revision. Send just the
+            // caller's version stamps, including on reconnect, before other data.
+            if let Some(scope @ (version, security, role)) = presence.spreadsheet_access {
+                if Some(scope) != last_access {
+                    last_access = Some(scope);
+                    let notice = serde_json::json!({
+                        "artifactId": &id, "protectionVersion": version,
+                        "securityVersion": security, "role": role
+                    });
+                    if let Ok(event) = Event::default().event("spreadsheet-access").json_data(notice) {
+                        yield Ok(event);
+                    }
+                }
+            }
             if current_revision > revision {
-                let Ok(summary) = db::artifact_change_summary_since(&state.pool, &id, revision, current_revision).await else { break; };
-                revision = summary.revision;
-                let notice = RevisionNotice { kind: "revision", artifact_id: id.clone(), revision, changed_entities: summary.changed_entities, structure_changed: summary.structure_changed };
+                let notice = if presence.restricted {
+                    // Restricted users may refresh the filtered snapshot, but must
+                    // never receive entity IDs or coordinates of private changes.
+                    RevisionNotice { kind: "revision", artifact_id: id.clone(), revision: current_revision, changed_entities: vec![], structure_changed: true }
+                } else {
+                    let Ok(summary) = db::artifact_change_summary_since(&state.pool, &id, revision, current_revision).await else { break; };
+                    RevisionNotice { kind: "revision", artifact_id: id.clone(), revision: summary.revision, changed_entities: summary.changed_entities, structure_changed: summary.structure_changed }
+                };
+                revision = notice.revision;
                 if let Ok(event) = Event::default().event("revision").id(revision.to_string()).json_data(notice) {
                     yield Ok(event);
                 }

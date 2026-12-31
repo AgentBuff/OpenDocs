@@ -58,3 +58,29 @@ it("preserves explicit blank members and refuses ambiguous filters or orphaned s
     { filterValue: null }, { filterField: null }, { additionalFilterValues: null }
   ]) expect(() => parse([{ ...multi, fields: { ...multi.fields, ...patch } }])).toThrow();
 });
+
+it("allows only ordered, distinct omissions of parent levels on enabled axes", () => {
+  const level = (field: number) => ({ field, sort: null, label: null });
+  const nested = { ...fields, rowLevels: [level(1), level(2), level(3)], columnLevels: [level(0), level(2)],
+    rowSubtotals: true, columnSubtotals: true, hiddenRowSubtotals: [0, 2], hiddenColumnSubtotals: [1] };
+  expect(parse([{ ...pivot, fields: nested }]).sheets[0].metadata.pivots![0].fields).toEqual(nested);
+  for (const patch of [
+    { rowSubtotals: false }, { columnSubtotals: false }, { hiddenColumnSubtotals: [2] },
+    ...[null, "0", [3], [-1], [0.5], [1, 1], [2, 1], [0, 1, 2]].map(hiddenRowSubtotals => ({ hiddenRowSubtotals })),
+  ]) expect(() => parse([{ ...pivot, fields: { ...nested, ...patch } }])).toThrow();
+});
+
+it("allows distinct displays of one aggregate and normalizes the default", () => {
+  const measure = { field: 3, aggregation: "sum", label: null };
+  const read = (showAs: unknown, other: unknown) => parse([{ ...pivot, fields: { ...fields, showAs,
+    additionalValues: [{ ...measure, showAs: other }] } }]).sheets[0].metadata.pivots![0].fields;
+  for (const mode of ["percentOfGrandTotal","percentOfRow","percentOfColumn","percentOfParentRow","percentOfParentColumn","index"]) {
+    expect(read("normal",mode)).toEqual({ ...fields, additionalValues: [{ ...measure, showAs: mode }] });
+    expect(read(mode,"normal")).toEqual({ ...fields, showAs: mode, additionalValues: [measure] });
+    expect(() => read(mode,mode)).toThrow();
+  }
+  for (const invalid of ["normal", undefined, null, false, "pct"]) {
+    expect(() => read(invalid,"normal")).toThrow();
+    expect(() => read("normal",invalid)).toThrow();
+  }
+});

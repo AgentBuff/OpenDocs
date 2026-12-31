@@ -2,15 +2,18 @@ import type { SheetModel, SpreadsheetModel } from "@open-office/schema/artifact"
 import type { SemanticCommandInput } from "@open-office/sdk";
 import {
   createSheetCommand,
+  groupAxisCommand, setAxisGroupCollapsedCommand,
+  setColumnDimensionsCommand, setRowDimensionsCommand,
   setSheetMetadataCommand,
   formatRangeCommand,
   mergeCellsCommand,
   renameSheetCommand,
   setAutoFilterCommand,
+  editNamedRangeCommand,
   setCalculationModeCommand,
   setCellFormulaCommand,
   setFreezePaneCommand,
-  setRowLayoutCommand,
+  setColumnLayoutCommand, setRowLayoutCommand,
   upsertChartCommand,
   upsertPivotCommand,
   upsertMediaCommand,
@@ -21,7 +24,7 @@ import {
 
 /**
  * Build canonical semantic commands to faithfully clone one SheetModel (cells,
- * formulas, attrs/checkboxes, styles, merged ranges, freeze panes, row layout,
+ * formulas, attrs/checkboxes, styles, merged ranges, freeze panes, row and column layout,
  * auto-filters, conditional formatting rules, and data validations) into a
  * target sheet ID.
  */
@@ -37,6 +40,18 @@ export function buildCloneSheetCommands(
     cmds.push(renameSheetCommand(targetSheetId, options.targetName ?? source.name));
   }
 
+  if (source.metadata.columnCount != null)
+    cmds.push(setColumnDimensionsCommand(targetSheetId,source.metadata.columnCount));
+  if (source.metadata.rowCount != null)
+    cmds.push(setRowDimensionsCommand(targetSheetId,source.metadata.rowCount));
+  for (const axis of ["row","column"] as const) {
+    const groups = axis === "row" ? source.metadata.rowGroups : source.metadata.columnGroups;
+    for (const {start,end,collapsed} of groups ?? []) {
+      cmds.push(groupAxisCommand(targetSheetId,axis,start,end));
+      if (collapsed) cmds.push(setAxisGroupCollapsedCommand(targetSheetId,axis,start,end,true));
+    }
+  }
+
   const pivots = source.metadata.pivots ?? [];
   for (const cell of source.cells) {
     if (pivots.some(({ output: r }) => cell.row >= r.startRow && cell.row <= r.endRow &&
@@ -44,8 +59,14 @@ export function buildCloneSheetCommands(
     const attrs = { ...cell.attrs };
     const link = attrs.internalLink;
     if (link) {
-      const sheetId = options.sheetIds?.get(link.sheetId) ?? (link.sheetId === source.id ? targetSheetId : link.sheetId);
-      attrs.internalLink = { sheetId, range: { ...link.range } };
+      // A tab copy duplicates its own local definitions. Workbook names
+      // and names scoped to other sheets keep their original destinations.
+      const scope = link.namedRange?.scopeSheetId;
+      const remap = (id: string) => options.sheetIds?.get(id) ?? (id === source.id ? targetSheetId : id);
+      const sheetId = options.sheetIds || !link.namedRange || scope === source.id ? remap(link.sheetId) : link.sheetId;
+      attrs.internalLink = { sheetId, range: { ...link.range }, ...(link.namedRange ? {
+        namedRange: { ...link.namedRange, scopeSheetId: scope ? remap(scope) : null },
+      } : {}) };
     }
     if (cell.formula) {
       cmds.push(setCellFormulaCommand(targetSheetId, cell.row, cell.column, cell.formula, attrs));
@@ -88,6 +109,9 @@ export function buildCloneSheetCommands(
   if (source.metadata.freeze && (source.metadata.freeze.rows > 0 || source.metadata.freeze.columns > 0)) {
     cmds.push(setFreezePaneCommand(targetSheetId, source.metadata.freeze.rows, source.metadata.freeze.columns));
   }
+
+  if (source.metadata.columnLayout?.length)
+    cmds.push(setColumnLayoutCommand(targetSheetId, source.metadata.columnLayout.map(c => ({ ...c }))));
 
   for (const rowEntry of source.metadata.rowLayout ?? []) {
     const patch: { height?: number; hidden?: boolean } = {};
@@ -147,6 +171,12 @@ export function buildDuplicateWorkbookCommands(
   }
   const sheetIds = new Map(model.sheets.map((sheet, i) => [sheet.id, i ? idPrefix + "-sheet-" + i : initialSheetId]));
   for (const sheet of model.sheets.slice(1)) cmds.push(createSheetCommand(sheetIds.get(sheet.id)!, sheet.name));
+  for (const named of model.metadata.namedRanges ?? []) {
+    cmds.push(editNamedRangeCommand(null, {
+      ...named, sheetId: sheetIds.get(named.sheetId)!,
+      scopeSheetId: named.scopeSheetId ? sheetIds.get(named.scopeSheetId)! : null,
+    }));
+  }
   model.sheets.forEach((sheet, idx) => {
     if (idx === 0) {
       cmds.push(

@@ -170,6 +170,7 @@ impl super::SpreadsheetCommand {
             Self::SetCellLink { .. } => "spreadsheet.setCellLink",
             Self::SetCellInternalLink { .. } => "spreadsheet.setCellInternalLink",
             Self::SetCellStyle { .. } => "spreadsheet.setCellStyle",
+            Self::SetColumnLayout { .. } => "spreadsheet.setColumnLayout",
             Self::SetRowLayout { .. } => "spreadsheet.setRowLayout",
             Self::UpsertPivot { .. } => "spreadsheet.upsertPivot",
             Self::DetachPivot { .. } => "spreadsheet.detachPivot",
@@ -196,6 +197,7 @@ impl super::SpreadsheetCommand {
             Self::SetAutoFilter { .. } => "spreadsheet.setAutoFilter",
             Self::UpsertFilterColumn { .. } => "spreadsheet.upsertFilterColumn",
             Self::ClearFilterColumn { .. } => "spreadsheet.clearFilter",
+            Self::EditNamedRange { .. } => "spreadsheet.editNamedRange",
             Self::SetCalculationMode { .. } => "spreadsheet.setCalculationMode",
             Self::SetRowDimensions { .. } => "spreadsheet.setRowDimensions",
             Self::SetColumnDimensions { .. } => "spreadsheet.setColumnDimensions",
@@ -203,6 +205,10 @@ impl super::SpreadsheetCommand {
             Self::DeleteConditionalFormat { .. } => "spreadsheet.deleteConditionalFormat",
             Self::UpsertDataValidation { .. } => "spreadsheet.upsertDataValidation",
             Self::DeleteDataValidation { .. } => "spreadsheet.deleteDataValidation",
+            Self::GroupAxis { .. } => "spreadsheet.groupAxis",
+            Self::UngroupAxis { .. } => "spreadsheet.ungroupAxis",
+            Self::SetAxisGroupCollapsed { .. } => "spreadsheet.setAxisGroupCollapsed",
+            Self::SetOutlineLevel { .. } => "spreadsheet.setOutlineLevel",
         }
     }
 }
@@ -218,6 +224,7 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
         C::CreateSheet { .. }
         | C::RenameSheet { .. }
         | C::DeleteSheet { .. }
+        | C::SetColumnLayout { .. }
         | C::SetRowLayout { .. }
         | C::UpsertPivot { .. }
         | C::DetachPivot { .. }
@@ -243,7 +250,11 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
         | C::UpsertConditionalFormat { .. }
         | C::DeleteConditionalFormat { .. }
         | C::UpsertDataValidation { .. }
-        | C::DeleteDataValidation { .. } => "spreadsheet.sheet",
+        | C::DeleteDataValidation { .. }
+        | C::GroupAxis { .. }
+        | C::UngroupAxis { .. }
+        | C::SetAxisGroupCollapsed { .. }
+        | C::SetOutlineLevel { .. } => "spreadsheet.sheet",
         C::SetCell { .. }
         | C::SetCellLink { .. }
         | C::SetCellInternalLink { .. }
@@ -254,10 +265,14 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
         | C::ReplaceRange { .. }
         | C::PasteRange { .. }
         | C::FillRange { .. } => "spreadsheet.cell",
-        C::SetCalculationMode { .. } => "spreadsheet.workbook",
+        C::EditNamedRange { .. } | C::SetCalculationMode { .. } => "spreadsheet.workbook",
     };
     // 枚举全部命令变体，编译器在此强制新变体必须登记。
     let commands = vec![
+        C::SetColumnLayout {
+            sheet_id: String::new(),
+            columns: vec![],
+        },
         C::SetRowLayout {
             sheet_id: String::new(),
             start_row: 0,
@@ -298,7 +313,8 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             tooltip: None,
             row: 0,
             column: 0,
-            target: oo_schema::SheetLink {
+            target: oo_schema::CellLinkTarget {
+                named_range: None,
                 sheet_id: String::new(),
                 range: Default::default(),
             },
@@ -326,6 +342,9 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
                 additional_filter_values: vec![],
                 row_subtotals: false,
                 column_subtotals: false,
+                hidden_row_subtotals: vec![],
+                hidden_column_subtotals: vec![],
+                show_as: Default::default(),
                 aggregation: oo_schema::PivotAggregation::Sum,
                 row_sort: None,
                 column_sort: None,
@@ -419,6 +438,7 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
         C::SortRange {
             sheet_id: String::new(),
             range: Default::default(),
+            criteria: Vec::new(),
             keys: Vec::new(),
         },
         C::FormatRange {
@@ -450,9 +470,11 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             cells: Vec::new(),
             mode: Default::default(),
             cut_id: None,
+            options: Default::default(),
             source_origin: None,
         },
         C::FillRange {
+            pattern: Default::default(),
             source_sheet_id: String::new(),
             source_range: Default::default(),
             destination_sheet_id: String::new(),
@@ -477,6 +499,7 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             sheet_id: String::new(),
             column: None,
         },
+        C::EditNamedRange { before: None, after: None },
         C::SetCalculationMode {
             calculation_mode: Default::default(),
         },
@@ -489,8 +512,10 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
             columns: None,
         },
         C::UpsertConditionalFormat {
+            position: None,
             sheet_id: String::new(),
             rule: oo_schema::ConditionalFormatRule {
+                stop_if_true: false,
                 id: String::new(),
                 range: Default::default(),
                 predicate: oo_schema::ConditionalPredicate::Formula(String::new()),
@@ -508,12 +533,39 @@ pub fn spreadsheet_command_registry() -> Vec<SpreadsheetCommandDescriptor> {
                 range: Default::default(),
                 kind: oo_schema::DataValidationKind::CustomFormula(String::new()),
                 allow_blank: false,
+                multiple: false,
+                warning_only: false,
                 error_message: None,
+                option_colors: Default::default(),
             },
         },
         C::DeleteDataValidation {
             sheet_id: String::new(),
             rule_id: String::new(),
+        },
+        C::GroupAxis {
+            sheet_id: String::new(),
+            axis: oo_schema::OutlineAxis::Row,
+            start: 0,
+            end: 1,
+        },
+        C::UngroupAxis {
+            sheet_id: String::new(),
+            axis: oo_schema::OutlineAxis::Row,
+            start: 0,
+            end: 1,
+        },
+        C::SetAxisGroupCollapsed {
+            sheet_id: String::new(),
+            axis: oo_schema::OutlineAxis::Row,
+            start: 0,
+            end: 1,
+            collapsed: true,
+        },
+        C::SetOutlineLevel {
+            sheet_id: String::new(),
+            axis: oo_schema::OutlineAxisTarget::Both,
+            max_expanded_level: 1,
         },
     ];
     commands
@@ -556,6 +608,10 @@ mod tests {
         let registry = spreadsheet_command_registry();
         // 每个变体一个最小合法 payload（serde camelCase wire 形态）。
         let samples: &[(&str, serde_json::Value)] = &[
+            (
+                "spreadsheet.setColumnLayout",
+                serde_json::json!({"type":"setColumnLayout","sheetId":"s","columns":[{"column":0,"hidden":true}]}),
+            ),
             (
                 "spreadsheet.setRowLayout",
                 serde_json::json!({"type":"setRowLayout","sheetId":"s","startRow":0,"endRow":0,"hidden":true}),
@@ -689,6 +745,10 @@ mod tests {
                 serde_json::json!({"type": "clearFilterColumn", "sheetId": "s", "column": null}),
             ),
             (
+                "spreadsheet.editNamedRange",
+                serde_json::json!({"type":"editNamedRange","before":null,"after":{"name":"Sales","sheetId":"s","scopeSheetId":null,"range":{"startRow":0,"endRow":1,"startColumn":0,"endColumn":0}}}),
+            ),
+            (
                 "spreadsheet.setCalculationMode",
                 serde_json::json!({"type": "setCalculationMode", "calculationMode": "manual"}),
             ),
@@ -716,6 +776,22 @@ mod tests {
                 "spreadsheet.deleteDataValidation",
                 serde_json::json!({"type": "deleteDataValidation", "sheetId": "s", "ruleId": "dv"}),
             ),
+            (
+                "spreadsheet.groupAxis",
+                serde_json::json!({"type": "groupAxis", "sheetId": "s", "axis": "row", "start": 1, "end": 3}),
+            ),
+            (
+                "spreadsheet.ungroupAxis",
+                serde_json::json!({"type": "ungroupAxis", "sheetId": "s", "axis": "row", "start": 1, "end": 3}),
+            ),
+            (
+                "spreadsheet.setAxisGroupCollapsed",
+                serde_json::json!({"type": "setAxisGroupCollapsed", "sheetId": "s", "axis": "row", "start": 1, "end": 3, "collapsed": true}),
+            ),
+            (
+                "spreadsheet.setOutlineLevel",
+                serde_json::json!({"type": "setOutlineLevel", "sheetId": "s", "axis": "both", "maxExpandedLevel": 1}),
+            ),
         ];
         assert_eq!(registry.len(), samples.len(), "registry 与样例表长度不一致");
         for descriptor in &registry {
@@ -738,6 +814,7 @@ mod tests {
                 C::SetCellLink { .. } => "spreadsheet.setCellLink",
                 C::SetCellInternalLink { .. } => "spreadsheet.setCellInternalLink",
                 C::SetCellStyle { .. } => "spreadsheet.setCellStyle",
+                C::SetColumnLayout { .. } => "spreadsheet.setColumnLayout",
                 C::SetRowLayout { .. } => "spreadsheet.setRowLayout",
                 C::UpsertPivot { .. } => "spreadsheet.upsertPivot",
                 C::DetachPivot { .. } => "spreadsheet.detachPivot",
@@ -764,6 +841,7 @@ mod tests {
                 C::SetAutoFilter { .. } => "spreadsheet.setAutoFilter",
                 C::UpsertFilterColumn { .. } => "spreadsheet.upsertFilterColumn",
                 C::ClearFilterColumn { .. } => "spreadsheet.clearFilter",
+                C::EditNamedRange { .. } => "spreadsheet.editNamedRange",
                 C::SetCalculationMode { .. } => "spreadsheet.setCalculationMode",
                 C::SetRowDimensions { .. } => "spreadsheet.setRowDimensions",
                 C::SetColumnDimensions { .. } => "spreadsheet.setColumnDimensions",
@@ -771,6 +849,10 @@ mod tests {
                 C::DeleteConditionalFormat { .. } => "spreadsheet.deleteConditionalFormat",
                 C::UpsertDataValidation { .. } => "spreadsheet.upsertDataValidation",
                 C::DeleteDataValidation { .. } => "spreadsheet.deleteDataValidation",
+                C::GroupAxis { .. } => "spreadsheet.groupAxis",
+                C::UngroupAxis { .. } => "spreadsheet.ungroupAxis",
+                C::SetAxisGroupCollapsed { .. } => "spreadsheet.setAxisGroupCollapsed",
+                C::SetOutlineLevel { .. } => "spreadsheet.setOutlineLevel",
             };
             assert_eq!(round_trip, descriptor.type_id, "typeId 映射漂移");
             assert!(

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "../src/api.js";
+import { ArtifactApiError } from "@open-office/schema/api";
 import { CURRENT_SCHEMA_VERSION, parseSnapshot, type ArtifactCommandEnvelope, type SnapshotEnvelope, type CellModel } from "@open-office/schema/artifact";
 import { OfflineArtifactSession, isOfflineTransportError, type OfflineArtifactOptions, type OfflineCommand } from "../src/runtime/offlineArtifactSession.js";
 
@@ -78,6 +80,40 @@ beforeEach(() => { online = true; vi.spyOn(window.navigator, "onLine", "get").mo
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("durable semantic offline session", () => {
+  it("refreshes stale synchronized caches, preserving old pending drafts for explicit offline upgrade",async()=>{
+    const key="open-office:offline-artifact:v1:sheet:tab";
+    const h=harness();
+    const old = initial();
+    const base={...old,artifact:{...old.artifact,schemaVersion:CURRENT_SCHEMA_VERSION-1}};
+    const record={version:1,base,pending:[],redo:[]};
+    h.storage.setItem(key,JSON.stringify(record));
+    const clean=h.create();
+    await clean.open();
+    expect(clean.readState().recoveryWarning).toBeNull();
+    expect(JSON.parse(h.storage.getItem(key)!).base.artifact.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+    clean.dispose();
+    const draft=JSON.stringify({...record,pending:[{attempted:false}]});
+    h.storage.setItem(key,draft);
+    const dirty=h.create();
+    await dirty.open();
+    expect(dirty.readState().recoveryWarning).toContain("upgrade-drafts");
+    expect(h.storage.getItem(key)).toBe(draft);
+    dirty.dispose();
+  });
+  it("waits for protected edits, reflects server history and never queues a rejected edit", async () => {
+    const h = harness();
+    const session = h.create();
+    await session.open();
+    const send = (text: string) => session.submit([command(0, text)], "local", session.readState().snapshot!.artifact, true);
+    expect(await send("verified")).toBe(true);
+    expect(session.readState()).toMatchObject({ canUndo: true, canRedo: false, pendingCount: 0, committedSnapshot: h.remote });
+    vi.spyOn(h.transport, "submit").mockRejectedValueOnce(Object.assign(new Error("forbidden"), { status: 403 }));
+    expect(await send("forbidden")).toBe(false);
+    expect(value(session.readState().snapshot, 0)).toBe("verified");
+    expect(session.readState()).toMatchObject({ pendingCount: 0, saving: false, canUndo: true });
+    expect(session.readState().error).toContain("受保护");
+    session.dispose();
+  });
   it("keeps an authoritative schema error visible even when a cached snapshot exists", async () => {
     const storage = new MemoryStorage(); const original = harness(storage).create(); await original.open(); original.dispose();
     const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "test", adapter: { apply }, scopes, storage, ownerId: "tab", transport: {
@@ -464,6 +500,98 @@ describe("shared spreadsheet session", () => {
     expect([...h.storage.data]).toEqual(saved);
     session.dispose();
   });
+  for (const overlapping of [true, false]) it("rechecks a shared cell after a stale write, overlap=" + overlapping, async () => {
+    const h = harness();
+    const submit = vi.fn(async (id: string, envelope: ArtifactCommandEnvelope) => {
+      if (envelope.baseRevision === 1) throw new ArtifactApiError(409, "stale", {
+        code: "version_conflict", error: "stale", requestId: "1", retryable: false,
+      });
+      return h.transport.submit(id, envelope);
+    });
+    const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+      independentTarget: () => "cell:0", storage: h.storage, adapter: { apply }, scopes, transport: { ...h.transport, submit } });
+    await session.open();
+    h.remoteEdit(overlapping ? 0 : 1, "remote");
+    expect(await session.submit([command(0, "mine")])).toBe(!overlapping);
+    expect(submit).toHaveBeenCalledTimes(overlapping ? 1 : 2);
+    if (!overlapping) {
+      expect(submit.mock.calls[1][1]).toEqual({ ...submit.mock.calls[0][1], baseRevision: 2 });
+      expect(value(h.remote, 1)).toBe("remote");
+    }
+    expect(value(h.remote, 0)).toBe(overlapping ? "remote" : "mine");
+    expect(h.storage.length).toBe(0);
+    session.dispose();
+  });
+  for (const outcome of ["success", "overlap", "denied", "saturated", "closed"] as const) {
+    it("handles projection races before a retry and after acknowledgement: " + outcome, async () => {
+      vi.useFakeTimers();
+      const h = harness();
+      const submit = vi.fn(async (id: string, envelope: ArtifactCommandEnvelope) => {
+        if (envelope.baseRevision === 1) {
+          h.remoteEdit(1, "remote");
+          throw new ArtifactApiError(409, "stale", { code: "version_conflict", error: "stale", requestId: "1", retryable: false });
+        }
+        return h.transport.submit(id, envelope);
+      });
+      let reads = 0;
+      const readSnapshot = async () => {
+        reads++;
+        if (reads === 2 && outcome === "denied") throw new ApiRequestError(403, "revoked", "forbidden");
+        if (reads === 2 && outcome === "overlap") h.remoteEdit(0, "concurrent");
+        if (reads === 2 || reads === 4 || (reads > 1 && outcome === "saturated"))
+          throw new ApiRequestError(409, "stale read", "version_conflict");
+        return h.transport.readSnapshot();
+      };
+      const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+        independentTarget: () => "cell:0", storage: h.storage, adapter: { apply }, scopes, transport: { ...h.transport, submit, readSnapshot } });
+      try {
+        await session.open();
+        const result = session.submit([command(0, "mine")]);
+        await vi.advanceTimersByTimeAsync(0);
+        if (outcome === "closed") session.dispose();
+        await vi.runAllTimersAsync();
+        expect(await result).toBe(outcome === "success");
+        expect(submit).toHaveBeenCalledTimes(outcome === "success" ? 2 : 1);
+        if (outcome === "success") {
+          expect(reads).toBe(5);
+          expect(submit.mock.calls[1][1]).toEqual({ ...submit.mock.calls[0][1], baseRevision: 2 });
+          expect(value(session.readState().snapshot, 0)).toBe("mine");
+        }
+        if (outcome === "denied" || outcome === "closed") expect(reads).toBe(2);
+        expect(value(h.remote, 0)).toBe(outcome === "success" ? "mine" : outcome === "overlap" ? "concurrent" : undefined);
+      } finally { session.dispose(); vi.useRealTimers(); }
+    });
+  }
+  for (const outcome of ["success", "overlap", "denied", "saturated", "closed"] as const) {
+    it("rechecks shared-cell bursts and preserves identity: " + outcome, async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const h = harness();
+      const submit = vi.fn(async (id: string, envelope: ArtifactCommandEnvelope) => {
+        if (envelope.baseRevision === 6 && outcome === "success") return h.transport.submit(id, envelope);
+        if (envelope.baseRevision === 4 && outcome === "denied") throw Object.assign(new Error("forbidden"), { status: 403 });
+        h.remoteEdit(envelope.baseRevision === 4 && outcome === "overlap" ? 0 : 1, "remote-" + envelope.baseRevision);
+        throw new ArtifactApiError(409, "stale", { code: "version_conflict", error: "stale", requestId: "1", retryable: false });
+      });
+      const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+        independentTarget: () => "cell:0", storage: h.storage, adapter: { apply }, scopes, transport: { ...h.transport, submit } });
+      try {
+        await session.open();
+        const result = session.submit([command(0, "mine")]);
+        if (outcome === "closed") {
+          await vi.advanceTimersByTimeAsync(0);
+          session.dispose();
+        }
+        await vi.runAllTimersAsync();
+        expect(await result).toBe(outcome === "success");
+        expect(submit).toHaveBeenCalledTimes({ success: 6, saturated: 9, denied: 4, overlap: 4, closed: 2 }[outcome]!);
+        const original = submit.mock.calls[0][1];
+        submit.mock.calls.forEach(([, envelope], i) => expect(envelope).toEqual({ ...original, baseRevision: i + 1 }));
+        expect(value(h.remote, 0)).toBe(outcome === "success" ? "mine" : outcome === "overlap" ? "remote-4" : undefined);
+        expect(h.storage.length).toBe(0);
+      } finally { session.dispose(); vi.useRealTimers(); }
+    });
+  }
   it("does not apply, queue or replay a rejected command", async () => {
     const h = harness();
     const submit = vi.fn(async () => { throw Object.assign(new Error("forbidden"), { status: 403 }); });

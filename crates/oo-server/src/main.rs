@@ -56,11 +56,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if require_directory_member && std::env::var_os("OO_DIRECTORY_FILE").is_none() {
         return Err("限制目录成员访问需要 OO_DIRECTORY_FILE".into());
     }
+    #[cfg(feature = "encrypted-storage")]
+    if std::env::var_os("OO_STORAGE_KEY_FILE").is_none() {
+        return Err("加密版服务必须配置 OO_STORAGE_KEY_FILE".into());
+    }
     let data_dir = std::env::var("OO_DATA_DIR").unwrap_or_else(|_| "./data".into());
     let database_url = std::env::var("OO_DATABASE_URL")
         .unwrap_or_else(|_| format!("sqlite://{data_dir}/open-office.db"));
 
     tokio::fs::create_dir_all(&data_dir).await?;
+    if let Some(key) = std::env::var_os("OO_STORAGE_KEY_FILE") {
+        if std::fs::canonicalize(key)?.starts_with(std::fs::canonicalize(&data_dir)?) {
+            return Err("请将存储密钥文件放在 OO_DATA_DIR 之外".into());
+        }
+    }
 
     let journal = match std::env::var("OO_SQLITE_JOURNAL_MODE") {
         Ok(mode) => mode,
@@ -136,7 +145,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(refresh_directory(state.clone(), path, interval, previous));
     }
     tokio::spawn(oo_server::reminders_worker(state.clone()));
-    let app = build_router(state);
+    let pool = state.pool.clone();
+    let (stop, mut closing) = tokio::sync::watch::channel(false);
+    let app = build_router(state).layer(axum::Extension(closing.clone()));
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!(
@@ -147,13 +158,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "open-office API 已启动（Core OIDC RS256 JWKS）"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // The launcher sends SIGTERM. Drain ordinary requests, end long-lived
+    // event streams, and close SQLite before the process exits. Otherwise an
+    // offline copy might be missing the last committed WAL transactions.
+    let server = async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                shutdown_signal().await;
+                stop.send_replace(true);
+            })
+            .await
+    };
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => result?,
+        _ = closing.changed() => {
+            match tokio::time::timeout(Duration::from_secs(10), &mut server).await {
+                Ok(result) => result?,
+                Err(_) => tracing::warn!("等待请求结束超时，正在关闭数据库连接"),
+            }
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(6), pool.close()).await?;
     Ok(())
 }
 
 async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = tokio::signal::ctrl_c() => {},
+            }
+            tracing::info!("正在关闭……");
+            return;
+        }
+    }
     if let Err(e) = tokio::signal::ctrl_c().await {
         tracing::error!(error = %e, "无法监听终止信号");
     }

@@ -52,7 +52,18 @@ pub(super) fn append_xml(xml: &mut String, sheet: &SheetModel, sheets: &[SheetMo
         } else {
             range_ref(r)
         };
-        let location = format!("'{}'!{}", target.name.replace("'", "''"), address);
+        let location = match &link.named_range {
+            Some(key) => match &key.scope_sheet_id {
+                None => key.name.clone(),
+                Some(id) => {
+                    let Some(scope) = sheets.iter().find(|s| &s.id == id) else {
+                        continue;
+                    };
+                    format!("'{}'!{}", scope.name.replace("'", "''"), key.name)
+                }
+            },
+            None => format!("'{}'!{}", target.name.replace("'", "''"), address),
+        };
         let _ = write!(
             xml,
             r#"<hyperlink ref="{}{}" location="{}"{}/>"#,
@@ -90,11 +101,39 @@ pub(super) fn relationships(sheet: &SheetModel, drawing: Option<usize>) -> Optio
     Some(xml)
 }
 
+pub(super) struct Destinations<'a> {
+    sheets: &'a HashMap<String, String>,
+    names: HashMap<(&'a str, String), &'a oo_schema::SpreadsheetNamedRange>,
+}
+
+impl<'a> Destinations<'a> {
+    pub fn new(
+        sheets: &'a HashMap<String, String>,
+        names: &'a [oo_schema::SpreadsheetNamedRange],
+    ) -> Self {
+        Self {
+            sheets,
+            names: names
+                .iter()
+                .map(|n| {
+                    (
+                        (
+                            n.scope_sheet_id.as_deref().unwrap_or_default(),
+                            n.name.to_ascii_lowercase(),
+                        ),
+                        n,
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
 fn parse_location(
     location: &str,
     current: &str,
-    sheets: &HashMap<String, String>,
-) -> Option<oo_schema::SheetLink> {
+    destinations: &Destinations<'_>,
+) -> Option<oo_schema::CellLinkTarget> {
     let (sheet_id, address) = if let Some((name, address)) = location.rsplit_once('!') {
         let name = if let Some(quoted) = name.strip_prefix('\'') {
             let quoted = quoted.strip_suffix('\'')?;
@@ -107,12 +146,29 @@ fn parse_location(
             name.to_owned()
         };
         (
-            sheets.get(&name).filter(|id| !id.is_empty())?.clone(),
+            destinations
+                .sheets
+                .get(&name)
+                .filter(|id| !id.is_empty())?
+                .clone(),
             address,
         )
     } else {
         (current.to_owned(), location)
     };
+    // A bare name identifies a workbook definition. A qualified name uses
+    // the named sheet as its scope, which can differ from its destination.
+    let scope = if location.contains('!') {
+        sheet_id.as_str()
+    } else {
+        ""
+    };
+    if let Some(named) = destinations
+        .names
+        .get(&(scope, address.to_ascii_lowercase()))
+    {
+        return Some((*named).into());
+    }
     let mut clean = Vec::new();
     for part in address.split(':') {
         let part = part.strip_prefix('$').unwrap_or(part);
@@ -125,8 +181,11 @@ fn parse_location(
         clean.push(format!("{column}{row}"));
     }
     let range = parse_range_ref(&clean.join(":")).ok()??;
-    (range.end_row < 1_048_576 && range.end_column < 16_384)
-        .then_some(oo_schema::SheetLink { sheet_id, range })
+    (range.end_row < 1_048_576 && range.end_column < 16_384).then_some(oo_schema::CellLinkTarget {
+        sheet_id,
+        range,
+        named_range: None,
+    })
 }
 
 pub(super) fn read<R: Read + Seek>(
@@ -134,7 +193,7 @@ pub(super) fn read<R: Read + Seek>(
     target: &str,
     xml: &[u8],
     sheet: &mut SheetModel,
-    sheet_ids: &HashMap<String, String>,
+    destinations: &Destinations<'_>,
     consumed: &mut BTreeSet<String>,
     losses: &mut Vec<XlsxUnsupportedPart>,
 ) -> Result<(), XlsxError> {
@@ -180,7 +239,7 @@ pub(super) fn read<R: Read + Seek>(
                         if attr(&event, "id").is_some() {
                             return None;
                         }
-                        let link = parse_location(&location, &sheet.id, sheet_ids)?;
+                        let link = parse_location(&location, &sheet.id, destinations)?;
                         return Some((
                             index,
                             oo_schema::CELL_INTERNAL_LINK,
@@ -244,7 +303,8 @@ mod tests {
             ("O'Brien!".into(), "target".into()),
             ("duplicate".into(), String::new()),
         ]);
-        let parse = |s| parse_location(s, "local", &sheets);
+        let destinations = Destinations::new(&sheets, &[]);
+        let parse = |s| parse_location(s, "local", &destinations);
         assert_eq!(parse("A1").unwrap().sheet_id, "local");
         let target = parse("'O''Brien!'!$B$2:$C$4").unwrap();
         assert_eq!(target.sheet_id, "target");

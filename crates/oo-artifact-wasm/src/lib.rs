@@ -177,6 +177,129 @@ impl ManualSpreadsheetProjection {
     }
 }
 
+#[wasm_bindgen(js_name = traceSpreadsheetFormula)]
+pub fn trace_spreadsheet_formula(
+    snapshot_json: &str,
+    root_json: &str,
+    downstream: bool,
+    depth: u32,
+) -> Result<String, JsValue> {
+    fn project(snapshot: &str, root: &str, downstream: bool, depth: u32) -> Result<String, String> {
+        let snapshot: SnapshotEnvelope = serde_json::from_str(snapshot).map_err(error)?;
+        snapshot.validate().map_err(error)?;
+        let ArtifactPayload::Spreadsheet(model) = snapshot.artifact.payload else {
+            return Err("不是表格快照".into());
+        };
+        let root = serde_json::from_str(root).map_err(error)?;
+        let trace = oo_spreadsheet::trace_formula(&model, root, downstream, depth)?;
+        serde_json::to_string(&trace).map_err(error)
+    }
+    project(snapshot_json, root_json, downstream, depth).map_err(|e| JsValue::from_str(&e))
+}
+
+/// Rebase relative references exactly as a copied spreadsheet formula.
+#[wasm_bindgen(js_name = translateSpreadsheetFormula)]
+pub fn translate_spreadsheet_formula(formula: &str, rows: i32, columns: i32) -> String {
+    oo_spreadsheet::translate_formula_for_copy(formula, rows.into(), columns.into())
+}
+
+#[wasm_bindgen(js_name = privateRowFormula)]
+pub fn private_row_formula(row: u32, column: u32, formula: &str) -> bool {
+    oo_spreadsheet::private_row_formula(row, column, formula, |_| true)
+}
+
+#[wasm_bindgen(js_name = personalSpreadsheetOrder)]
+pub fn personal_spreadsheet_order(input: &str) -> Result<String, JsValue> {
+    #[derive(Deserialize)]
+    struct OrderInput {
+        sort: oo_spreadsheet::PersonalSort,
+        rows: Vec<u32>,
+        entries: Vec<(u32, u32, serde_json::Value)>,
+    }
+    let data: OrderInput =
+        serde_json::from_str(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let order = oo_spreadsheet::personal_order(&data.sort, data.rows, data.entries)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    serde_json::to_string(&order).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen(js_name = filteredSpreadsheetRows)]
+pub fn filtered_spreadsheet_rows(input: &str) -> Result<String, JsValue> {
+    #[derive(serde::Deserialize)]
+    struct StyleEntry(
+        u32,
+        u32,
+        Option<String>,
+        Option<String>,
+        #[serde(default)] Option<oo_schema::ConditionalIcon>,
+    );
+    #[derive(serde::Deserialize)]
+    struct FilterInput {
+        filter: oo_schema::FilterSpec,
+        cells: Vec<(u32, u32, serde_json::Value)>,
+        #[serde(default)]
+        styles: Vec<StyleEntry>,
+    }
+    let data: FilterInput =
+        serde_json::from_str(input).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let styles =
+        data.styles
+            .into_iter()
+            .map(|StyleEntry(row, col, fill_color, font_color, icon)| {
+                (
+                    row,
+                    col,
+                    oo_spreadsheet::projection::FilterCellStyle {
+                        fill_color,
+                        font_color,
+                        icon,
+                    },
+                )
+            });
+    serde_json::to_string(&oo_spreadsheet::projection::filtered_intervals_with_styles(
+        &data.filter,
+        data.cells,
+        styles,
+    ))
+    .map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+#[wasm_bindgen(js_name = spreadsheetValidationPreview)]
+pub fn spreadsheet_validation_preview(
+    snapshot_json: &str,
+    sheet_id: &str,
+    row: u32,
+    column: u32,
+    reference: &str,
+) -> Result<String, JsValue> {
+    let snapshot: SnapshotEnvelope = serde_json::from_str(snapshot_json).map_err(error)?;
+    snapshot.validate().map_err(error)?;
+    let ArtifactPayload::Spreadsheet(model) = snapshot.artifact.payload else {
+        return Err(JsValue::from_str("不是表格快照"));
+    };
+    Ok(
+        oo_spreadsheet::projection::validation_preview(&model, sheet_id, row, column, reference)?
+            .to_string(),
+    )
+}
+
+#[wasm_bindgen(js_name = spreadsheetValidationOptions)]
+pub fn spreadsheet_validation_options(
+    snapshot_json: &str,
+    sheet_id: &str,
+    row: u32,
+    column: u32,
+) -> Result<String, JsValue> {
+    let snapshot: SnapshotEnvelope = serde_json::from_str(snapshot_json).map_err(error)?;
+    snapshot.validate().map_err(error)?;
+    let ArtifactPayload::Spreadsheet(model) = snapshot.artifact.payload else {
+        return Err(JsValue::from_str("不是表格快照"));
+    };
+    let options =
+        oo_spreadsheet::projection::validation_options(&model, sheet_id, row, column)?;
+    Ok(serde_json::to_string(&options).map_err(error)?)
+}
+
 #[wasm_bindgen(js_name = projectSpreadsheet)]
 pub fn project_spreadsheet(snapshot_json: &str, request_json: &str) -> Result<String, JsValue> {
     fn project(snapshot_json: &str, request_json: &str) -> Result<String, String> {
@@ -347,5 +470,49 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn wasm_personal_filter_supports_colors_and_preserves_header_and_outline_commands_work() {
+        let filter: oo_schema::FilterSpec = serde_json::from_value(json!({
+            "range": { "startRow": 0, "endRow": 3, "startColumn": 0, "endColumn": 0 },
+            "columns": [{ "column": 0, "predicate": { "type": "fillColor", "value": "#ffee00" } }]
+        }))
+        .unwrap();
+        let intervals = oo_spreadsheet::projection::filtered_intervals_with_styles(
+            &filter,
+            vec![(0, 0, json!("标题")), (1, 0, json!("A")), (2, 0, json!("B"))],
+            vec![(
+                2,
+                0,
+                oo_spreadsheet::projection::FilterCellStyle {
+                    icon: None,
+                    fill_color: Some("#FFEE00".into()),
+                    font_color: None,
+                },
+            )],
+        );
+        // Header row 0 and matched row 2 stay visible; rows 1 and 3 are filtered out.
+        assert_eq!(intervals, vec![[1, 2], [3, 4]]);
+
+        let original = snapshot(ArtifactPayload::Spreadsheet(
+            oo_schema::SpreadsheetModel::default(),
+        ));
+        let grouped = apply(
+            &original,
+            &records(
+                "spreadsheet",
+                vec![
+                    json!({"type": "createSheet", "id": "main", "name": "Main"}),
+                    json!({"type": "groupAxis", "sheetId": "main", "axis": "row", "start": 1, "end": 4}),
+                    json!({"type": "setOutlineLevel", "sheetId": "main", "axis": "row", "maxExpandedLevel": 0}),
+                ],
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            grouped["snapshot"]["artifact"]["payload"]["data"]["sheets"][0]["metadata"]["rowGroups"],
+            json!([{"start": 1, "end": 4, "collapsed": true}])
+        );
     }
 }

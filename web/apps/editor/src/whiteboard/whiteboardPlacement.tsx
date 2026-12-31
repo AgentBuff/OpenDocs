@@ -33,6 +33,11 @@ export function drawPlacement(preset: ShapePreset, start: PathPoint, end: PathPo
 
 export const shapeStyle = { fill: "#e8f0ff", stroke: "#2458d3", strokeWidth: 2, strokeStyle: "solid" };
 
+export function shapeDrawHint(preset: ShapePreset, placement: Placement | null): string {
+  if (placement) return `${preset.label} · ${placement.width} × ${placement.height}`;
+  return `绘制「${preset.label}」· 在画布上按住拖动绘制（Shift 等比），单击默认大小，Esc / 右键取消`;
+}
+
 export function PlacementPreview({ placement }: { placement: Placement }) {
   const { x, y, width, height, item } = placement;
   return <div aria-hidden="true" className="wb-placement" style={{ left: x, top: y, width, height }}>

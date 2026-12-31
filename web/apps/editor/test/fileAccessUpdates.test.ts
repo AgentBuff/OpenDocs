@@ -43,6 +43,30 @@ describe("access checks for open files", () => {
     expect(check).toHaveBeenCalledTimes(3);
   });
 
+  it("checks only matching role and security changes across spreadsheet stream reconnections", () => {
+    const check = vi.fn(async () => {});
+    const stop = watchFileAccess("sheet", check);
+    const send = (stream: EventTarget, data: unknown) =>
+      stream.dispatchEvent(new MessageEvent("spreadsheet-access", { data: JSON.stringify(data) }));
+    const first = openArtifactEvents("sheet", 1);
+    const notice = { artifactId: "sheet", role: "editor", securityVersion: 0, protectionVersion: 0 };
+    send(first, { ...notice, artifactId: "other" });
+    send(first, { ...notice, securityVersion: -1 });
+    send(first, { ...notice, role: "invalid" });
+    expect(check).toHaveBeenCalledTimes(1);
+    send(first, notice);
+    expect(check).toHaveBeenCalledTimes(2);
+    const second = openArtifactEvents("sheet", 2);
+    send(second, { ...notice, protectionVersion: 1 });
+    expect(check).toHaveBeenCalledTimes(2);
+    send(second, { ...notice, securityVersion: 1 });
+    send(second, { ...notice, securityVersion: 1, role: "viewer" });
+    expect(check).toHaveBeenCalledTimes(4);
+    stop();
+    send(second, notice);
+    expect(check).toHaveBeenCalledTimes(4);
+  });
+
   it("does not overlap periodic checks, starve slow reads or revive a stale timer", async () => {
     let release!: () => void;
     const first = new Promise<void>((resolve) => {

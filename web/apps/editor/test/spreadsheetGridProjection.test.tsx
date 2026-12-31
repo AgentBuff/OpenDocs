@@ -72,3 +72,25 @@ it("drops both cached cells and delayed windows after a conflict replaces a snap
   await act(async () => { finish(); });
   expect([text(0), text(2), text(3)]).toEqual(["remote", "", ""]);
 });
+
+it("shows only authorized snapshot literals before calculation and handles unsorted imports", async () => {
+  const sheet = parseSpreadsheetModel({metadata:{},sheets:[{id:"s",name:"Sheet",cells:[],metadata:{}}]}).sheets[0];
+  const source = [
+    {row:0,column:0,value:"本人数据",attrs:{}},
+    {row:0,column:1,value:"他人数据",attrs:{}},
+    {row:0,column:2,value:"旧结果",formula:"=B1",attrs:{}},
+    {row:0,column:3,value:0,attrs:{}},
+  ];
+  const pending = () => new Promise<never>(()=>{});
+  const text = (col:number) => container.querySelector('[data-cell="0:'+col+'"]')?.textContent;
+  for (const cells of [source,[...source].reverse()]) {
+    act(()=>root.render(<SpreadsheetGrid id="a" sheetId="s" sheet={sheet} fullSheetCells={cells}
+      revision={1} selection={null} editing={null} canEdit accessAt={(_,c)=>c===1?"hidden":"edit"}
+      onSelect={noop} onSelectRow={noop} onSelectColumn={noop} onSelectAll={noop}
+      onActivate={noop} onEditCommit={noop} onEditCancel={noop} projectWindow={pending}/>));
+    expect([0,1,2,3].map(text)).toEqual(["本人数据","","","0"]);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(10000);});
+    expect(container.textContent).not.toContain("他人数据");
+    expect(container.textContent).not.toContain("旧结果");
+  }
+});

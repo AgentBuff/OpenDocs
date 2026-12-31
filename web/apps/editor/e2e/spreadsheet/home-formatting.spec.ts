@@ -242,6 +242,7 @@ test("筛选保存选区并取消，打印调用浏览器且不写入", async ({
   const before = await read();
   await page.evaluate(() => { window.print = () => { document.body.dataset.printCalled = "yes"; }; });
   await button("打印").click();
+  await page.getByRole("dialog",{name:"打印预览"}).getByRole("button",{name:"打印 / 另存 PDF"}).click();
   await expect(page.locator("body")).toHaveAttribute("data-print-called", "yes");
   expect(await read()).toEqual(before);
   check("打印");

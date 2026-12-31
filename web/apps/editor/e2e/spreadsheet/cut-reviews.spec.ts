@@ -1,3 +1,4 @@
+import { sheetHeaders } from "../support/sheetIdentity.js";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
@@ -12,7 +13,7 @@ async function fixture(request:APIRequestContext){
   const send = (baseRevision:number, commands:Command[], actorId="grid", user?:string) => {
     const transactionId = randomUUID();
     return request.post(url+"/transactions",{
-      headers:{"If-Match":'"'+baseRevision+'"',"x-transaction-id":transactionId,...(user?{"x-oo-user":user}:{})},
+      headers:{"If-Match":'"'+baseRevision+'"',"x-transaction-id":transactionId,...(user?sheetHeaders(user):{})},
       data:{protocolVersion:1,transactionId,artifactId:id,intentId:randomUUID(),origin:"local",actorId,baseRevision,
         commands:commands.map(payload=>({commandId:randomUUID(),typeId:"spreadsheet."+payload.type,payload:{sheetId,...payload}}))},
     });
@@ -92,7 +93,7 @@ test("剪切关联不能跨账号、编辑会话或旧版本重放，多选按�
   try{
     const first=await add(2,0,0,"甲"),second=await add(2,1,0,"乙");
     const cutId=randomUUID();
-    const peer="editor-"+randomUUID();
+    const peer="cut-editor";
     expect((await request.put(url+"/collaborators/"+peer,{data:{role:"editor"}})).ok()).toBe(true);
     const cut=[0,1].map(r=>({type:"clearRange",cutId,range:{startRow:r,endRow:r,startColumn:0,endColumn:0},mode:"contents"}));
     const paste=[0,1].map(r=>({type:"pasteRange",cutId,startRow:4+r,startColumn:2,rowCount:1,columnCount:1,

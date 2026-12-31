@@ -26,6 +26,8 @@ test.describe("Spreadsheet grid headers", () => {
   });
 
   test("row and column headers increment while scrolling down and right", async ({ page }) => {
+    // 26 列的空表在宽窗口会先到右边界。保留足够的滚动空间让 P 列左对齐。
+    await page.setViewportSize({ width: 1000, height: 720 });
     await page.goto(`/?doc=${artifactId}`);
     const grid = page.locator(".ss-grid");
     await expect(grid).toBeVisible();
@@ -46,6 +48,11 @@ test.describe("Spreadsheet grid headers", () => {
       (element as HTMLElement).scrollLeft = 15 * 100;
     });
     await expect(grid.locator(".ss-grid__colhead-cell").first()).toHaveText("P");
+
+    await viewport.evaluate(element => element.scrollTo(element.scrollWidth, element.scrollTop));
+    await expect(grid.locator(".ss-grid__colhead-cell").last()).toHaveText("Z");
+    await expect(grid.locator(".ss-grid__colhead-cell").last()).toBeInViewport();
+    await expect(grid.getByRole("button", { name: "在右侧添加一列" })).toBeInViewport();
 
     // 表头条带自身必须保持不动（剪裁层），平移发生在内层。
     await expect(grid.locator(".ss-grid__rowhead")).not.toHaveAttribute("style", /translate/);

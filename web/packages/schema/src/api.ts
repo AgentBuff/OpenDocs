@@ -1,12 +1,12 @@
 import {
   isStrictColor, isUnderlineStyle, parseInlineStyle, type InlineStyle, type BlockAlignment,
-  parseCellStyle,
+  parseCellStyle, parseConditionalIcon, type ConditionalIcon,
   parseParagraphSpacing, parseIndent, parseLineHeight, type BlockPresentation,
   parseListPresentation, shiftedListLevel, type ListPresentation,
   parsePageAppearance, parseSectionBreak, type SectionBreak, type DocumentPageAppearance,
   parseCellAttributes,
   parseCommitResult,
-  parseSpreadsheetModel,
+  parseSpreadsheetModel, parseGridRange, type GridRange,
   type ArtifactCommandEnvelope,
   type ArtifactKind,
   type ArtifactPageSetup,
@@ -603,6 +603,25 @@ export interface PresentationPresenceUpdate {
   slideId?: string;
   selectedNodeIds: string[];
   cursor?: PresentationPresenceCursor;
+}
+
+export interface SpreadsheetPresenceGrid extends GridRange {
+  sheetId: string;
+  editing: boolean;
+}
+export interface SpreadsheetPresenceUpdate {
+  revision: number;
+  grid?: SpreadsheetPresenceGrid;
+}
+export interface SpreadsheetParticipant extends SpreadsheetPresenceUpdate {
+  sessionId: string;
+  actorId: string;
+  displayName: string;
+}
+export interface SpreadsheetPresencePage {
+  artifactId: string;
+  ttlMs: number;
+  participants: SpreadsheetParticipant[];
 }
 
 export interface DocumentPresencePoint {
@@ -1228,6 +1247,18 @@ export class ArtifactApiClient {
     });
   }
 
+  async spreadsheetPresence(artifactId: string): Promise<SpreadsheetPresencePage> {
+    return parseSpreadsheetPresencePage(await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/presence`));
+  }
+
+  async updateSpreadsheetPresence(artifactId: string, sessionId: string, update: SpreadsheetPresenceUpdate | null): Promise<void> {
+    assertPresenceSessionId(sessionId);
+    await this.request(`/api/artifacts/${encodeURIComponent(artifactId)}/presence/${sessionId}`, update === null
+      ? { method: "DELETE", keepalive: true }
+      : { method: "PUT", headers: { "content-type": "application/json" },
+          body: JSON.stringify(parseSpreadsheetPosition(update)), signal: AbortSignal.timeout(8000) });
+  }
+
   async documentPresence(artifactId: string): Promise<DocumentPresencePage> {
     return parseDocumentPresencePage(
       await this.get(`/api/artifacts/${encodeURIComponent(artifactId)}/presence`),
@@ -1511,6 +1542,7 @@ export interface SpreadsheetProjectionRequest {
 /** One materialized cell inside a grid window. `value`/`formula`/`style` mirror
  * the canonical sparse snapshot; this is a read projection, never an editable model. */
 export interface SpreadsheetGridCell {
+  spillAnchor?: { row: number; column: number };
   address: { sheetId: string; row: number; column: number };
   value?: unknown;
   formula?: string;
@@ -1540,6 +1572,11 @@ export interface SpreadsheetGridProjection {
   values: Record<string, SpreadsheetCalculatedValue>;
   /** 条件格式命中：`"row:column"` -> 命中的规则 id 列表（CellIs 服务端求值）。 */
   conditionalStyles: Record<string, string[]>;
+  conditionalColors?: Record<string, {fillColor:string|null; fontColor:string|null; icon?:ConditionalIcon}>;
+  conditionalScaleRatios?: Record<string, number>;
+  conditionalBars?: Record<string, number>;
+  conditionalIcons?: Record<string, number>;
+  validationWarnings?: Record<string,string>;
   /** 被筛选谓词排除的行号（窗口内）。 */
   filteredOutRows: number[];
   /** Bounds of the current viewer's derived cells, independent of the viewport. */
@@ -1589,6 +1626,33 @@ export function parsePresentationPresencePage(value: unknown): PresentationPrese
       displayName: asString(lock.displayName, "lock.displayName"), mine: asBoolean(lock.mine, "lock.mine") };
   });
   return { artifactId, ttlMs, participants, slideLocks };
+}
+
+// Allowlist position fields in both directions. No draft values or formulas.
+function parseSpreadsheetPosition(item: Record<string, unknown> | SpreadsheetPresenceUpdate): SpreadsheetPresenceUpdate {
+  const revision = asNonNegativeInteger(item.revision, "presence.revision");
+  if (item.grid === undefined) return { revision };
+  const grid = asRecord(item.grid, "presence.grid");
+  const range = parseGridRange(grid, "presence.grid");
+  if (range.endRow >= 1048576 || range.endColumn >= 16384) throw new Error("协作选区超过工作表边界");
+  return { revision, grid: { ...range, sheetId: asNonEmptyString(grid.sheetId, "presence.grid.sheetId"),
+    editing: asBoolean(grid.editing, "presence.grid.editing") } };
+}
+
+export function parseSpreadsheetPresencePage(value: unknown): SpreadsheetPresencePage {
+  const data = asRecord(value, "spreadsheet presence");
+  const sessions = new Set<string>();
+  const participants = asArray(data.participants, "presence.participants").map((raw, index) => {
+    const item = asRecord(raw, `presence.participants[${index}]`);
+    const sessionId = asNonEmptyString(item.sessionId, "presence.sessionId");
+    assertPresenceSessionId(sessionId);
+    if (sessions.has(sessionId)) throw new Error("重复的协作会话");
+    sessions.add(sessionId);
+    return { sessionId, actorId: asNonEmptyString(item.actorId, "presence.actorId"),
+      displayName: asString(item.displayName, "presence.displayName"), ...parseSpreadsheetPosition(item) };
+  });
+  return { artifactId: asNonEmptyString(data.artifactId, "presence.artifactId"),
+    ttlMs: asNonNegativeInteger(data.ttlMs, "presence.ttlMs"), participants };
 }
 
 export function parseDocumentPresencePage(value: unknown): DocumentPresencePage {
@@ -2024,8 +2088,15 @@ export function parseSpreadsheetGridProjection(value: unknown): SpreadsheetGridP
     const row = asNonNegativeInteger(address.row, `spreadsheet data.cells[${index}].address.row`);
     const column = asNonNegativeInteger(address.column, `spreadsheet data.cells[${index}].address.column`);
     if (address.sheetId !== sheetId) throw new Error(`spreadsheet data.cells[${index}] sheetId 不一致`);
+    const anchor = cell.spillAnchor === undefined ? undefined : asRecord(cell.spillAnchor,"spreadsheet spillAnchor");
+    const spillAnchor = anchor && { row: asNonNegativeInteger(anchor.row,"spillAnchor.row"), column: asNonNegativeInteger(anchor.column,"spillAnchor.column") };
+    if (spillAnchor && (spillAnchor.row > row || spillAnchor.column > column ||
+        (spillAnchor.row === row && spillAnchor.column === column))) {
+      throw new Error("无效的展开区域起点");
+    }
     return {
       address: { sheetId, row, column },
+      ...(spillAnchor && { spillAnchor }),
       ...(cell.value === undefined || cell.value === null ? {} : { value: cell.value }),
       ...(cell.formula === undefined || cell.formula === null ? {} : { formula: asString(cell.formula, `spreadsheet data.cells[${index}].formula`) }),
       attrs: cell.attrs === undefined || cell.attrs === null ? {} : parseCellAttributes(cell.attrs, `spreadsheet data.cells[${index}].attrs`),
@@ -2039,7 +2110,35 @@ export function parseSpreadsheetGridProjection(value: unknown): SpreadsheetGridP
   for (const [key, raw] of Object.entries(valuesRecord)) {
     values[key] = parseSpreadsheetCalculatedValue(raw, `spreadsheet data.values["${key}"]`);
   }
+  const validationWarnings: Record<string,string> = {};
+  if (record.validationWarnings !== undefined) {
+    for (const [key, message] of Object.entries(asRecord(record.validationWarnings,"spreadsheet data.validationWarnings"))) {
+      if (!/^\d+:\d+$/.test(key)) throw Error("validationWarnings 单元格位置无效");
+      validationWarnings[key] = asString(message, "spreadsheet data.validationWarnings." + key);
+    }
+  }
+  const conditionalColors: NonNullable<SpreadsheetGridProjection["conditionalColors"]> = {};
+  for (const [key,raw] of Object.entries(asRecord(record.conditionalColors ?? {}, "conditionalColors"))) {
+    const [r,c] = key.split(":").map(Number);
+    if (!/^(0|[1-9]\d*):(0|[1-9]\d*)$/.test(key) || r<startRow || r>=endRow || c<startColumn || c>=endColumn)
+      throw new Error("条件颜色超出投影窗口");
+    const style = asRecord(raw, "conditionalColors." + key);
+    const color = (v: unknown) => v === null ? null : asString(v,"conditionalColors." + key);
+    conditionalColors[key] = { fillColor:color(style.fillColor), fontColor:color(style.fontColor),
+      ...(style.icon===undefined?{}:{icon:parseConditionalIcon(style.icon)}) };
+  }
   const conditionalStyles: Record<string, string[]> = {};
+  const visual = (field: string, icons = false): Record<string, number> => {
+    const entries = asRecord(record[field] ?? {}, field);
+    return Object.fromEntries(Object.entries(entries).map(([key, raw]) => {
+      const n = asFiniteNumber(raw, field + "." + key);
+      if (n < 0 || (icons ? n > 4 || !Number.isInteger(n) : n > 1)) throw new Error(field + " 超出范围");
+      return [key, n];
+    }));
+  };
+  const conditionalScaleRatios = visual("conditionalScaleRatios");
+  const conditionalBars = visual("conditionalBars");
+  const conditionalIcons = visual("conditionalIcons", true);
   if (record.conditionalStyles !== undefined && record.conditionalStyles !== null) {
     const stylesRecord = asRecord(record.conditionalStyles, "spreadsheet data.conditionalStyles");
     for (const [key, raw] of Object.entries(stylesRecord)) {
@@ -2061,7 +2160,7 @@ export function parseSpreadsheetGridProjection(value: unknown): SpreadsheetGridP
     if (!rows || rows > 1048576 || !columns || columns > 16384) throw new Error("跨文件引用区域越界");
     spillExtent = { rows, columns };
   }
-  return { sheetId, startRow, endRow, startColumn, endColumn, cells, cellCount: record.cellCount, sparse, values, conditionalStyles, filteredOutRows,
+  return { sheetId, startRow, endRow, startColumn, endColumn, cells, cellCount: record.cellCount, sparse, values, conditionalStyles, conditionalColors, conditionalScaleRatios, conditionalBars, conditionalIcons, validationWarnings, filteredOutRows,
     ...(spillExtent && { spillExtent }) };
 }
 

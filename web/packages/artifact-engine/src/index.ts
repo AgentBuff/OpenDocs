@@ -1,5 +1,5 @@
 /** Transport adapter for the canonical Rust engines, with no JS command interpreter. */
-import { parseSnapshot, parseCommitResult, type SnapshotEnvelope, type SheetLink, type PivotFields, type CommandRecord, type Invalidation } from "@open-office/schema/artifact";
+import { parseSnapshot, parseCommitResult, type SnapshotEnvelope, type FilterSpec, type SheetLink, type PivotFields, type CommandRecord, type Invalidation } from "@open-office/schema/artifact";
 import { parseSpreadsheetGridProjection, type SpreadsheetProjectionRequest, type SpreadsheetGridProjection } from "@open-office/schema/api";
 import { loadWasmMindmapEngine } from "@open-office/mindmap-engine";
 
@@ -8,6 +8,13 @@ interface ArtifactEngineBinding {
   ManualSpreadsheetProjection: new (snapshot: string) => ManualProjection;
   applyCommands(snapshotJson: string, commandsJson: string): string;
   previewPivot(snapshotJson: string, requestJson: string): string;
+  traceSpreadsheetFormula(snapshot:string, root:string, downstream:boolean, depth:number):string;
+  translateSpreadsheetFormula(formula: string, rows: number, columns: number): string;
+  privateRowFormula(row:number, column:number, formula:string):boolean;
+  personalSpreadsheetOrder(input:string):string;
+  filteredSpreadsheetRows(input: string): string;
+  spreadsheetValidationPreview(snapshotJson: string, sheetId: string, row: number, column: number, reference: string): string;
+  spreadsheetValidationOptions(snapshotJson: string, sheetId: string, row: number, column: number): string;
   projectSpreadsheet(snapshotJson: string, requestJson: string): string;
 }
 export interface ArtifactEngineChangeSet { revision: number; invalidation: Invalidation; mutations: unknown[]; }
@@ -101,4 +108,70 @@ export function createManualSpreadsheetProjector() {
       return parseSpreadsheetGridProjection(JSON.parse(handle.project(JSON.stringify(request))));
     },
   };
+}
+
+
+export async function spreadsheetValidationPreview(
+  snapshot: SnapshotEnvelope, sheetId: string, row: number, column: number, reference: string,
+) {
+  const engine = await loadArtifactEngine();
+  const raw: unknown = JSON.parse(engine.spreadsheetValidationPreview(
+    JSON.stringify(snapshot), sheetId, row, column, reference,
+  ));
+  if (!raw || typeof raw !== "object" || !("sheetName" in raw) ||
+      !(typeof raw.sheetName === "string" || raw.sheetName === null) ||
+      !("options" in raw) || !Array.isArray(raw.options) ||
+      !raw.options.every(item => typeof item === "string")) {
+    throw Error("无效的下拉预览");
+  }
+  return { sheetName: raw.sheetName ?? undefined, options: raw.options as string[] };
+}
+
+export async function spreadsheetValidationOptions(snapshot:SnapshotEnvelope, sheetId:string, row:number, column:number) {
+  const engine=await loadArtifactEngine();
+  const raw:unknown=JSON.parse(engine.spreadsheetValidationOptions(JSON.stringify(snapshot),sheetId,row,column));
+  if (!raw || typeof raw!=="object" || Array.isArray(raw)) throw Error("无效的下拉区域");
+  const choices=new Map<string,string[]>();
+  for (const [id,values] of Object.entries(raw)) {
+    if (!Array.isArray(values) || !values.every(item=>typeof item==="string")) throw Error("无效的下拉选项");
+    choices.set(id,values);
+  }
+  return choices;
+}
+
+/** Original row IDs only. Validate the permutation before using it for hit testing. */
+export async function personalSpreadsheetOrder(
+  sort: import("@open-office/schema/artifact").SortKey,
+  rows: readonly number[],
+  entries: readonly [number,number,unknown][],
+):Promise<number[]> {
+  const binding=await loadArtifactEngine();
+  const result=JSON.parse(binding.personalSpreadsheetOrder(JSON.stringify({sort,rows,entries})));
+  const remaining=new Set(rows);
+  if (!Array.isArray(result) || result.length!==rows.length || result.some(id=>!remaining.delete(id))) {
+    throw new Error("无效的个人排序行号");
+  }
+  return result;
+}
+
+/** Authorized display properties for sorting and filtering. */
+export type FilterCellStyleEntry = readonly [number, number, string | null, string | null, import("@open-office/schema/artifact").ConditionalIcon?];
+
+/** Sparse, half-open intervals. The caller supplies only authorized, calculated column values and optional manual cell styles. */
+export async function filteredSpreadsheetRows(
+  filter: FilterSpec,
+  cells: readonly [number, number, unknown][],
+  styles?: readonly FilterCellStyleEntry[],
+): Promise<[number, number][]> {
+  const binding = await loadArtifactEngine();
+  const payload = styles?.length ? { filter, cells, styles } : { filter, cells };
+  const rows = JSON.parse(binding.filteredSpreadsheetRows(JSON.stringify(payload)));
+  let previous = filter.range.startRow;
+  if (!Array.isArray(rows)) throw new Error("无效的筛选行");
+  for (const run of rows) {
+    if (!Array.isArray(run) || run.length !== 2 || !run.every(Number.isSafeInteger) || run[0] < previous ||
+      run[1] <= run[0] || run[1] > filter.range.endRow + 1) throw new Error("无效的筛选行范围");
+    previous = run[1];
+  }
+  return rows;
 }

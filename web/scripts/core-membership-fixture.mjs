@@ -67,7 +67,24 @@ export async function membership({ browser, issuer, office, api, ownerToken, ten
       await expect(page.locator("#oo-forbidden-title")).toBeVisible();
       assert.equal(await page.evaluate(key => localStorage.getItem(key) === null, tokenKey), true);
     } finally { await reader.cancel(); }
+    // A second tab can still present a valid SSO cookie after the account was disabled.
+    const peer = await context.newPage();
+    const exchange = peer.waitForResponse(r => r.url() === issuer + "/oauth2/token" && r.request().method() === "POST");
+    await peer.goto(office);
+    const denied = await exchange;
+    assert.equal(denied.status(), 400);
+    assert.equal((await denied.json()).error, "invalid_grant");
+    await peer.close();
     await admin("PUT", "/users/" + member.id, { status: 1 });
+    const reauthenticate = async () => {
+      const stale = await get("/snapshot");
+      assert.ok([401, 403].includes(stale.status), "restored membership revived a revoked token");
+      await page.goto(office);
+      await expect(menu(page)).toBeVisible({ timeout: 15000 });
+      headers.authorization = "Bearer " + await page.evaluate(
+        key => JSON.parse(localStorage.getItem(key)).accessToken, tokenKey);
+    };
+    await reauthenticate();
     const restored = await get("/snapshot");
     assert.equal(restored.status, 200);
     assert.deepEqual((await restored.json()).artifact, original);
@@ -81,6 +98,7 @@ export async function membership({ browser, issuer, office, api, ownerToken, ten
     await expect(menu(page)).toHaveCount(0);
     assert.equal(await page.evaluate(key => localStorage.getItem(key) === null, tokenKey), true);
     await admin("POST", "/tenants/" + tenant + "/members", { userId: member.id, tenantRole: "member" });
+    await reauthenticate();
     assert.equal((await get("/snapshot")).status, 200);
   } finally { await context.close(); }
 }

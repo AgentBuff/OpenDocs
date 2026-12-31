@@ -34,7 +34,7 @@ export type {
 } from "./protocol.generated.js";
 
 /** Runtime accepts this version only; older snapshots must go through the offline migrator. */
-export const CURRENT_SCHEMA_VERSION = 35;
+export const CURRENT_SCHEMA_VERSION = 36;
 
 export interface DocumentGrid {
   linePitchTwips?: number;
@@ -590,7 +590,11 @@ export interface SheetLink {
   range: GridRange;
 }
 
-type CellAttributes = Record<string, unknown> & { hyperlink?: string; internalLink?: SheetLink; linkTooltip?: string };
+export interface CellLinkTarget extends SheetLink {
+  namedRange?: Pick<SpreadsheetNamedRange, "name" | "scopeSheetId">;
+}
+
+type CellAttributes = Record<string, unknown> & { hyperlink?: string; internalLink?: CellLinkTarget; linkTooltip?: string };
 
 export function parseCellAttributes(value: unknown, name: string) {
   const attrs = asRecord(value, name);
@@ -604,10 +608,19 @@ export function parseCellAttributes(value: unknown, name: string) {
     const target = asRecord(attrs.internalLink, name + ".internalLink");
     const sheetId = asNonEmptyString(target.sheetId, name + ".internalLink.sheetId");
     const range = parseGridRange(target.range, name + ".internalLink.range");
-    if ("hyperlink" in attrs || Object.keys(target).length !== 2 || range.endRow >= 1_048_576 || range.endColumn >= 16_384) {
+    const link: CellLinkTarget = { sheetId, range };
+    if ("namedRange" in target) {
+      const key = asRecord(target.namedRange, name + ".internalLink.namedRange");
+      if (Object.keys(key).some(k => k !== "name" && k !== "scopeSheetId")) throw new Error(name + ".internalLink 命名区域无效");
+      link.namedRange = {
+        name: asNonEmptyString(key.name, name + ".internalLink.namedRange.name"),
+        scopeSheetId: key.scopeSheetId == null ? null : asNonEmptyString(key.scopeSheetId, name + ".internalLink.namedRange.scopeSheetId"),
+      };
+    }
+    if ("hyperlink" in attrs || Object.keys(target).length !== (link.namedRange ? 3 : 2) || range.endRow >= 1_048_576 || range.endColumn >= 16_384) {
       throw new Error(name + ".internalLink 表内链接无效");
     }
-    return { ...attrs, internalLink: { sheetId, range } } as CellAttributes;
+    return { ...attrs, internalLink: link } as CellAttributes;
   }
   return attrs as CellAttributes;
 }
@@ -649,9 +662,21 @@ export interface GridRange {
 export type FilterPredicate =
   | { type: "values"; value: unknown[] }
   | { type: "contains"; value: string }
+  | { type: "notContains"; value: string }
   | { type: "equals"; value: unknown }
+  | { type: "notEquals"; value: unknown }
+  | { type: "startsWith"; value: string }
+  | { type: "endsWith"; value: string }
   | { type: "greaterThan"; value: number }
-  | { type: "lessThan"; value: number };
+  | { type: "greaterThanOrEqual"; value: number }
+  | { type: "lessThan"; value: number }
+  | { type: "lessThanOrEqual"; value: number }
+  | { type: "between"; value: { min: number; max: number } }
+  | { type: "isBlank" }
+  | { type: "isNotBlank" }
+  | { type: "fillColor"; value: string | null }
+  | { type: "fontColor"; value: string | null }
+  | { type: "icon"; value: ConditionalIcon | null };
 
 export interface FilterColumn {
   column: number;
@@ -673,10 +698,31 @@ export interface SortSpec {
   keys: SortKey[];
 }
 
+export type ConditionalThreshold = { type: "min" | "max" } | { type: "num" | "percent" | "percentile"; value: number };
+export const conditionalIcons = ["3Arrows", "3ArrowsGray", "3Flags", "3TrafficLights1", "3TrafficLights2", "3Signs", "3Symbols", "3Symbols2", "4Arrows", "4ArrowsGray", "4RedToBlack", "4Rating", "4TrafficLights", "5Arrows", "5ArrowsGray", "5Rating", "5Quarters"] as const;
+export type ConditionalIcons = typeof conditionalIcons[number];
+export type ConditionalIcon = { icons: ConditionalIcons; index: number };
+export function parseConditionalIcon(raw: unknown): ConditionalIcon {
+  const item = asRecord(raw,"条件格式图标");
+  const icons = asString(item.icons,"图标集") as ConditionalIcons;
+  const index = asNonNegativeInteger(item.index,"图标编号");
+  if (!conditionalIcons.includes(icons) || index >= Number(icons[0])) throw new Error("图标与图标集不匹配");
+  return { icons, index };
+}
+export type VisualPredicate =
+  | { type: "colorScale"; value: { min: string; max: string; low?: ConditionalThreshold; high?: ConditionalThreshold;
+      middle?: { color: string; threshold: ConditionalThreshold } } }
+  | { type: "dataBar"; value: { color: string; low: ConditionalThreshold; high: ConditionalThreshold;
+      minLength: number; maxLength: number; showValue: boolean } }
+  | { type: "iconSet"; value: { icons: ConditionalIcons; reverse: boolean; showValue: boolean;
+      thresholds: Array<{ threshold: ConditionalThreshold; exclusive: boolean }> } };
+
 export type ConditionalPredicate =
   | { type: "cellIs"; value: { operator: ComparisonOperator; value: unknown } }
   | { type: "formula"; value: string }
-  | { type: "colorScale"; value: { min: string; max: string } };
+  | { type: "top10"; value: { rank: number; percent: boolean; bottom: boolean } }
+  | { type: "aboveAverage"; value: { above: boolean; equal: boolean; deviations: number } }
+  | VisualPredicate;
 
 export type ComparisonOperator =
   | "equal"
@@ -688,17 +734,31 @@ export type ComparisonOperator =
 
 export interface ConditionalFormatRule {
   id: string;
+  stopIfTrue?: boolean;
   range: GridRange;
   predicate: ConditionalPredicate;
   style: CellStyle;
 }
 
+export type ValidationOperator =
+  | "between"
+  | "notBetween"
+  | "equal"
+  | "notEqual"
+  | "greaterThan"
+  | "greaterThanOrEqual"
+  | "lessThan"
+  | "lessThanOrEqual";
+
 export type DataValidationKind =
   | { type: "list"; value: string[] }
-  | { type: "wholeNumber"; value: { min: number; max: number } }
-  | { type: "decimal"; value: { min: number; max: number } }
+  | { type: "listRange"; value: string }
+  | { type: "wholeNumber"; value: { min: number; max: number; operator?: ValidationOperator } }
+  | { type: "decimal"; value: { min: number; max: number; operator?: ValidationOperator } }
   // v15 uses the Rust enum variant field names for date bounds.
-  | { type: "date"; value: { min_serial: number; max_serial: number } }
+  | { type: "date"; value: { min_serial: number; max_serial: number; operator?: ValidationOperator } }
+  | { type: "textLength"; value: { min?: number | null; max?: number | null; operator?: ValidationOperator } }
+  | { type: "unique" }
   | { type: "customFormula"; value: string };
 
 export interface DataValidationRule {
@@ -706,8 +766,20 @@ export interface DataValidationRule {
   range: GridRange;
   kind: DataValidationKind;
   allowBlank: boolean;
+  multiple?: boolean;
+  warningOnly?: boolean;
   errorMessage: string | null;
+  optionColors?: Record<string, string>;
 }
+
+export interface OutlineGroup {
+  start: number;
+  end: number;
+  collapsed?: boolean;
+}
+
+export type OutlineAxis = "row" | "column";
+export type OutlineAxisTarget = "row" | "column" | "both";
 
 export interface CellStyle {
   numberFormat: string | null;
@@ -756,6 +828,7 @@ export interface SheetMedia {
   anchor: GridRange;
 }
 
+export interface SheetColumnLayout { column: number; width: number | null; hidden: boolean; }
 export interface SheetRowLayout { row: number; height: number | null; hidden: boolean; }
 
 export type SpreadsheetChartType = "column" | "bar" | "line" | "area" | "pie" | "donut" | "scatter";
@@ -778,6 +851,8 @@ export interface SpreadsheetChart {
   showDataLabels: boolean;
 }
 
+export type PivotShowAs = "normal" | "percentOfGrandTotal" | "percentOfRow" | "percentOfColumn" |
+  "percentOfParentRow" | "percentOfParentColumn" | "index";
 export type PivotAggregation = "sum" | "count" | "average" | "max" | "min";
 export interface PivotLevel {
   field: number;
@@ -787,6 +862,7 @@ export interface PivotLevel {
 export interface PivotMeasure {
   field: number;
   aggregation: PivotAggregation;
+  showAs?: PivotShowAs;
   label: string | null;
 }
 export interface PivotFields {
@@ -797,11 +873,14 @@ export interface PivotFields {
   columnField: number | null;
   valueField: number;
   aggregation: PivotAggregation;
+  showAs?: PivotShowAs;
   filterField: number | null;
   filterValue: string | null;
   additionalFilterValues?: string[];
   rowSubtotals?: boolean;
   columnSubtotals?: boolean;
+  hiddenRowSubtotals?: number[];
+  hiddenColumnSubtotals?: number[];
   rowSort: SortDirection | null;
   columnSort: SortDirection | null;
   rowLabel: string | null;
@@ -867,6 +946,9 @@ export interface SheetMetadata {
   pivots?: SpreadsheetPivot[];
   charts?: SpreadsheetChart[];
   rowLayout?: SheetRowLayout[];
+  columnLayout?: SheetColumnLayout[];
+  rowGroups?: OutlineGroup[];
+  columnGroups?: OutlineGroup[];
   visibility: SheetVisibility;
   rowCount: number | null;
   columnCount: number | null;
@@ -2380,6 +2462,9 @@ export function parseSpreadsheetModel(value: unknown): SpreadsheetModel {
       metadata: parseSheetMetadata(sheet.metadata, `sheet[${index}].metadata`),
     } satisfies SheetModel;
   });
+  const nameKey = (key: NonNullable<CellLinkTarget["namedRange"]>) => JSON.stringify([key.scopeSheetId, key.name.toLowerCase()]);
+  const definitions = new Map(metadata.namedRanges.map(named => [nameKey(named), named]));
+  if (definitions.size !== metadata.namedRanges.length) throw new Error("spreadsheet.metadata.namedRanges 同一作用域中存在重名");
   for (const sheet of sheets) {
     if (sheet.metadata.smartTable) validateSmartRecords(sheet);
     const pivots = sheet.metadata.pivots ?? [];
@@ -2392,19 +2477,25 @@ export function parseSpreadsheetModel(value: unknown): SpreadsheetModel {
         || sheet.metadata.media.some(m => intersects(m.anchor, output))) throw new Error("透视表来源、标识或结果区域无效");
     }
     for (const { attrs } of sheet.cells) {
-      if (attrs.internalLink && !ids.has(attrs.internalLink.sheetId)) throw new Error("internalLink 目标工作表不存在");
+      const link = attrs.internalLink;
+      if (link && !ids.has(link.sheetId)) throw new Error("internalLink 目标工作表不存在");
+      if (link?.namedRange) {
+        const named = definitions.get(nameKey(link.namedRange));
+        if (!named || named.name !== link.namedRange.name || named.sheetId !== link.sheetId
+          || named.range.startRow !== link.range.startRow || named.range.endRow !== link.range.endRow
+          || named.range.startColumn !== link.range.startColumn || named.range.endColumn !== link.range.endColumn) {
+          throw new Error("internalLink 命名区域与目标地址不符");
+        }
+      }
     }
   }
   if (metadata.activeSheetId !== null && !ids.has(metadata.activeSheetId)) {
     throw new Error(`spreadsheet.metadata.activeSheetId 不存在：${metadata.activeSheetId}`);
   }
-  const namedKeys = new Set<string>();
   for (const named of metadata.namedRanges) {
-    const key = `${named.scopeSheetId ?? "workbook"}:${named.name.toLocaleLowerCase()}`;
-    if (!ids.has(named.sheetId) || (named.scopeSheetId !== null && !ids.has(named.scopeSheetId)) || namedKeys.has(key)) {
+    if (!ids.has(named.sheetId) || (named.scopeSheetId !== null && !ids.has(named.scopeSheetId))) {
       throw new Error(`spreadsheet.metadata.namedRanges 无效、重名或引用未知 sheet：${named.name}`);
     }
-    namedKeys.add(key);
   }
   return { metadata, sheets };
 }
@@ -2451,9 +2542,9 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
   if (range.startRow === range.endRow || output.startRow + 2 > output.endRow || output.startColumn === output.endColumn)
     throw new Error(path + " 区域无效");
   const f = asRecord(p.fields, path + ".fields");
-  assertKnownKeys(f, ["rowField", "columnField", "valueField", "aggregation", "filterField", "filterValue", "rowSort",
+  assertKnownKeys(f, ["rowField", "columnField", "valueField", "aggregation", "showAs", "filterField", "filterValue", "rowSort",
     "columnSort", "rowLabel", "columnLabel", "valueLabel", "rowLevels", "columnLevels", "additionalValues",
-    "additionalFilterValues", "rowSubtotals", "columnSubtotals"], path);
+    "additionalFilterValues", "rowSubtotals", "columnSubtotals", "hiddenRowSubtotals", "hiddenColumnSubtotals"], path);
   const field = (v: unknown) => {
     const n = asNonNegativeInteger(v, path);
     if (n < range.startColumn || n > range.endColumn) throw new Error(path + " 字段越界");
@@ -2492,23 +2583,38 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
   const rowField = field(f.rowField), columnField = f.columnField == null ? null : field(f.columnField);
   const rowLevels = levels(f.rowLevels, rowField), columnLevels = levels(f.columnLevels, columnField);
   const a = aggregation(f.aggregation), valueField = field(f.valueField);
-  const used = new Set([valueField + ":" + a]);
+  const display = (v: unknown): PivotShowAs => {
+    if (v === undefined || v === "normal") return "normal";
+    if (v === "percentOfGrandTotal" || v === "percentOfRow" || v === "percentOfColumn" ||
+        v === "percentOfParentRow" || v === "percentOfParentColumn" || v === "index") return v;
+    throw new Error(path + " 值显示方式无效");
+  };
+  const showAs = display(f.showAs);
+  const used = new Set([valueField + ":" + a + ":" + showAs]);
   const additionalValues = extra(f.additionalValues).map(item => {
-    assertKnownKeys(item, ["field", "aggregation", "label"], path);
+    assertKnownKeys(item, ["field", "aggregation", "showAs", "label"], path);
     const col = field(item.field), op = aggregation(item.aggregation);
-    const key = col + ":" + op;
+    const showAs = display(item.showAs);
+    const key = col + ":" + op + ":" + showAs;
     if (used.has(key)) throw new Error(path + " 汇总指标重复");
     used.add(key);
-    return { field: col, aggregation: op, label: label(item.label) };
+    return { field: col, aggregation: op, ...(showAs === "normal" ? {} : { showAs }), label: label(item.label) };
   });
   const additionalFilterValues = f.additionalFilterValues === undefined ? [] :
     asArray(f.additionalFilterValues, path).map(v => asString(v, path));
   if (additionalFilterValues.length >= 1_000_000 || additionalFilterValues.length && (f.filterValue == null ||
       new Set([f.filterValue, ...additionalFilterValues]).size !== additionalFilterValues.length + 1))
     throw new Error(path + " 筛选取值缺失、重复或过多");
-  for (const [flag, levels] of [[f.rowSubtotals, rowLevels], [f.columnSubtotals, columnLevels]] as const) {
+  const hiddenSubtotals = (flag: unknown, levels: PivotLevel[], omitted: unknown) => {
     if (flag !== undefined && (typeof flag !== "boolean" || flag && !levels.length)) throw new Error(path + " 小计配置无效");
-  }
+    const hidden = omitted === undefined ? [] : asArray(omitted, path).map(v => asNonNegativeInteger(v, path));
+    if (hidden.length && (!flag || hidden.length >= levels.length ||
+        hidden.some((depth, i) => depth >= levels.length || i > 0 && depth <= hidden[i - 1])))
+      throw new Error(path + " 小计层级无效");
+    return hidden;
+  };
+  const hiddenRowSubtotals = hiddenSubtotals(f.rowSubtotals, rowLevels, f.hiddenRowSubtotals);
+  const hiddenColumnSubtotals = hiddenSubtotals(f.columnSubtotals, columnLevels, f.hiddenColumnSubtotals);
   if (f.filterField == null && f.filterValue != null) throw new Error(path + " 缺少筛选字段");
   return {
     id: asNonEmptyString(p.id, path + ".id"), output,
@@ -2518,9 +2624,12 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
       ...(additionalFilterValues.length ? { additionalFilterValues } : {}),
       ...(f.rowSubtotals ? { rowSubtotals: true } : {}),
       ...(f.columnSubtotals ? { columnSubtotals: true } : {}),
+      ...(hiddenRowSubtotals.length ? { hiddenRowSubtotals } : {}),
+      ...(hiddenColumnSubtotals.length ? { hiddenColumnSubtotals } : {}),
       ...(rowLevels.length ? { rowLevels } : {}),
       ...(columnLevels.length ? { columnLevels } : {}),
       ...(additionalValues.length ? { additionalValues } : {}),
+      ...(showAs === "normal" ? {} : { showAs }),
       aggregation: a, filterField: f.filterField == null ? null : field(f.filterField),
       filterValue: f.filterValue == null ? null : asString(f.filterValue, path),
       rowSort: sort(f.rowSort), columnSort: sort(f.columnSort),
@@ -2758,6 +2867,19 @@ function parseSheetMetadata(value: unknown, name: string): SheetMetadata {
     anchors.add(key);
   }
   const seenRows = new Set<number>();
+  const seenColumns = new Set<number>();
+  const columnLayout = asArray(record.columnLayout ?? [], `${name}.columnLayout`).map((item,index): SheetColumnLayout => {
+    const entry = asRecord(item, `${name}.columnLayout[${index}]`);
+    const column = asNonNegativeInteger(entry.column, `${name}.columnLayout.column`);
+    const width = entry.width == null ? null : asNonNegativeInteger(entry.width, `${name}.columnLayout.width`);
+    if (column >= Math.min(16_384, columnCount ?? 16_384) || seenColumns.has(column) ||
+        (width != null && (width < 1 || width > 1785)) ||
+        (entry.hidden !== undefined && typeof entry.hidden !== "boolean") ||
+        Object.keys(entry).some(k => !["column","width","hidden"].includes(k)))
+      throw new Error(`${name}.columnLayout 无效`);
+    seenColumns.add(column);
+    return {column, width, hidden:entry.hidden === true};
+  });
   const rowLayout = asArray(record.rowLayout ?? [], `${name}.rowLayout`).map((item, index): SheetRowLayout => {
     const entry = asRecord(item, `${name}.rowLayout[${index}]`);
     const row = asNonNegativeInteger(entry.row, `${name}.rowLayout.row`);
@@ -2766,7 +2888,36 @@ function parseSheetMetadata(value: unknown, name: string): SheetMetadata {
     seenRows.add(row);
     return { row, height: height as number | null, hidden: entry.hidden === true };
   });
-  return { ...(record.smartTable == null ? {} : {smartTable: parseSmartTable(record.smartTable)}), visibility, rowCount, columnCount, freeze, autoFilter, sort, conditionalFormats, dataValidations, mergedRanges, media, ...(pivots.length ? { pivots } : {}), ...(charts.length ? { charts } : {}), ...(rowLayout.length ? { rowLayout } : {}) };
+  const rowGroups = parseOutlineGroups(record.rowGroups ?? [], 1_048_576, `${name}.rowGroups`);
+  const columnGroups = parseOutlineGroups(record.columnGroups ?? [], 16_384, `${name}.columnGroups`);
+  return { ...(record.smartTable == null ? {} : {smartTable: parseSmartTable(record.smartTable)}), visibility, rowCount, columnCount, freeze, autoFilter, sort, conditionalFormats, dataValidations, mergedRanges, media, ...(pivots.length ? { pivots } : {}), ...(charts.length ? { charts } : {}), ...(columnLayout.length ? { columnLayout } : {}), ...(rowLayout.length ? { rowLayout } : {}), ...(rowGroups.length ? { rowGroups } : {}), ...(columnGroups.length ? { columnGroups } : {}) };
+}
+
+function parseOutlineGroups(value: unknown, limit: number, name: string): OutlineGroup[] {
+  const groups = asArray(value, name).map((item, index): OutlineGroup => {
+    const entry = asRecord(item, `${name}[${index}]`);
+    const start = asNonNegativeInteger(entry.start, `${name}[${index}].start`);
+    const end = asNonNegativeInteger(entry.end, `${name}[${index}].end`);
+    if (start > end || end >= limit) throw new Error(`${name}[${index}] 分组范围无效`);
+    const collapsed = entry.collapsed === undefined ? false : asBoolean(entry.collapsed, `${name}[${index}].collapsed`);
+    return collapsed ? { start, end, collapsed } : { start, end };
+  });
+  for (let i = 0; i < groups.length; i++) {
+    const a = groups[i]!;
+    let depth = 1;
+    for (let j = 0; j < groups.length; j++) {
+      if (i === j) continue;
+      const b = groups[j]!;
+      if (a.start === b.start && a.end === b.end) throw new Error(`${name} 存在重复分组`);
+      if (a.end < b.start || b.end < a.start) continue;
+      const bContainsA = b.start <= a.start && a.end <= b.end;
+      const aContainsB = a.start <= b.start && b.end <= a.end;
+      if (!bContainsA && !aContainsB) throw new Error(`${name} 分组不能部分重叠`);
+      if (bContainsA) depth += 1;
+    }
+    if (depth > 8) throw new Error(`${name} 分组嵌套层级不能超过 8 级`);
+  }
+  return groups;
 }
 
 function defaultSheetMetadata(): SheetMetadata {
@@ -2778,7 +2929,7 @@ function parseFreezePane(value: unknown, name: string): FreezePane {
   return { rows: asNonNegativeInteger(record.rows ?? 0, `${name}.rows`), columns: asNonNegativeInteger(record.columns ?? 0, `${name}.columns`) };
 }
 
-function parseGridRange(value: unknown, name: string): GridRange {
+export function parseGridRange(value: unknown, name: string): GridRange {
   const record = asRecord(value, name);
   const range = {
     startRow: asNonNegativeInteger(record.startRow, `${name}.startRow`),
@@ -2794,7 +2945,7 @@ function parseRanges(value: unknown, name: string): GridRange[] {
   return asArray(value ?? [], name).map((item, index) => parseGridRange(item, `${name}[${index}]`));
 }
 
-function parseFilter(value: unknown, name: string): FilterSpec {
+export function parseFilter(value: unknown, name: string): FilterSpec {
   const record = asRecord(value, name);
   const range = parseGridRange(record.range, `${name}.range`);
   const columns = asArray(record.columns ?? [], `${name}.columns`).map((item, index) => {
@@ -2808,9 +2959,27 @@ function parseFilter(value: unknown, name: string): FilterSpec {
 function parseFilterPredicate(value: unknown, name: string): FilterPredicate {
   const record = asRecord(value, name);
   if (record.type === "values") return { type: "values", value: asArray(record.value, `${name}.value`) };
-  if (record.type === "contains") return { type: "contains", value: asString(record.value, `${name}.value`) };
-  if (record.type === "equals") return { type: "equals", value: record.value };
-  if (record.type === "greaterThan" || record.type === "lessThan") return { type: record.type, value: asFiniteNumber(record.value, `${name}.value`) };
+  if (record.type === "contains" || record.type === "notContains" || record.type === "startsWith" || record.type === "endsWith") {
+    return { type: record.type, value: asString(record.value, `${name}.value`) };
+  }
+  if (record.type === "equals" || record.type === "notEquals") return { type: record.type, value: record.value };
+  if (record.type === "greaterThan" || record.type === "greaterThanOrEqual" || record.type === "lessThan" || record.type === "lessThanOrEqual") {
+    return { type: record.type, value: asFiniteNumber(record.value, `${name}.value`) };
+  }
+  if (record.type === "between") {
+    const data = asRecord(record.value, `${name}.value`);
+    const min = asFiniteNumber(data.min, `${name}.value.min`);
+    const max = asFiniteNumber(data.max, `${name}.value.max`);
+    if (min > max) throw new Error(`${name}.value 范围无效`);
+    return { type: "between", value: { min, max } };
+  }
+  if (record.type === "isBlank" || record.type === "isNotBlank") return { type: record.type };
+  if (record.type === "icon") return {type:"icon",value:record.value===null?null:parseConditionalIcon(record.value)};
+  if (record.type === "fillColor" || record.type === "fontColor") {
+    const color = record.value === undefined || record.value === null ? null : asString(record.value, `${name}.value`);
+    if (color !== null && (color.length > 96 || /[\x00-\x1f\x7f]/.test(color))) throw new Error(`${name}.value 颜色无效`);
+    return { type: record.type, value: color };
+  }
   throw new Error(`${name}.type 无效`);
 }
 
@@ -2828,15 +2997,101 @@ function parseSort(value: unknown, name: string): SortSpec {
 
 function parseConditionalFormat(value: unknown, name: string): ConditionalFormatRule {
   const record = asRecord(value, name);
-  return { id: asNonEmptyString(record.id, `${name}.id`), range: parseGridRange(record.range, `${name}.range`), predicate: parseConditionalPredicate(record.predicate, `${name}.predicate`), style: parseCellStyle(record.style, `${name}.style`) };
+  return { ...(record.stopIfTrue !== undefined && asBoolean(record.stopIfTrue, `${name}.stopIfTrue`) ? { stopIfTrue: true } : {}),
+    id: asNonEmptyString(record.id, `${name}.id`), range: parseGridRange(record.range, `${name}.range`), predicate: parseConditionalPredicate(record.predicate, `${name}.predicate`), style: parseCellStyle(record.style, `${name}.style`) };
+}
+
+export function parseVisualPredicate(value: unknown, name = "条件格式"): VisualPredicate {
+  const record = asRecord(value, name);
+  const data = asRecord(record.value, name + ".value");
+  const rgb = (input: unknown) => {
+    const color = asString(input, name + ".color");
+    if (!/^#[a-f0-9]{6}$/i.test(color)) throw new Error("请选择有效颜色");
+    return color;
+  };
+  function point(input: unknown): ConditionalThreshold {
+    const raw = asRecord(input, name + ".threshold");
+    const type = raw.type;
+    if (type === "min" || type === "max") return { type };
+    if (type !== "percentile" && type !== "percent" && type !== "num") throw new Error("无效的阈值类型");
+    const n = asFiniteNumber(raw.value, name + ".threshold.value");
+    if (type !== "num" && (n < 0 || n > 100)) throw new Error("百分比和百分位数应在 0 至 100 之间");
+    return { type, value: n };
+  }
+  const ordered = (points: ConditionalThreshold[]) => {
+    for (let i=1; i<points.length; i++) {
+      const a = points[i-1], b = points[i];
+      if (a.type === "max" || b.type === "min" || (a.type === b.type && "value" in a && "value" in b && a.value > b.value))
+        throw new Error("请按从小到大的顺序设置阈值");
+    }
+  };
+  if (record.type === "iconSet") {
+    const icons = asString(data.icons, name + ".icons") as ConditionalIcons;
+    const thresholds = asArray(data.thresholds, name + ".thresholds").map(entry => {
+      const t = asRecord(entry, name + ".thresholds[]");
+      return { threshold: point(t.threshold), exclusive: asBoolean(t.exclusive, name + ".exclusive") };
+    });
+    if (!conditionalIcons.includes(icons) || thresholds.length !== Number(icons[0])) throw new Error("图标和阈值数量不符");
+    ordered(thresholds.slice(1).map(t => t.threshold));
+    return { type: "iconSet", value: { icons, thresholds, reverse: asBoolean(data.reverse, name + ".reverse"),
+      showValue: asBoolean(data.showValue, name + ".showValue") } };
+  }
+  if (record.type === "dataBar") {
+    const low = point(data.low), high = point(data.high);
+    ordered([low, high]);
+    const minLength = asNonNegativeInteger(data.minLength, name + ".minLength");
+    const maxLength = asNonNegativeInteger(data.maxLength, name + ".maxLength");
+    if (minLength > maxLength || maxLength > 100) throw new Error("数据条长度应在 0 至 100 之间，最短不超过最长");
+    return { type: "dataBar", value: { low, high, minLength, maxLength, color: rgb(data.color),
+      showValue: asBoolean(data.showValue, name + ".showValue") } };
+  }
+  if (record.type !== "colorScale") throw new Error("无效的条件格式");
+  const mid = data.middle === undefined ? undefined : asRecord(data.middle, name + ".middle");
+  const middle = mid && { color: rgb(mid.color), threshold: point(mid.threshold) };
+  const low = data.low === undefined ? undefined : point(data.low);
+  const high = data.high === undefined ? undefined : point(data.high);
+  ordered([low ?? {type:"min"}, ...(middle ? [middle.threshold] : []), high ?? {type:"max"}]);
+  const endpoint = (raw:unknown) => {
+    const s = asString(raw, name + ".color");
+    if (!/^#?(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(s)) throw new Error("请选择有效颜色");
+    return s;
+  };
+  return { type: "colorScale", value: { min: endpoint(data.min), max: endpoint(data.max),
+    ...(middle && {middle}), ...(low && {low}), ...(high && {high}) } };
 }
 
 function parseConditionalPredicate(value: unknown, name: string): ConditionalPredicate {
   const record = asRecord(value, name);
   if (record.type === "formula") return { type: "formula", value: asString(record.value, `${name}.value`) };
-  if (record.type === "colorScale") { const data = asRecord(record.value, `${name}.value`); return { type: "colorScale", value: { min: asNonEmptyString(data.min, `${name}.value.min`), max: asNonEmptyString(data.max, `${name}.value.max`) } }; }
+  if (record.type === "top10") {
+    const data = asRecord(record.value, name + ".value");
+    const percent = asBoolean(data.percent, name + ".percent");
+    const rank = asFiniteNumber(data.rank, name + ".rank");
+    if (!Number.isInteger(rank) || rank < 0 || rank > (percent ? 100 : 1000)) throw new Error("条件格式排名超出范围");
+    return { type: "top10", value: { rank, percent, bottom: asBoolean(data.bottom, name + ".bottom") } };
+  }
+  if (record.type === "aboveAverage") {
+    const data = asRecord(record.value, name + ".value");
+    const deviations = asFiniteNumber(data.deviations, name + ".deviations");
+    if (!Number.isInteger(deviations) || deviations < 0 || deviations > 3) throw new Error("条件格式标准差倍数超出范围");
+    return { type: "aboveAverage", value: { deviations, above: asBoolean(data.above, name + ".above"), equal: asBoolean(data.equal, name + ".equal") } };
+  }
+  if (record.type === "colorScale" || record.type === "iconSet" || record.type === "dataBar") return parseVisualPredicate(record, name);
   if (record.type === "cellIs") { const data = asRecord(record.value, `${name}.value`); const operators = ["equal", "notEqual", "greaterThan", "greaterThanOrEqual", "lessThan", "lessThanOrEqual"] as const; if (!operators.includes(data.operator as typeof operators[number])) throw new Error(`${name}.value.operator 无效`); return { type: "cellIs", value: { operator: data.operator as ComparisonOperator, value: data.value } }; }
   throw new Error(`${name}.type 无效`);
+}
+
+const VALIDATION_OPERATORS: readonly ValidationOperator[] = [
+  "between", "notBetween", "equal", "notEqual",
+  "greaterThan", "greaterThanOrEqual", "lessThan", "lessThanOrEqual",
+];
+
+function parseValidationOperator(value: unknown, name: string): ValidationOperator | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !VALIDATION_OPERATORS.includes(value as ValidationOperator)) {
+    throw new Error(`${name}.operator 无效`);
+  }
+  return value === "between" ? undefined : (value as ValidationOperator);
 }
 
 function parseDataValidation(value: unknown, name: string): DataValidationRule {
@@ -2844,12 +3099,80 @@ function parseDataValidation(value: unknown, name: string): DataValidationRule {
   const kind = asRecord(record.kind, `${name}.kind`);
   const type = kind.type;
   let parsed: DataValidationKind;
-  if (type === "list") parsed = { type: "list", value: asArray(kind.value, `${name}.kind.value`).map((item, index) => asString(item, `${name}.kind.value[${index}]`)) };
-  else if (type === "wholeNumber" || type === "decimal") { const data = asRecord(kind.value, `${name}.kind.value`); parsed = { type, value: { min: asFiniteNumber(data.min, `${name}.kind.value.min`), max: asFiniteNumber(data.max, `${name}.kind.value.max`) } } as DataValidationKind; }
-  else if (type === "date") { const data = asRecord(kind.value, `${name}.kind.value`); parsed = { type: "date", value: { min_serial: asFiniteNumber(data.min_serial, `${name}.kind.value.min_serial`), max_serial: asFiniteNumber(data.max_serial, `${name}.kind.value.max_serial`) } }; }
-  else if (type === "customFormula") parsed = { type: "customFormula", value: asString(kind.value, `${name}.kind.value`) };
-  else throw new Error(`${name}.kind.type 无效`);
-  return { id: asNonEmptyString(record.id, `${name}.id`), range: parseGridRange(record.range, `${name}.range`), kind: parsed, allowBlank: record.allowBlank === undefined ? false : asBoolean(record.allowBlank, `${name}.allowBlank`), errorMessage: record.errorMessage === undefined || record.errorMessage === null ? null : asString(record.errorMessage, `${name}.errorMessage`) };
+  if (type === "list") {
+    parsed = { type: "list", value: asArray(kind.value, `${name}.kind.value`).map((item, index) => asString(item, `${name}.kind.value[${index}]`)) };
+  } else if (type === "listRange") {
+    parsed = { type: "listRange", value: asNonEmptyString(kind.value, `${name}.kind.value`) };
+  } else if (type === "wholeNumber" || type === "decimal") {
+    const data = asRecord(kind.value, `${name}.kind.value`);
+    const operator = parseValidationOperator(data.operator, `${name}.kind.value`);
+    const min = asFiniteNumber(data.min, `${name}.kind.value.min`);
+    const singleBound = operator !== undefined && operator !== "notBetween";
+    const max = singleBound && (data.max === undefined || data.max === null) ? min : asFiniteNumber(data.max, `${name}.kind.value.max`);
+    if (!singleBound && min > max) throw new Error(`${name}.kind.value 范围无效`);
+    parsed = { type, value: { min, max, ...(operator ? { operator } : {}) } } as DataValidationKind;
+  } else if (type === "date") {
+    const data = asRecord(kind.value, `${name}.kind.value`);
+    const operator = parseValidationOperator(data.operator, `${name}.kind.value`);
+    const min_serial = asFiniteNumber(data.min_serial, `${name}.kind.value.min_serial`);
+    const singleBound = operator !== undefined && operator !== "notBetween";
+    const max_serial = singleBound && (data.max_serial === undefined || data.max_serial === null) ? min_serial : asFiniteNumber(data.max_serial, `${name}.kind.value.max_serial`);
+    if (!singleBound && min_serial > max_serial) throw new Error(`${name}.kind.value 范围无效`);
+    parsed = { type: "date", value: { min_serial, max_serial, ...(operator ? { operator } : {}) } };
+  } else if (type === "textLength") {
+    const data = asRecord(kind.value, `${name}.kind.value`);
+    const operator = parseValidationOperator(data.operator, `${name}.kind.value`);
+    const min = data.min === undefined || data.min === null ? null : asNonNegativeInteger(data.min, `${name}.kind.value.min`);
+    const max = data.max === undefined || data.max === null ? null : asNonNegativeInteger(data.max, `${name}.kind.value.max`);
+    const twoBound = operator === undefined || operator === "notBetween";
+    if (twoBound) {
+      if (min === null && max === null) throw new Error(`${name}.kind.value 缺少边界`);
+      if (min !== null && max !== null && min > max) throw new Error(`${name}.kind.value 范围无效`);
+    } else if (min === null && max === null) {
+      throw new Error(`${name}.kind.value 缺少目标长度`);
+    }
+    parsed = {
+      type: "textLength",
+      value: {
+        ...(min !== null ? { min } : {}),
+        ...(max !== null ? { max } : {}),
+        ...(operator ? { operator } : {}),
+      },
+    };
+  } else if (type === "unique") {
+    parsed = { type: "unique" };
+  } else if (type === "customFormula") {
+    parsed = { type: "customFormula", value: asString(kind.value, `${name}.kind.value`) };
+  } else {
+    throw new Error(`${name}.kind.type 无效`);
+  }
+  const multiple = record.multiple === undefined ? false : asBoolean(record.multiple, name + ".multiple");
+  const warningOnly = record.warningOnly === undefined ? false : asBoolean(record.warningOnly, name + ".warningOnly");
+  if (multiple) {
+    if (parsed.type === "list") {
+      if (!parsed.value.length || new Set(parsed.value).size !== parsed.value.length
+          || parsed.value.some(item => !item || item.trim() !== item || /[,，;；、\r\n]/.test(item))) {
+        throw new Error(name + ".multiple 多选列表无效");
+      }
+    } else if (parsed.type !== "listRange") {
+      throw new Error(name + ".multiple 多选列表无效");
+    }
+  }
+  let optionColors: Record<string, string> | undefined;
+  if (record.optionColors !== undefined && record.optionColors !== null) {
+    const rawColors = asRecord(record.optionColors, `${name}.optionColors`);
+    const entries = Object.entries(rawColors);
+    if (entries.length > 512) throw new Error(`${name}.optionColors 超出上限`);
+    if (entries.length > 0) {
+      optionColors = {};
+      for (const [k, v] of entries) {
+        const color = asNonEmptyString(v, `${name}.optionColors.${k}`);
+        if (color.length > 64 || /[\x00-\x1f\x7f]/.test(color)) throw new Error(`${name}.optionColors.${k} 颜色无效`);
+        optionColors[k] = color;
+      }
+    }
+  }
+  return { id: asNonEmptyString(record.id, name + ".id"), range: parseGridRange(record.range, name + ".range"), kind: parsed, ...(multiple && { multiple }), ...(warningOnly && { warningOnly }), ...(optionColors ? { optionColors } : {}), allowBlank: record.allowBlank === undefined ? false : asBoolean(record.allowBlank, `${name}.allowBlank`), errorMessage: record.errorMessage === undefined || record.errorMessage === null ? null : asString(record.errorMessage, `${name}.errorMessage`) };
 }
 
 function parseCellBorderEdge(value: unknown, name: string): CellBorderEdge {

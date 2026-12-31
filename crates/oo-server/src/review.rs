@@ -6,6 +6,7 @@
 //! identifiers, including across reordering and restoration from history.
 
 mod advance;
+pub(crate) mod spreadsheet_mentions;
 mod suggestion;
 pub(crate) mod xlsx;
 pub(crate) use advance::Acceptance;
@@ -423,6 +424,10 @@ pub async fn list(
         revision = artifact.revision;
         current = Some(artifact.payload);
     }
+    let policy = match &current {
+        Some(ArtifactPayload::Spreadsheet(model)) => policy.include_merges(model),
+        _ => policy,
+    };
     let message_rows = sqlx::query(
         "SELECT m.message_id, m.thread_id, m.author_id, m.body, m.mentions_json, m.created_at
          FROM artifact_review_messages m JOIN artifact_review_threads t ON t.thread_id = m.thread_id

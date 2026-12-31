@@ -7,7 +7,7 @@ const categories = { basic: "基本图形", flowchart: "流程图", arrow: "箭�
 
 export function WhiteboardShapeLibrary({ active, onChoose, onDragItem }: {
   active: WhiteboardShapeKind;
-  onChoose: (preset: ShapePreset, draw: boolean) => void;
+  onChoose: (preset: ShapePreset) => void;
   onDragItem: (preset: ShapePreset | null) => void;
 }) {
   const search = useRef<HTMLInputElement>(null);
@@ -21,7 +21,6 @@ export function WhiteboardShapeLibrary({ active, onChoose, onDragItem }: {
   }, []);
   const [query, setQuery] = useState("");
   const [dragging,setDragging] = useState(false);
-  const [draw, setDraw] = useState(false);
   const [filter, setFilter] = useState("");
   const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/);
   const matches = SHAPE_PRESETS.filter(({ label, kind, category }) => {
@@ -31,24 +30,20 @@ export function WhiteboardShapeLibrary({ active, onChoose, onDragItem }: {
   });
   return (
     <div className="wb-popover-panel wb-popover-panel--shapes" aria-label="图形库" data-dragging={dragging}>
-      <div className="wb-popover-title">点击添加，或拖到画布</div>
+      <div className="wb-popover-title">选择后在画布拖绘，或直接拖到画布</div>
       <input
         type="search" ref={search} aria-label="搜索图形" placeholder="搜索图形名称或分类，如「流程图」"
         value={query} onChange={e => setQuery(e.target.value)}
         onKeyDown={e => {
           if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229 || matches.length !== 1) return;
           e.preventDefault();
-          onChoose(matches[0]!, draw);
+          onChoose(matches[0]!);
         }}
       />
       <select aria-label="图形分类" value={filter} onChange={e => setFilter(e.target.value)}>
         <option value="">全部分类</option>
         {Object.entries(categories).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
       </select>
-      <label className="wb-draw-choice">
-        <input type="checkbox" checked={draw} onChange={e => setDraw(e.target.checked)} />
-        选好图形后在画布上绘制
-      </label>
       <div className="wb-popover-grid wb-popover-grid--shapes">
         {matches.map(preset => (
           <button
@@ -62,7 +57,7 @@ export function WhiteboardShapeLibrary({ active, onChoose, onDragItem }: {
               beginPaletteDrag(event, preset.label);
             }}
             onDragEnd={() => { setDragging(false); onDragItem(null); }}
-            onClick={() => onChoose(preset, draw)}
+            onClick={() => onChoose(preset)}
           >
             <ShapeGeometrySvg shape={preset.kind} width={preset.defaultWidth} height={preset.defaultHeight}
               fill="transparent" stroke="currentColor" strokeWidth={10} strokeStyle="solid" />

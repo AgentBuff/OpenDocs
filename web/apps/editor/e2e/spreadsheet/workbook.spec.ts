@@ -204,6 +204,7 @@ for (const source of ["效率工具", "文件菜单"]) {
       mark(area, label);
     }
     await open("打印 / 另存 PDF");
+    await page.getByRole("dialog",{name:"打印预览"}).getByRole("button",{name:"打印 / 另存 PDF"}).click();
     await expect(page.locator("body")).toHaveAttribute("data-print", "requested");
     mark(area, "打印 / 另存 PDF");
     if (source === "效率工具") mark(source, "导出表格");

@@ -59,6 +59,21 @@ it("validates internal targets after reading all worksheet IDs", () => {
   ]) expect(() => parse(attrs)).toThrow(/internalLink/);
 });
 
+it("checks the exact name, scope and cached address of bound internal links", () => {
+  const range = { startRow: 0, endRow: 1, startColumn: 1, endColumn: 1 };
+  const key = { name: "销售额", scopeSheetId: "s" };
+  const target = { sheetId: "s", range, namedRange: key };
+  const parse = (internalLink: unknown) => parseSpreadsheetModel({
+    metadata: { namedRanges: [{ ...key, sheetId: "s", range }] },
+    sheets: [{ id: "s", name: "表", metadata: {}, cells: [{ row: 0, column: 0, attrs: { internalLink } }] }],
+  });
+  expect(parse(target).sheets[0].cells[0].attrs.internalLink).toEqual(target);
+  for (const namedRange of [{ ...key, name: "销售" }, { ...key, scopeSheetId: null }, { ...key, extra: true }]) {
+    expect(() => parse({ ...target, namedRange })).toThrow(/internalLink/);
+  }
+  expect(() => parse({ ...target, range: { ...range, endRow: 2 } })).toThrow(/internalLink/);
+});
+
 it("checks link tips at both workbook and grid boundaries and rejects orphan tips", () => {
   const url = "https://example.org/";
   const tip = "🚀".repeat(127) + "甲";

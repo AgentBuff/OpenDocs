@@ -10,7 +10,7 @@ const api = "http://127.0.0.1:8788/api/artifacts";
 // 10..30, C1:C2 is a cash flow, and C3 is intentionally blank.
 type Expected = number | string;
 const cases: Record<string, [args: string, expected: Expected]> = {
-  SUM: ["A1:A3", 6], AVERAGE: ["B1:B3", 20], COUNT: ["C1:C3", 2], COUNTA: ["A1:B3", 6],
+  SUBTOTAL: ["9,B1:B3", 60], SUM: ["A1:A3", 6], AVERAGE: ["B1:B3", 20], COUNT: ["C1:C3", 2], COUNTA: ["A1:B3", 6],
   MAX: ["A1:B3", 30], MIN: ["A1:B3", 1], IF: ['B2>15,"达标","未达标"', "达标"],
   VLOOKUP: ["2,A1:B3,2", 20], XLOOKUP: ["30,B1:B3,A1:A3", 3],
   SUMIF: ['A1:A3,">1",B1:B3', 50], SUMIFS: ['B1:B3,A1:A3,">1",B1:B3,"<30"', 20],
@@ -22,7 +22,7 @@ const cases: Record<string, [args: string, expected: Expected]> = {
   PI: ["", Math.PI], LN: ["1", 0], LOG: ["8,2", 3], LOG10: ["100", 2], EXP: ["1", Math.E],
   SIGN: ["-9", -1], TRUNC: ["-2.98,1", -2.9], EVEN: ["3", 4], ODD: ["4", 5], MROUND: ["8,3", 9],
 
-  IFS: ['1>2,"甲",2>1,"乙"', "乙"], IFERROR: ["1/0,42", 42], IFNA: ["MATCH(7,A1:A3),17", 17],
+  IFS: ['1>2,"甲",2>1,"乙"', "乙"], IFERROR: ["1/0,42", 42], IFNA: ["MATCH(7,A1:A3,0),17", 17],
   SWITCH: ['A2,1,"一",2,"二","其他"', "二"], AND: ["1<2,2<3", "TRUE"], OR: ["1>2,3>2", "TRUE"],
   TRUE: ["", "TRUE"], FALSE: ["", "FALSE"], NOT: ["1>2", "TRUE"], XOR: ["1<2,2<3", "FALSE"],
 
@@ -43,16 +43,26 @@ const cases: Record<string, [args: string, expected: Expected]> = {
   TODAY: ["", "today"], NOW: ["", "now"], DATE: ["2024,1,1", 45292], YEAR: ["45292", 2024],
   MONTH: ["45351", 2], DAY: ["45351", 29], EDATE: ["45322,1", 45351], EOMONTH: ["45292,1", 45351],
   DATEDIF: ['45292,45351,"D"', 59], WEEKDAY: ["45292,2", 1], DAYS: ["45351,45292", 59],
-  NETWORKDAYS: ["45292,45298", 5], TIME: ["12,0,0", 0.5], HOUR: ["0.5", 12],
+  NETWORKDAYS: ["45292,45298,45293", 4], "NETWORKDAYS.INTL": ['45292,45298,"0000001"', 6],
+  WORKDAY: ["45296,1", 45299], "WORKDAY.INTL": ["45296,1,11", 45297],
+  WEEKNUM: ["DATE(2021,1,3)", 2], ISOWEEKNUM: ["DATE(2021,1,1)", 53],
+  DATEVALUE: ['"2024年2月29日"', 45351], TIMEVALUE: ['"6:00 PM"', 0.75],
+  TIME: ["12,0,0", 0.5], HOUR: ["0.5", 12],
   MINUTE: ["TIME(10,23,0)", 23], SECOND: ["TIME(10,23,42)", 42],
 
+  SEQUENCE: ["1,1,8,2", 8], FILTER: ["A1:A3,B1:B3>25", 3],
+  SORT: ["B1:B1,1,-1", 10], SORTBY: ["A1:A1,B1:B1,1", 1],
+  UNIQUE: ["A2:A2", 2], TRANSPOSE: ["B3:B3", 30],
   IMPORTRANGE: ['"SOURCE","B2"', 20],
-  HLOOKUP: ["10,A1:B3,3", 30], INDEX: ["A1:B3,3,2", 30], MATCH: ["20,B1:B3", 2],
+  INDIRECT: ['"B"&A2', 20], OFFSET: ["A1,2,1", 30], ADDRESS: ["2,3", "$C$2"],
+  ISREF: ['INDIRECT("B2")', "TRUE"],
+  HLOOKUP: ["10,A1:B3,3", 30], INDEX: ["A1:B3,3,2", 30], MATCH: ["25,B1:B3", 2],
+  XMATCH: ["25,B1:B3,1,-1", 3], LOOKUP: ["2.5,A1:A3,B1:B3", 20],
   CHOOSE: ['2,"一","二"', "二"], ROW: ["B3", 3], COLUMN: ["B3", 2], ROWS: ["A1:B3", 3], COLUMNS: ["A1:B3", 2],
   PV: ["0,12,-100", 1200], FV: ["0,12,-100", 1200], PMT: ["0,12,1200", -100],
   NPV: ["0.1,110,121", 200], IRR: ["C1:C2", 0.1],
   ISBLANK: ["C3", "TRUE"], ISNUMBER: ["A1", "TRUE"], ISTEXT: ['"ok"', "TRUE"],
-  ISERROR: ["1/0", "TRUE"], ISNA: ["MATCH(7,A1:A3)", "TRUE"], ISLOGICAL: ["1<2", "TRUE"],
+  ISERROR: ["1/0", "TRUE"], ISNA: ["MATCH(7,A1:A3,0)", "TRUE"], NA: ["", "#N/A"], ISERR: ["1/0", "TRUE"], ISLOGICAL: ["1<2", "TRUE"],
 };
 
 async function seed(request: APIRequestContext, id: string, revision: number) {

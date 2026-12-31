@@ -2731,9 +2731,15 @@ fn bounding_rect(nodes: &[&MindmapLayoutNode], padding: f32) -> Option<MindmapRe
     })
 }
 
-/// Route graph edges from a layout projection without mutating the graph or layout. Anchors are
-/// selected from the dominant axis, so the same route contract works for horizontal, vertical,
-/// mirrored and bidirectional strategies.
+#[derive(Clone, Copy)]
+enum ConnectorAxis {
+    Horizontal,
+    Vertical,
+    Automatic,
+}
+
+/// Tree edges follow the layout direction even when a distant sibling is
+/// several rows away. Cross-links have no hierarchy and use the dominant axis.
 pub fn route_edges(
     model: &MindmapModel,
     layout: &MindmapLayoutProjection,
@@ -2744,6 +2750,13 @@ pub fn route_edges(
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect::<HashMap<_, _>>();
+    let axis = match model.settings.layout {
+        MindmapLayoutKind::LogicalRight
+        | MindmapLayoutKind::LogicalLeft
+        | MindmapLayoutKind::MindMap => ConnectorAxis::Horizontal,
+        MindmapLayoutKind::Organization => ConnectorAxis::Vertical,
+        _ => ConnectorAxis::Automatic,
+    };
     let mut routes = Vec::new();
     for child in &model.nodes {
         let Some(parent_id) = child.parent_id.as_deref() else {
@@ -2756,7 +2769,7 @@ pub fn route_edges(
         else {
             continue;
         };
-        let (start, end, elbows) = connector_points(parent_layout, child_layout);
+        let (start, end, elbows) = connector_points(parent_layout, child_layout, axis);
         routes.push(MindmapEdgeRoute {
             edge_id: None,
             parent_id: parent_id.to_string(),
@@ -2771,7 +2784,7 @@ pub fn route_edges(
         let Some(target) = positions.get(edge.target_id.as_str()) else {
             continue;
         };
-        let (start, end, elbows) = connector_points(source, target);
+        let (start, end, elbows) = connector_points(source, target, ConnectorAxis::Automatic);
         routes.push(MindmapEdgeRoute {
             edge_id: Some(edge.id.clone()),
             parent_id: edge.source_id.clone(),
@@ -2785,6 +2798,7 @@ pub fn route_edges(
 fn connector_points(
     source: &MindmapLayoutNode,
     target: &MindmapLayoutNode,
+    axis: ConnectorAxis,
 ) -> (MindmapPoint, MindmapPoint, (MindmapPoint, MindmapPoint)) {
     let source_center = MindmapPoint {
         x: source.x + source.width / 2.0,
@@ -2796,7 +2810,12 @@ fn connector_points(
     };
     let dx = target_center.x - source_center.x;
     let dy = target_center.y - source_center.y;
-    if dx.abs() >= dy.abs() {
+    let horizontal = match axis {
+        ConnectorAxis::Horizontal => true,
+        ConnectorAxis::Vertical => false,
+        ConnectorAxis::Automatic => dx.abs() >= dy.abs(),
+    };
+    if horizontal {
         let direction = dx.signum();
         let start = MindmapPoint {
             x: source_center.x + source.width / 2.0 * direction,
@@ -2916,9 +2935,7 @@ pub fn layout_with_measurements(
         MindmapLayoutKind::LogicalRight
         | MindmapLayoutKind::LogicalLeft
         | MindmapLayoutKind::MindMap
-        | MindmapLayoutKind::Organization => {
-            horizontal_tree_layout(&graph, root, &visible, &sizes, options)?
-        }
+        | MindmapLayoutKind::Organization => tree_layout(&graph, &visible, &sizes, options),
         MindmapLayoutKind::Catalog
         | MindmapLayoutKind::TimelineHorizontal
         | MindmapLayoutKind::TimelineVertical
@@ -2988,69 +3005,93 @@ fn measure_node(node: &MindmapNode, options: MindmapLayoutOptions) -> MeasuredNo
     MeasuredNode { width, height }
 }
 
-fn horizontal_tree_layout(
+fn tree_layout(
     graph: &MindmapIndex<'_>,
-    root: &str,
     visible: &[(String, usize)],
     sizes: &HashMap<String, MeasuredNode>,
     options: MindmapLayoutOptions,
-) -> Result<Vec<MindmapLayoutNode>, MindmapLayoutError> {
-    let max_depth = visible.iter().map(|(_, depth)| *depth).max().unwrap_or(0);
-    let mut widths = vec![options.node_width; max_depth + 1];
+) -> Vec<MindmapLayoutNode> {
+    // A vertical tree advances by node height and packs siblings by width.
+    // Swapping only x/y after layout would overlap wide labels and their lines.
+    let vertical = graph.model.settings.layout == MindmapLayoutKind::Organization;
+    let (level_gap, sibling_gap) = if vertical {
+        (options.vertical_gap, options.horizontal_gap)
+    } else {
+        (options.horizontal_gap, options.vertical_gap)
+    };
+    let mut levels = vec![0.0_f32; visible.iter().map(|(_, d)| *d).max().unwrap_or(0) + 1];
     for (id, depth) in visible {
-        widths[*depth] = widths[*depth].max(sizes[id].width);
+        let size = sizes[id];
+        let extent = if vertical { size.height } else { size.width };
+        levels[*depth] = levels[*depth].max(extent);
     }
-    let mut x_by_depth = vec![0.0; max_depth + 1];
-    for depth in 1..=max_depth {
-        x_by_depth[depth] =
-            x_by_depth[depth - 1] + options.horizontal_gap.max(widths[depth - 1] + 72.0);
+    let mut cursor = 0.0;
+    for level in &mut levels {
+        let advance = level_gap.max(*level + 72.0);
+        *level = cursor;
+        cursor += advance;
     }
-    let mut next_leaf_y: f32 = 0.0;
-    let mut positions = HashMap::<String, f32>::new();
-    for (id, _) in visible {
-        let node = graph
-            .node(id)
-            .ok_or_else(|| MindmapLayoutError::MissingLayoutNode(id.clone()))?;
-        if node.collapsed || graph.children(Some(id)).is_empty() {
-            let size = sizes[id];
-            positions.insert(id.clone(), next_leaf_y + size.height / 2.0);
-            next_leaf_y += options.vertical_gap.max(size.height + 32.0);
-        }
+
+    // Pack entire subtrees, including wrapped or illustrated parent topics.
+    // The first and last child centers define the parent's attachment point.
+    #[derive(Clone, Copy, Default)]
+    struct Band {
+        before: f32,
+        after: f32,
+        center: f32,
     }
+    let mut bands = vec![Band::default(); graph.model.nodes.len()];
     for (id, _) in visible.iter().rev() {
-        if positions.contains_key(id) {
-            continue;
-        }
-        let children = graph.children(Some(id));
-        let first = children
-            .first()
-            .and_then(|child| positions.get(&child.id))
-            .copied();
-        let last = children
-            .last()
-            .and_then(|child| positions.get(&child.id))
-            .copied();
-        let center = match (first, last) {
-            (Some(first), Some(last)) => (first + last) / 2.0,
-            _ => return Err(MindmapLayoutError::MissingLayoutNode(id.clone())),
+        let index = graph.node_positions[id.as_str()];
+        let size = sizes[id];
+        let breadth = if vertical { size.width } else { size.height };
+        let half = sibling_gap.max(breadth + 32.0) / 2.0;
+        let mut band = Band {
+            before: half,
+            after: half,
+            center: 0.0,
         };
-        positions.insert(id.clone(), center);
-    }
-    debug_assert!(positions.contains_key(root));
-    Ok(visible
-        .iter()
-        .map(|(id, depth)| {
-            let size = sizes[id];
-            MindmapLayoutNode {
-                id: id.clone(),
-                depth: *depth,
-                x: x_by_depth[*depth],
-                y: positions[id] - size.height / 2.0,
-                width: size.width,
-                height: size.height,
+        if !graph.model.nodes[index].collapsed {
+            if let Some(children) = graph.children.get(&Some(id.as_str())) {
+                let mut span = 0.0;
+                for &child in children {
+                    let block = &mut bands[child];
+                    block.center = span + block.before;
+                    span += block.before + block.after;
+                }
+                let center =
+                    (bands[children[0]].center + bands[children[children.len() - 1]].center) / 2.0;
+                for &child in children {
+                    bands[child].center -= center;
+                }
+                band.before = half.max(center);
+                band.after = half.max(span - center);
             }
-        })
-        .collect())
+        }
+        bands[index] = band;
+    }
+    let mut nodes = Vec::with_capacity(visible.len());
+    let mut centers = vec![0.0; levels.len()];
+    for (id, depth) in visible {
+        let index = graph.node_positions[id.as_str()];
+        let center = bands[index].center + if *depth == 0 { 0.0 } else { centers[depth - 1] };
+        centers[*depth] = center;
+        let size = sizes[id];
+        let (x, y) = if vertical {
+            (center - size.width / 2.0, levels[*depth])
+        } else {
+            (levels[*depth], center - size.height / 2.0)
+        };
+        nodes.push(MindmapLayoutNode {
+            id: id.clone(),
+            depth: *depth,
+            x,
+            y,
+            width: size.width,
+            height: size.height,
+        });
+    }
+    nodes
 }
 
 fn linear_layout(
@@ -3088,15 +3129,12 @@ fn apply_layout_strategy(
     nodes: &mut [MindmapLayoutNode],
 ) -> Result<(), MindmapLayoutError> {
     match strategy {
-        MindmapLayoutKind::LogicalRight | MindmapLayoutKind::Catalog => {}
+        MindmapLayoutKind::LogicalRight
+        | MindmapLayoutKind::Catalog
+        | MindmapLayoutKind::Organization => {}
         MindmapLayoutKind::LogicalLeft => {
             for node in nodes.iter_mut() {
                 node.x = -node.x - node.width;
-            }
-        }
-        MindmapLayoutKind::Organization => {
-            for node in nodes.iter_mut() {
-                std::mem::swap(&mut node.x, &mut node.y);
             }
         }
         MindmapLayoutKind::MindMap => {
@@ -3120,9 +3158,10 @@ fn apply_layout_strategy(
                     }
                 }
             }
+            let root_width = nodes[0].width;
             for node in nodes.iter_mut() {
                 if sides.get(&node.id).copied().unwrap_or(false) {
-                    node.x = -node.x - node.width;
+                    node.x = root_width - node.x - node.width;
                 }
             }
         }
@@ -3946,6 +3985,104 @@ mod tests {
             updated.projection,
             MindmapProjection::build(engine.model(), options, MindmapTheme::Light).unwrap()
         );
+    }
+
+    #[test]
+    fn distant_tree_siblings_keep_facing_ports_and_clear_other_topics() {
+        let mut model = MindmapModel {
+            root: Some("root".into()),
+            nodes: vec![MindmapNode {
+                id: "root".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut measurements = HashMap::new();
+        for i in 0..9 {
+            let id = format!("branch-{i}");
+            model.nodes.push(MindmapNode {
+                id: id.clone(),
+                parent_id: Some("root".into()),
+                ..Default::default()
+            });
+            model.nodes.push(MindmapNode {
+                id: format!("leaf-{i}"),
+                parent_id: Some(id.clone()),
+                ..Default::default()
+            });
+            measurements.insert(
+                id,
+                MindmapNodeMeasurement {
+                    width: 310.0,
+                    height: if i == 2 { 250.0 } else { 40.0 },
+                },
+            );
+        }
+        model.edges.push(MindmapEdge {
+            id: "link".into(),
+            source_id: "branch-0".into(),
+            target_id: "branch-3".into(),
+            ..Default::default()
+        });
+        for layout_kind in [
+            MindmapLayoutKind::LogicalRight,
+            MindmapLayoutKind::LogicalLeft,
+            MindmapLayoutKind::MindMap,
+            MindmapLayoutKind::Organization,
+        ] {
+            model.settings.layout = layout_kind;
+            let layout =
+                layout_with_measurements(&model, MindmapLayoutOptions::default(), &measurements)
+                    .unwrap();
+            let boxes = layout
+                .nodes
+                .iter()
+                .map(|n| (n.id.as_str(), n))
+                .collect::<HashMap<_, _>>();
+            for (i, a) in layout.nodes.iter().enumerate() {
+                for b in &layout.nodes[i + 1..] {
+                    assert!(
+                        a.x + a.width <= b.x
+                            || b.x + b.width <= a.x
+                            || a.y + a.height <= b.y
+                            || b.y + b.height <= a.y,
+                        "{layout_kind:?} overlaps {:?} {:?}",
+                        a.id,
+                        b.id
+                    );
+                }
+            }
+            let routes = route_edges(&model, &layout).unwrap().routes;
+            assert_eq!(routes.len(), 19);
+            for route in routes {
+                let from = boxes[route.parent_id.as_str()];
+                let to = boxes[route.child_id.as_str()];
+                let [a, b, c, d] = route.points.as_slice() else {
+                    panic!("missing connector points")
+                };
+                if route.edge_id.is_some() && layout_kind == MindmapLayoutKind::Organization {
+                    assert_eq!(a.x, from.x + from.width);
+                    assert_eq!(d.x, to.x);
+                    continue;
+                }
+                if layout_kind == MindmapLayoutKind::Organization || route.edge_id.is_some() {
+                    assert_eq!(
+                        (a.x, a.y),
+                        (from.x + from.width / 2.0, from.y + from.height)
+                    );
+                    assert_eq!((d.x, d.y), (to.x + to.width / 2.0, to.y));
+                    assert!(a.y < b.y && b.y == c.y && c.y < d.y && b.x == a.x && c.x == d.x);
+                } else {
+                    let right = to.x > from.x;
+                    assert_eq!(a.x, if right { from.x + from.width } else { from.x });
+                    assert_eq!(d.x, if right { to.x } else { to.x + to.width });
+                    assert_eq!(a.y, from.y + from.height / 2.0);
+                    assert_eq!(d.y, to.y + to.height / 2.0);
+                    assert!(b.x == c.x && b.y == a.y && c.y == d.y);
+                    assert!(a.x.min(d.x) < b.x && b.x < a.x.max(d.x));
+                }
+            }
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@ type Anchor<P> = P & { version: 1; revision: number };
 
 interface ReviewSource<P> {
   title: string;
+  // Grid anchors can move while the discussion panel is closed.
+  followMoves?: boolean;
   list(id: string): Promise<CommentPage<Anchor<P>>>;
   create(id: string, review: CreateComment<Anchor<P>>): Promise<CommentPage<Anchor<P>>>;
 }
@@ -86,11 +88,12 @@ export function useReviews<P extends object>(source: ReviewSource<P>, id: string
   }, [refresh, open]);
 
   // Coalesce rapid local edits. Opening the panel still refreshes immediately.
+  const followMoves = !!source.followMoves && !!page?.threads.length;
   useEffect(() => {
-    if (revisionHint === undefined || page?.revision === revisionHint || !open) return;
-    const timer = window.setTimeout(() => void refresh(), 300);
+    if (revisionHint === undefined || page?.revision === revisionHint || !(open || followMoves)) return;
+    const timer = window.setTimeout(() => void refresh(followMoves), followMoves ? 150 : 300);
     return () => clearTimeout(timer);
-  }, [refresh, open, revisionHint, page?.revision]);
+  }, [refresh, open, followMoves, revisionHint, page?.revision]);
 
   const show = (next: View<P> | null) => {
     if (writing.current) return;
@@ -141,10 +144,11 @@ export function useReviews<P extends object>(source: ReviewSource<P>, id: string
       void refresh(true);
     }
   };
-  return { title: source.title, refreshAfterWrite: () => refresh(true), page, view, thread, show, draft, edit, busy, submit, writable, mayResolve, problem: readProblem || problem, retry: () => { setProblem(""); void refresh(); } };
+  return { id, title: source.title, refreshAfterWrite: () => refresh(true), page, view, thread, show, draft, edit, busy, submit, writable, mayResolve, problem: readProblem || problem, retry: () => { setProblem(""); void refresh(); } };
 }
 
-export function ReviewPanel<P extends object>({ reviews, revision, locate, start, synced, address, editable, locationLabel, searchLabel, reload }: {
+export function ReviewPanel<P extends object>({ reviews, revision, locate, start, synced, address, editable, locationLabel, searchLabel, reload, renderComposer }: {
+  renderComposer?: (props:{target:P; creating:boolean; draft:string; busy:boolean; edit(value:string):void}) => React.ReactNode;
   reload?: () => void;
   reviews: ReturnType<typeof useReviews<P>>;
   revision: number;
@@ -229,6 +233,7 @@ export function ReviewPanel<P extends object>({ reviews, revision, locate, start
           e.preventDefault();
           if (!creating || synced) void submit("send", revision);
         }}>
+          {renderComposer && target ? renderComposer({target,creating,draft,busy,edit}) :
           <textarea key={thread?.threadId ?? "new"} autoFocus rows={3} disabled={busy} value={draft}
             aria-label={creating ? `${noun}内容` : "回复内容"} placeholder={creating ? `添加${noun}，可 @用户ID` : `回复这条${noun}，可 @用户ID`}
             onChange={e => edit(e.target.value)} onKeyDown={e => {
@@ -236,7 +241,7 @@ export function ReviewPanel<P extends object>({ reviews, revision, locate, start
                 e.preventDefault();
                 e.currentTarget.form?.requestSubmit();
               }
-            }} />
+            }} />}
           <footer><span>{creating && !synced ? "等待文件同步后发送" : "⌘ / Ctrl + Enter 发送"}</span>
             <button type="submit" className="is-primary" disabled={busy || !draft.trim() || (creating && !synced)}>{creating ? `发送${noun}` : "发送回复"}</button>
           </footer>

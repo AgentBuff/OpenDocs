@@ -222,6 +222,7 @@ async fn commit(
             },
             &refs,
             schedule.map(|schedule| db::SheetUpdate {
+                notice: None,
                 metadata: None,
                 schedule,
             }),

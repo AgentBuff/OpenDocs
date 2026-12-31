@@ -1,3 +1,5 @@
+import { ownerStamp } from "./auth/offlineOwner.js";
+import { useOptionalAuth } from "./auth/index.js";
 import { directoryExpired, isDirectoryExpiry } from "./runtime/directoryAccess.js";
 import { useDirectoryVerification, watchFileAccess } from "./runtime/fileAccessUpdates.js";
 import { SeparateWindowSecurity, WatermarkDownload, type FileAccess } from "./chrome/WatermarkDownload.js";
@@ -45,6 +47,7 @@ export function App() {
 }
 
 function Workspace() {
+  const offline = useOptionalAuth()?.status === "offline-owner";
   const [view, setView] = useState<View>(initialView);
   const audienceSession = new URLSearchParams(window.location.search).get("presentationMode") === "audience"
     ? new URLSearchParams(window.location.search).get("presentationSession")
@@ -53,10 +56,10 @@ function Workspace() {
   useEffect(() => syncUrl(view), [view]);
 
   const openDocument = useCallback((id: string, title: string, kind: ArtifactKind, warnings?: string[]) => {
-    setView({ name: "viewer", id, title, kind, warnings });
-  }, []);
+    if (!offline) setView({ name: "viewer", id, title, kind, warnings });
+  }, [offline]);
 
-  const backToList = useCallback(() => setView({ name: "list" }), []);
+  const backToList = useCallback(() => { if (!offline) setView({ name: "list" }); }, [offline]);
 
   if (view.name === "viewer" && new URLSearchParams(window.location.search).get("shared") === "1")
     return <SharedDocument key={view.id} id={view.id} onBack={backToList} />;
@@ -107,7 +110,7 @@ function ArtifactViewer({
     const offlineKey = "oo.offlineOwner." + view.id;
     const recheck = (generation: number) => {
       const token = ++sequence;
-      return api.documentAccess(view.id).then(value => {
+      return api.documentAccess(view.id).then(async value => {
         if (!active || sequence !== token) return;
         if (value.role !== "owner") setCheckSharedAccess(true);
         else {
@@ -120,7 +123,10 @@ function ArtifactViewer({
         setPolicy(value.enforcedWatermark ? value : null);
         try {
           if (value.enforcedWatermark || value.role !== "owner") localStorage.removeItem(offlineKey);
-          else localStorage.setItem(offlineKey, "1");
+          else {
+            const stamp = await ownerStamp(view.id);
+            if (stamp && active && sequence === token) localStorage.setItem(offlineKey, stamp);
+          }
         } catch { /* Storage can be unavailable in private windows. */ }
       }).catch(async reason => {
         if (!active || sequence !== token) return;
@@ -129,7 +135,8 @@ function ArtifactViewer({
         let offline = false;
         try {
           if (reason instanceof ApiRequestError && ([401,403,404].includes(reason.status) || isDirectoryExpiry(reason))) localStorage.removeItem(offlineKey);
-          if (reason instanceof TypeError && localStorage.getItem(offlineKey) === "1") {
+          const stamp = reason instanceof TypeError && await ownerStamp(view.id);
+          if (stamp && localStorage.getItem(offlineKey) === stamp) {
             // Chromium can report navigator.onLine=true during an offline reload.
             // A reachable server with a broken /access route must still deny entry.
             offline = await fetch("/api/health", {cache:"no-store",signal:AbortSignal.timeout(3000)})

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{ParsedPublicKey, RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use axum::extract::{FromRef, FromRequestParts, RawPathParams, Request, State};
-use axum::http::header;
 use axum::http::request::Parts;
+use axum::http::{header, HeaderMap};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -280,6 +280,28 @@ pub struct CoreOidcVerifier {
     refresh_lock: Mutex<Option<Instant>>,
 }
 
+/// Minimal projection of Core's TenantMemberVO. No phone numbers or email
+/// addresses are exposed in Office's sharing dialog.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActiveMember {
+    tenant_id: String,
+    pub(crate) user_id: String,
+    username: String,
+    nickname: Option<String>,
+    status: i32,
+}
+
+impl ActiveMember {
+    pub(crate) fn display_name(&self) -> String {
+        self.nickname
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(&self.username)
+            .to_owned()
+    }
+}
+
 impl CoreOidcVerifier {
     pub fn new_remote(config: OidcPublicConfig, ttl: Duration) -> Result<Self, String> {
         let jwks_url = std::env::var("CORE_JWKS_URI")
@@ -355,11 +377,6 @@ impl CoreOidcVerifier {
             return Ok(());
         };
         #[derive(Deserialize)]
-        struct DirectoryResult {
-            code: i32,
-            data: Option<Identity>,
-        }
-        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Identity {
             user_id: String,
@@ -367,31 +384,12 @@ impl CoreOidcVerifier {
             enabled_apps: Vec<String>,
         }
 
-        let response = client
-            .get(format!("{}/api/v1/directory/me", self.config.issuer))
-            .bearer_auth(token)
-            .header("cache-control", "no-store")
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-            .map_err(|_| AppError::DirectoryExpired)?;
-        match response.status().as_u16() {
-            401 => return Err(AppError::Unauthorized),
-            403 => return Err(AppError::CoreAccessRevoked),
-            200 => (),
-            _ => return Err(AppError::DirectoryExpired),
-        }
-        let result = response
-            .json::<DirectoryResult>()
-            .await
-            .map_err(|_| AppError::DirectoryExpired)?;
-        match result.code {
-            401 => return Err(AppError::Unauthorized),
-            403 => return Err(AppError::CoreAccessRevoked),
-            0 => (),
-            _ => return Err(AppError::DirectoryExpired),
-        }
-        let identity = result.data.ok_or(AppError::DirectoryExpired)?;
+        let identity: Identity = Self::directory_get(
+            client,
+            token,
+            format!("{}/api/v1/directory/me", self.config.issuer),
+        )
+        .await?;
         if identity.user_id != user_id
             || identity.active_tenant_id.as_deref() != Some(tenant_id)
             || !identity
@@ -400,6 +398,84 @@ impl CoreOidcVerifier {
                 .any(|app| app == REQUIRED_APP_ENTITLEMENT)
         {
             return Err(AppError::CoreAccessRevoked);
+        }
+        Ok(())
+    }
+
+    async fn directory_get<T: serde::de::DeserializeOwned>(
+        client: &reqwest::Client,
+        token: &str,
+        url: String,
+    ) -> Result<T, AppError> {
+        #[derive(Deserialize)]
+        struct DirectoryResult<T> {
+            code: i32,
+            data: Option<T>,
+        }
+        let response = client
+            .get(url)
+            .bearer_auth(token)
+            .header("cache-control", "no-store")
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .map_err(|_| AppError::DirectoryExpired)?;
+        // The JWT has already passed local signature and expiry checks. A live
+        // rejection from Core must close the editor, not replay SSO as another tenant.
+        match response.status().as_u16() {
+            401 | 403 => return Err(AppError::CoreAccessRevoked),
+            200 => (),
+            _ => return Err(AppError::DirectoryExpired),
+        }
+        let result = response
+            .json::<DirectoryResult<T>>()
+            .await
+            .map_err(|_| AppError::DirectoryExpired)?;
+        match result.code {
+            401 | 403 => return Err(AppError::CoreAccessRevoked),
+            0 => (),
+            _ => return Err(AppError::DirectoryExpired),
+        }
+        result.data.ok_or(AppError::DirectoryExpired)
+    }
+
+    /// Resolve recipients from the same Core tenant as the verified caller.
+    /// Only the pinned, offline integration harness has no Core directory.
+    pub(crate) async fn active_members(
+        &self,
+        headers: &HeaderMap,
+        user: &CurrentUser,
+    ) -> Result<Option<Vec<ActiveMember>>, AppError> {
+        let JwksSource::Remote { client, .. } = &self.source else {
+            return Ok(None);
+        };
+        let token = extract_bearer(headers).ok_or(AppError::Unauthorized)?;
+        let mut url =
+            url::Url::parse(&self.config.issuer).map_err(|_| AppError::DirectoryExpired)?;
+        url.path_segments_mut()
+            .map_err(|_| AppError::DirectoryExpired)?
+            .pop_if_empty()
+            .extend(["api", "v1", "tenants", &user.tenant_id, "members"]);
+        let mut members: Vec<ActiveMember> = Self::directory_get(client, token, url.into()).await?;
+        members.retain(|m| {
+            m.tenant_id == user.tenant_id && m.status == 1 && !m.user_id.trim().is_empty()
+        });
+        if !members.iter().any(|m| m.user_id == user.id) {
+            return Err(AppError::CoreAccessRevoked);
+        }
+        Ok(Some(members))
+    }
+
+    pub(crate) async fn require_recipient(
+        &self,
+        headers: &HeaderMap,
+        user: &CurrentUser,
+        target: &str,
+    ) -> Result<(), AppError> {
+        if let Some(members) = self.active_members(headers, user).await? {
+            if !members.iter().any(|member| member.user_id == target) {
+                return Err(AppError::Forbidden);
+            }
         }
         Ok(())
     }
@@ -885,6 +961,90 @@ mod tests {
             verifier.verify_bearer(&hs256).await,
             Err(AppError::Unauthorized)
         ));
+    }
+
+    #[tokio::test]
+    async fn sharing_rechecks_the_current_core_roster_and_fails_closed() {
+        let roster = Arc::new(RwLock::new(json!({"code":0,"data":[
+            {"tenantId":"a","userId":"1","username":"alice","status":1},
+            {"tenantId":"a","userId":"2","username":"bob","nickname":"Bob","status":1},
+            {"tenantId":"b","userId":"3","username":"other","status":1},
+            {"tenantId":"a","userId":"4","username":"disabled","status":0}
+        ]})));
+        let response = roster.clone();
+        let app = Router::new().route(
+            "/api/v1/tenants/a/members",
+            get(move |headers: HeaderMap| {
+                let response = response.clone();
+                async move {
+                    assert_eq!(extract_bearer(&headers), Some("caller"));
+                    Json(response.read().await.clone())
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let verifier = CoreOidcVerifier::new_remote_with_jwks_url(
+            OidcPublicConfig {
+                issuer,
+                ..test_config()
+            },
+            "http://127.0.0.1:1/unused".into(),
+            Duration::from_secs(300),
+        )
+        .unwrap();
+        let user = CurrentUser {
+            id: "1".into(),
+            username: "alice".into(),
+            display_name: "Alice".into(),
+            email: None,
+            tenant_id: "a".into(),
+            tenant_code: None,
+            tenant_type: None,
+            org_id: None,
+            roles: vec![],
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer caller".parse().unwrap());
+        let active = verifier
+            .active_members(&headers, &user)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.len(), 2);
+        assert_eq!(active[1].display_name(), "Bob");
+        verifier
+            .require_recipient(&headers, &user, "2")
+            .await
+            .unwrap();
+        for id in ["3", "4", "missing"] {
+            assert!(matches!(
+                verifier.require_recipient(&headers, &user, id).await,
+                Err(AppError::Forbidden)
+            ));
+        }
+        roster.write().await["data"][1]["status"] = json!(0);
+        assert!(matches!(
+            verifier.require_recipient(&headers, &user, "2").await,
+            Err(AppError::Forbidden)
+        ));
+        roster.write().await["data"][0]["status"] = json!(0);
+        assert!(matches!(
+            verifier.active_members(&headers, &user).await,
+            Err(AppError::CoreAccessRevoked)
+        ));
+        *roster.write().await = json!({"code":401});
+        assert!(matches!(
+            verifier.active_members(&headers, &user).await,
+            Err(AppError::CoreAccessRevoked)
+        ));
+        *roster.write().await = json!({"code":0});
+        assert!(matches!(
+            verifier.active_members(&headers, &user).await,
+            Err(AppError::DirectoryExpired)
+        ));
+        server.abort();
     }
 
     #[tokio::test]

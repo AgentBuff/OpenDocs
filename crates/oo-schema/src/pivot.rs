@@ -11,6 +11,26 @@ pub enum PivotAggregation {
     Max,
 }
 
+/// Applied after aggregation, independently for each value field.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PivotShowAs {
+    #[default]
+    Normal,
+    PercentOfGrandTotal,
+    PercentOfRow,
+    PercentOfColumn,
+    PercentOfParentRow,
+    PercentOfParentColumn,
+    Index,
+}
+
+impl PivotShowAs {
+    fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+}
+
 /// Secondary dimensions are ordered from the outermost to the innermost group.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -25,6 +45,8 @@ pub struct PivotLevel {
 pub struct PivotMeasure {
     pub field: u32,
     pub aggregation: PivotAggregation,
+    #[serde(default, skip_serializing_if = "PivotShowAs::is_normal")]
+    pub show_as: PivotShowAs,
     pub label: Option<String>,
 }
 
@@ -47,7 +69,14 @@ pub struct PivotFields {
     pub row_subtotals: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub column_subtotals: bool,
+    /// Zero-based parent depths omitted when the corresponding axis has subtotals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_row_subtotals: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_column_subtotals: Vec<usize>,
     pub aggregation: PivotAggregation,
+    #[serde(default, skip_serializing_if = "PivotShowAs::is_normal")]
+    pub show_as: PivotShowAs,
     pub row_sort: Option<SortDirection>,
     pub column_sort: Option<SortDirection>,
     pub row_label: Option<String>,
@@ -96,9 +125,23 @@ impl PivotFields {
                 })
         };
         let mut filters = std::collections::HashSet::new();
-        (!self.row_subtotals || !self.row_levels.is_empty())
-            && (!self.column_subtotals || !self.column_levels.is_empty())
-            && (self.filter_value.is_some() || self.additional_filter_values.is_empty())
+        let valid_subtotals = |enabled: bool, levels: &[PivotLevel], hidden: &[usize]| {
+            if !enabled {
+                return hidden.is_empty();
+            }
+            hidden.len() < levels.len()
+                && hidden.iter().all(|&depth| depth < levels.len())
+                && hidden.windows(2).all(|pair| pair[0] < pair[1])
+        };
+        valid_subtotals(
+            self.row_subtotals,
+            &self.row_levels,
+            &self.hidden_row_subtotals,
+        ) && valid_subtotals(
+            self.column_subtotals,
+            &self.column_levels,
+            &self.hidden_column_subtotals,
+        ) && (self.filter_value.is_some() || self.additional_filter_values.is_empty())
             && self.additional_filter_values.len() < MAX_PIVOT_SOURCE as usize
             && self
                 .filter_value
@@ -109,12 +152,12 @@ impl PivotFields {
             && valid_levels(self.column_field, &self.column_levels)
             && self.additional_values.len() < MAX_PIVOT_FIELDS_PER_AXIS
             && self.additional_values.iter().enumerate().all(|(i, v)| {
-                let key = (v.field, v.aggregation);
+                let key = (v.field, v.aggregation, v.show_as);
                 r.contains_column(v.field)
-                    && key != (self.value_field, self.aggregation)
+                    && key != (self.value_field, self.aggregation, self.show_as)
                     && !self.additional_values[..i]
                         .iter()
-                        .any(|e| (e.field, e.aggregation) == key)
+                        .any(|e| (e.field, e.aggregation, e.show_as) == key)
             })
             && [
                 Some(self.row_field),

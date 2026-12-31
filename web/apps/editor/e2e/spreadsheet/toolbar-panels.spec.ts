@@ -114,29 +114,42 @@ test.describe("Spreadsheet functional toolbar panels", () => {
   });
 
   test("data ribbon persists column filters and enforces editable validation rules", async ({ page }) => {
-    await enter(page, 0, 0, "5"); await enter(page, 1, 0, "15"); await enter(page, 2, 0, "25");
+    await enter(page, 0, 0, "金额"); await enter(page, 1, 0, "5");
+    await enter(page, 2, 0, "15"); await enter(page, 3, 0, "25");
     await page.locator("[data-cell='0:0']").click();
-    await page.locator("[data-cell='2:0']").click({ modifiers: ["Shift"] });
+    await page.locator("[data-cell='3:0']").click({ modifiers: ["Shift"] });
     await page.getByRole("tab", { name: "数据", exact: true }).click();
     const ribbon = page.getByRole("toolbar", { name: "数据", exact: true });
-    await ribbon.getByRole("combobox", { name: "筛选条件" }).click();
-    await page.getByRole("option", { name: "大于", exact: true }).click();
-    await ribbon.getByLabel("筛选值").fill("10");
-    await ribbon.getByRole("button", { name: "应用筛选", exact: true }).click();
-    await expect(page.locator("[data-cell='0:0']")).toHaveCount(0);
-    await expect(page.locator("[data-cell='1:0']")).toHaveText("15");
-    await ribbon.getByRole("button", { name: /清除（A 列）/ }).click();
-    await expect(page.locator("[data-cell='0:0']")).toHaveText("5");
+    await ribbon.getByRole("button", { name: "筛选选项", exact: true }).click();
+    await page.getByRole("menuitem", { name: "按条件筛选当前列…", exact: true }).click();
+    const filterMenu = page.getByRole("dialog", { name: "筛选 A 列" });
+    await filterMenu.getByLabel("筛选条件").selectOption("greaterThan");
+    await filterMenu.getByLabel("条件值").fill("10");
+    await filterMenu.getByRole("button", { name: "确定", exact: true }).click();
+    await expect(page.locator("[data-cell='0:0']")).toContainText("金额");
+    await expect(page.locator("[data-cell='1:0']")).toHaveCount(0);
+    await expect(page.locator("[data-cell='2:0']")).toHaveText("15");
+    await ribbon.getByRole("button", { name: "筛选选项", exact: true }).click();
+    await page.getByRole("menuitem", { name: "清除当前列筛选", exact: true }).click();
+    await expect(page.locator("[data-cell='1:0']")).toHaveText("5");
 
     await page.locator("[data-cell='0:1']").click();
     await page.locator("[data-cell='1:1']").click({ modifiers: ["Shift"] });
-    await ribbon.getByRole("combobox", { name: "验证类型" }).click();
-    await page.getByRole("option", { name: "整数范围", exact: true }).click();
-    await ribbon.getByLabel("最小值").fill("0");
-    await ribbon.getByLabel("最大值").fill("10");
-    await ribbon.getByLabel("错误提示").fill("请输入 0 到 10 的整数");
-    await ribbon.getByRole("button", { name: "应用验证", exact: true }).click();
-    await expect(ribbon.getByLabel("现有数据验证")).toContainText("B1:B2 · 整数范围");
+    await ribbon.getByRole("button", { name: "数据验证", exact: true }).click();
+    await page.getByRole("menuitem", { name: "新建 / 编辑数据验证…", exact: true }).click();
+    const validation = page.getByRole("dialog", { name: "数据验证", exact: true });
+    await validation.getByLabel("验证规则").selectOption("wholeNumber");
+    await validation.getByLabel("最小值").fill("0");
+    await validation.getByLabel("最大值").fill("10");
+    await validation.getByLabel("错误提示").fill("请输入 0 到 10 的整数");
+    await validation.getByRole("button", { name: "应用验证", exact: true }).click();
+
+    await ribbon.getByRole("button", { name: "数据验证", exact: true }).click();
+    await page.getByRole("menuitem", { name: "管理验证规则…", exact: true }).click();
+    const manager = page.getByRole("dialog", { name: "管理数据验证规则", exact: true });
+    await expect(manager.getByRole("list", { name: "当前工作表数据验证规则" })).toContainText("B1:B2");
+    await expect(manager.getByRole("list", { name: "当前工作表数据验证规则" })).toContainText("整数");
+    await manager.getByRole("button", { name: "关闭", exact: true }).click();
 
     await page.locator("[data-cell='0:1']").dblclick();
     await page.locator("input.ss-grid__editor").fill("11");
@@ -145,9 +158,15 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await expect(page.locator("[data-cell='0:1']")).toHaveText("");
 
     await enter(page, 0, 1, "5");
-    await ribbon.getByRole("button", { name: "删除 B1:B2 · 整数范围", exact: true }).click();
+    await ribbon.getByRole("button", { name: "数据验证", exact: true }).click();
+    await page.getByRole("menuitem", { name: "管理验证规则…", exact: true }).click();
+    await manager.getByRole("button", { name: "删除规则 B1:B2", exact: true }).click();
+    await expect(manager).toContainText("暂无数据验证规则");
+    await manager.getByRole("button", { name: "关闭", exact: true }).click();
     await enter(page, 0, 1, "11");
-    for (const label of ["筛选条件", "筛选值", "应用筛选", "清除", "验证类型", "错误提示", "应用验证"]) checkedControl("表格", "数据", label);
+    for (const label of ["筛选选项", "数据验证"]) checkedControl("表格", "数据", label);
+    for (const label of ["按条件筛选当前列…", "清除当前列筛选"]) checkedControl("表格", "数据 · 筛选选项", label);
+    for (const label of ["新建 / 编辑数据验证…", "管理验证规则…"]) checkedControl("表格", "数据 · 数据验证", label);
   });
 
   test("formula projection covers lookup, text, statistics, financial, and typed unsupported errors", async ({ page }) => {
@@ -164,7 +183,7 @@ test.describe("Spreadsheet functional toolbar panels", () => {
     await formula(2, "=AVERAGEIF(B2:C2, \">10\")", "16.5");
     await formula(3, "=NPV(0.1, 110)", "99.99999999999999");
     await formula(4, "=IFERROR(FOO(), 42)", "42");
-    await formula(5, "=FOO()", "#unsupportedFunction");
+    await formula(5, "=FOO()", "#NAME?");
   });
 
   for (const [tab, menu] of [["开始", "冻结"], ["视图", "冻结窗格"]]) {

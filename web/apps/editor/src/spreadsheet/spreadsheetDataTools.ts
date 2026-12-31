@@ -1,8 +1,19 @@
-import type { CellModel, CellStyle, GridRange } from "@open-office/schema/artifact";
+import type {
+  CellModel,
+  CellStyle,
+  ConditionalFormatRule,
+  DataValidationRule,
+  GridRange,
+} from "@open-office/schema/artifact";
 import type { SpreadsheetCalculatedValue } from "@open-office/schema/api";
 import type { SemanticCommandInput } from "@open-office/sdk";
 import {
+  cellRef,
   clearCellCommand,
+  clearRangeCommand,
+  columnToLetters,
+  projectClipboardRange,
+  pasteRangeCommand,
   formatRangeCommand,
   mergeCellsCommand,
   setCellCommand,
@@ -33,12 +44,16 @@ export function resolveCellScalar(
 export function computeSelectionStats(
   cellsByKey: ReadonlyMap<string, CellModel>,
   valuesByKey: ReadonlyMap<string, SpreadsheetCalculatedValue>,
-  range: GridRange | null,
+  selection: GridRange | readonly GridRange[] | null,
+  readable?: (row: number, column: number) => boolean,
+  missingFormula?: (row: number, column: number) => void,
 ): SelectionStats {
-  if (!range) {
+  if (!selection) {
     return { count: 0, numericCount: 0, sum: 0, average: 0, min: 0, max: 0 };
   }
-  const area = (range.endRow - range.startRow + 1) * (range.endColumn - range.startColumn + 1);
+  const areas = "startRow" in selection ? [selection] : selection;
+  const size = areas.reduce((n, r) => n + (r.endRow - r.startRow + 1) * (r.endColumn - r.startColumn + 1), 0);
+  const seen = areas.length > 1 && size <= 5000 ? new Set<string>() : undefined;
   let count = 0;
   let numericCount = 0;
   let sum = 0;
@@ -47,7 +62,16 @@ export function computeSelectionStats(
 
   const inspect = (row: number, column: number) => {
     const key = `${row}:${column}`;
-    const raw = resolveCellScalar(cellsByKey.get(key), valuesByKey.get(key));
+    if (seen?.has(key) || (readable && !readable(row, column))) return;
+    seen?.add(key);
+    const calculated = valuesByKey.get(key);
+    if (!calculated && missingFormula && cellsByKey.get(key)?.formula) {
+      missingFormula(row, column);
+      return;
+    }
+    // An array spill can be a calculated value without a stored formula.
+    const raw = calculated ? calculated.type === "blank" || calculated.type === "error" ? null : calculated.value
+      : cellsByKey.get(key)?.value;
     if (raw === null || raw === undefined || raw === "") return;
     count += 1;
     if (typeof raw === "number" && Number.isFinite(raw)) {
@@ -58,20 +82,21 @@ export function computeSelectionStats(
     }
   };
 
-  if (area <= 5000) {
-    for (let r = range.startRow; r <= range.endRow; r += 1) {
-      for (let c = range.startColumn; c <= range.endColumn; c += 1) {
-        inspect(r, c);
+  if (size <= 5000) {
+    for (const area of areas) {
+      for (let r = area.startRow; r <= area.endRow; r++) {
+        for (let c = area.startColumn; c <= area.endColumn; c++) inspect(r, c);
       }
     }
   } else {
-    for (const cell of cellsByKey.values()) {
-      if (
-        cell.row >= range.startRow && cell.row <= range.endRow
-        && cell.column >= range.startColumn && cell.column <= range.endColumn
-      ) {
-        inspect(cell.row, cell.column);
-      }
+    // Visit each sparse coordinate at most once, including virtual results.
+    for (const { row, column } of cellsByKey.values()) {
+      if (areas.some(a => pointInRange(a, row, column))) inspect(row, column);
+    }
+    for (const key of valuesByKey.keys()) {
+      if (cellsByKey.has(key)) continue;
+      const [row, column] = key.split(":").map(Number);
+      if (areas.some(a => pointInRange(a, row, column))) inspect(row, column);
     }
   }
 
@@ -85,44 +110,194 @@ export function computeSelectionStats(
   };
 }
 
-function parseAutoScalar(text: string): unknown {
-  const trimmed = text.trim();
-  if (trimmed === "") return null;
-  if (/^[+-]?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-  if (trimmed === "TRUE") return true;
-  if (trimmed === "FALSE") return false;
-  return trimmed;
+function rangesIntersect(a: GridRange, b: GridRange): boolean {
+  return !(a.endRow < b.startRow || a.startRow > b.endRow || a.endColumn < b.startColumn || a.startColumn > b.endColumn);
 }
 
-/** 分列（Text to Columns）：按分隔符把单列文本拆分到右侧相邻列。 */
-export function buildSplitColumnCommands(
-  sheetId: string,
-  cellsByKey: ReadonlyMap<string, CellModel>,
-  range: GridRange,
-  delimiter: string,
-): { commands: SemanticCommandInput[]; maxParts: number } {
-  const commands: SemanticCommandInput[] = [];
-  let maxParts = 0;
-  const effectiveDelimiter = delimiter === "\\t" ? "\t" : delimiter;
-  if (!effectiveDelimiter) return { commands, maxParts };
+function sameRange(a: GridRange, b: GridRange): boolean {
+  return a.startRow === b.startRow && a.endRow === b.endRow
+    && a.startColumn === b.startColumn && a.endColumn === b.endColumn;
+}
 
-  for (let row = range.startRow; row <= range.endRow; row += 1) {
-    const cell = cellsByKey.get(`${row}:${range.startColumn}`);
-    const text = cell?.value == null ? "" : String(cell.value);
-    if (!text) continue;
-    const parts = text.split(effectiveDelimiter);
-    if (parts.length <= 1) continue;
-    maxParts = Math.max(maxParts, parts.length);
-    for (let i = 0; i < parts.length; i += 1) {
-      const value = parseAutoScalar(parts[i]);
-      if (value === null) commands.push(clearCellCommand(sheetId, row, range.startColumn + i));
-      else commands.push(setCellCommand(sheetId, row, range.startColumn + i, value));
+function pointInRange(r: GridRange, row: number, column: number): boolean {
+  return r.startRow <= row && row <= r.endRow && r.startColumn <= column && column <= r.endColumn;
+}
+
+function isPopulatedCell(cell: CellModel): boolean {
+  return (cell.value !== null && cell.value !== undefined && cell.value !== "")
+    || Boolean(cell.formula)
+    || Object.keys(cell.attrs).length > 0;
+}
+
+/**
+ * Resolves the target range for Duplicates operations (`高亮重复项`, `删除重复项`,
+ * `拒绝录入重复项`). Multi-cell selections are returned verbatim; a single cell
+ * inside an active AutoFilter or contiguous data table auto-expands just like
+ * `sortScope`.
+ */
+export function resolveDuplicatesScope(
+  selection: GridRange,
+  cells: readonly CellModel[] | ReadonlyMap<string, CellModel>,
+  autoFilterRange?: GridRange | null,
+): GridRange {
+  const isSingleCell = selection.startRow === selection.endRow && selection.startColumn === selection.endColumn;
+  if (!isSingleCell) return selection;
+
+  const anchorRow = selection.startRow;
+  const anchorCol = selection.startColumn;
+  if (autoFilterRange && pointInRange(autoFilterRange, anchorRow, anchorCol)) {
+    return autoFilterRange;
+  }
+
+  const allCells: readonly CellModel[] = Array.isArray(cells)
+    ? cells
+    : [...(cells as ReadonlyMap<string, CellModel>).values()];
+  let points = allCells
+    .filter(isPopulatedCell)
+    .map((c) => ({ row: c.row, column: c.column }));
+  if (!points.some((p) => p.row === anchorRow && p.column === anchorCol)) {
+    return selection;
+  }
+
+  for (let pass = 0; pass < 32; pass += 1) {
+    const rows = new Set<number>();
+    const cols = new Set<number>();
+    for (const p of points) {
+      rows.add(p.row);
+      cols.add(p.column);
+    }
+    let startRow = anchorRow;
+    let endRow = anchorRow;
+    let startColumn = anchorCol;
+    let endColumn = anchorCol;
+    while (rows.has(startRow - 1)) startRow -= 1;
+    while (rows.has(endRow + 1)) endRow += 1;
+    while (cols.has(startColumn - 1)) startColumn -= 1;
+    while (cols.has(endColumn + 1)) endColumn += 1;
+    const area: GridRange = { startRow, endRow, startColumn, endColumn };
+    const next = points.filter((p) => pointInRange(area, p.row, p.column));
+    if (next.length === points.length) return area;
+    points = next;
+  }
+  return selection;
+}
+
+const DUPLICATE_HIGHLIGHT_STYLE: CellStyle = {
+  numberFormat: null,
+  font: { family: null, size: null, bold: true, italic: false, strikethrough: false, underline: false, color: "#cf1322" },
+  fill: { foreground: null, background: "#fff1f0" },
+  alignment: null,
+  borders: null,
+};
+
+function isDuplicateHighlightRule(rule: ConditionalFormatRule): boolean {
+  if (rule.id.startsWith("cf-dup-")) return true;
+  if (rule.predicate.type !== "formula") return false;
+  return /^=\s*COUNTIF\s*\([^)]+\)\s*>\s*1\s*$/i.test(rule.predicate.value.trim());
+}
+
+/**
+ * Builds a conditional format rule (`cf-dup-<ts>`) using `=COUNTIF($A$1:$B$10,A1)>1`
+ * with warm red highlight styling. Reuses an existing `cf-dup-*` id on the exact
+ * same range to avoid duplicate stacked rules.
+ */
+export function buildHighlightDuplicatesRule(
+  _sheetId: string,
+  range: GridRange,
+  existingRules: readonly ConditionalFormatRule[],
+  now = Date.now(),
+  source: "conditional" | "data" = "data",
+): ConditionalFormatRule {
+  const existing = existingRules.find((rule) => isDuplicateHighlightRule(rule) && sameRange(rule.range, range));
+  const usedIds = new Set(existingRules.map((r) => r.id));
+  let id = existing?.id ?? `cf-dup-${now}`;
+  if (!existing) {
+    let suffix = 1;
+    while (usedIds.has(id)) {
+      id = `cf-dup-${now}-${suffix++}`;
     }
   }
-  return { commands, maxParts };
+  const topLeft = cellRef(range.startRow, range.startColumn);
+  const absRange = `$${columnToLetters(range.startColumn)}$${range.startRow + 1}:$${columnToLetters(range.endColumn)}$${range.endRow + 1}`;
+  return {
+    id,
+    range,
+    predicate: { type: "formula", value: `=COUNTIF(${absRange},${topLeft})>1` },
+    style: source === "data" ? DUPLICATE_HIGHLIGHT_STYLE : {
+      ...DUPLICATE_HIGHLIGHT_STYLE,
+      font: { ...DUPLICATE_HIGHLIGHT_STYLE.font!, color: "#d25f00" },
+      fill: { foreground: null, background: "#fff7e8" },
+    },
+  };
 }
 
-/** 删除重复项：按指定列组合识别重复行，保留首次出现的行并紧凑上移去重结果。 */
+/**
+ * Finds duplicate-highlight conditional format rule IDs (`cf-dup-*` or
+ * `=COUNTIF(...)>1`) intersecting `selection`, or all such rules on the sheet
+ * when none intersect `selection`.
+ */
+export function findDuplicateHighlightRuleIds(
+  rules: readonly ConditionalFormatRule[],
+  selection: GridRange | readonly GridRange[],
+): string[] {
+  const dupRules = rules.filter(isDuplicateHighlightRule);
+  if (!dupRules.length) return [];
+  const areas = "startRow" in selection ? [selection] : selection;
+  const intersecting = dupRules.filter((rule) => areas.some(area => rangesIntersect(rule.range, area)));
+  return (areas.length !== 1 || intersecting.length ? intersecting : dupRules).map((rule) => rule.id);
+}
+
+function isRejectDuplicatesRule(rule: DataValidationRule): boolean {
+  return rule.kind.type === "unique" || rule.id.startsWith("dv-unique-");
+}
+
+/**
+ * Builds a blocking `unique` DataValidationRule (`dv-unique-<ts>`) to reject
+ * duplicate entries in `range`. Emits the unit variant `{ type: "unique" }`
+ * with no `.value` property.
+ */
+export function buildRejectDuplicatesRule(
+  range: GridRange,
+  existingRules: readonly DataValidationRule[],
+  now = Date.now(),
+): DataValidationRule {
+  const existing = existingRules.find((rule) => isRejectDuplicatesRule(rule) && sameRange(rule.range, range));
+  const usedIds = new Set(existingRules.map((r) => r.id));
+  let id = existing?.id ?? `dv-unique-${now}`;
+  if (!existing) {
+    let suffix = 1;
+    while (usedIds.has(id)) {
+      id = `dv-unique-${now}-${suffix++}`;
+    }
+  }
+  return {
+    id,
+    range,
+    kind: { type: "unique" },
+    allowBlank: true,
+    warningOnly: false,
+    errorMessage: "该区域不允许录入重复项",
+  };
+}
+
+/**
+ * Finds reject-duplicates validation rule IDs (`kind.type === "unique"` or
+ * `dv-unique-*`) intersecting `selection`, or all such rules on the sheet when
+ * none intersect `selection`.
+ */
+export function findRejectDuplicatesRuleIds(
+  rules: readonly DataValidationRule[],
+  selection: GridRange | readonly GridRange[],
+): string[] {
+  const uniqueRules = rules.filter(isRejectDuplicatesRule);
+  if (!uniqueRules.length) return [];
+  const areas = "startRow" in selection ? [selection] : selection;
+  const intersecting = uniqueRules.filter((rule) => areas.some(area => rangesIntersect(rule.range, area)));
+  return (areas.length !== 1 || intersecting.length ? intersecting : uniqueRules).map((rule) => rule.id);
+}
+
+/** Group by computed keys. Use the original row numbers for both the
+ * confirmation and the movement plan, even when keeping the last occurrence. */
 export function buildRemoveDuplicatesCommands(
   sheetId: string,
   cellsByKey: ReadonlyMap<string, CellModel>,
@@ -130,59 +305,58 @@ export function buildRemoveDuplicatesCommands(
   range: GridRange,
   keyColumns: readonly number[],
   hasHeader: boolean,
-): { commands: SemanticCommandInput[]; removedCount: number } {
+  options = { keepLast: false, ignoreCase: false, trim: true },
+) {
   const startRow = hasHeader ? range.startRow + 1 : range.startRow;
-  if (startRow > range.endRow || keyColumns.length === 0) {
-    return { commands: [], removedCount: 0 };
-  }
-
-  const seen = new Set<string>();
-  const keptRows: Array<Array<{ value: unknown; formula: string | null }>> = [];
-  let removedCount = 0;
-
-  for (let r = startRow; r <= range.endRow; r += 1) {
-    const keyParts = keyColumns.map((col) => {
-      const val = resolveCellScalar(cellsByKey.get(`${r}:${col}`), valuesByKey.get(`${r}:${col}`));
-      return val === null || val === undefined ? "" : String(val).trim();
-    });
-    const isRowEmpty = keyParts.every((p) => p === "");
-    const signature = keyParts.join("\u001f");
-    if (!isRowEmpty && seen.has(signature)) {
-      removedCount += 1;
-      continue;
-    }
-    if (!isRowEmpty) seen.add(signature);
-    const rowData: Array<{ value: unknown; formula: string | null }> = [];
-    for (let c = range.startColumn; c <= range.endColumn; c += 1) {
-      const cell = cellsByKey.get(`${r}:${c}`);
-      rowData.push({ value: cell?.value ?? null, formula: cell?.formula ?? null });
-    }
-    keptRows.push(rowData);
-  }
-
-  if (removedCount === 0) return { commands: [], removedCount: 0 };
-
+  const groups = new Map<string,number[]>();
   const commands: SemanticCommandInput[] = [];
-  for (let offset = 0; offset <= range.endRow - startRow; offset += 1) {
-    const targetRow = startRow + offset;
-    const rowData = keptRows[offset];
-    for (let colOffset = 0; colOffset <= range.endColumn - range.startColumn; colOffset += 1) {
-      const col = range.startColumn + colOffset;
-      if (!rowData) {
-        commands.push(clearCellCommand(sheetId, targetRow, col));
-      } else {
-        const entry = rowData[colOffset];
-        if (entry.formula) {
-          commands.push(setCellFormulaCommand(sheetId, targetRow, col, entry.formula));
-        } else if (entry.value === null || entry.value === undefined || entry.value === "") {
-          commands.push(clearCellCommand(sheetId, targetRow, col));
-        } else {
-          commands.push(setCellCommand(sheetId, targetRow, col, entry.value));
-        }
-      }
-    }
+  const duplicates: { kept: number; removed: number }[] = [];
+  const width = range.endColumn - range.startColumn + 1;
+  if (width * (range.endRow-startRow+1)>100_000) throw Error("一次最多处理 100,000 格，请缩小选区。");
+  for (const [key,value] of valuesByKey) {
+    const [row,col] = key.split(":").map(Number);
+    if (row<startRow || row>range.endRow || col<range.startColumn || col>range.endColumn) continue;
+    const source = cellsByKey.get(key);
+    if (!source?.formula && source?.value == null && value.type !== "blank") throw Error("选区内有公式展开结果，无法移动。");
   }
-  return { commands, removedCount };
+  if (keyColumns.length) for (let row=startRow; row<=range.endRow; row++) {
+    const parts = keyColumns.map(column=>{
+      const key=row+":"+column;
+      const cell=cellsByKey.get(key), result=valuesByKey.get(key);
+      if (cell?.formula && (!result || result.type==="error")) throw Error("第 "+(row+1)+" 行公式结果不可用，请先核对公式。");
+      const text=String(resolveCellScalar(cell,result) ?? "");
+      const normalized=options.trim ? text.trim() : text;
+      return options.ignoreCase ? normalized.toLowerCase() : normalized;
+    });
+    if (parts.every(part=>!part)) continue;
+    const key=JSON.stringify(parts);
+    const group=groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key,[row]);
+  }
+  for (const rows of groups.values()) {
+    if (rows.length<2) continue;
+    const kept=options.keepLast ? rows[rows.length-1] : rows[0];
+    for (const removed of rows) if (removed!==kept) duplicates.push({kept,removed});
+  }
+  duplicates.sort((a,b)=>a.removed-b.removed);
+  const removedCount=duplicates.length;
+  if (!removedCount) return {commands,removedCount,duplicates};
+
+  // Contiguous source runs have the same translation offset. The canonical
+  // paste command moves relative references, formatting and links together.
+  let target=duplicates[0].removed;
+  for (let index=0; index<removedCount; index++) {
+    const from=duplicates[index].removed+1;
+    const to=(duplicates[index+1]?.removed ?? range.endRow+1)-1;
+    if (from>to) continue;
+    const projection=projectClipboardRange({...range,startRow:from,endRow:to},
+      (r,c)=>cellsByKey.get(r+":"+c) ?? null);
+    commands.push(pasteRangeCommand(sheetId,target,range.startColumn,projection));
+    target+=projection.rowCount;
+  }
+  commands.push(clearRangeCommand(sheetId,{...range,startRow:target},"all"));
+  return {commands,removedCount,duplicates};
 }
 
 /** 合并相同单元格：将选区每列中连续相同非空值纵向合并。 */
@@ -198,34 +372,32 @@ export function buildMergeIdenticalCommands(
       || candidate.endColumn < m.startColumn || candidate.startColumn > m.endColumn));
 
   const commands: SemanticCommandInput[] = [];
-  for (let col = range.startColumn; col <= range.endColumn; col += 1) {
-    let runStart = range.startRow;
-    let runValue: string | null = null;
-    const flush = (runEnd: number) => {
-      if (runValue !== null && runEnd > runStart) {
-        const candidate: GridRange = {
-          startRow: runStart,
-          endRow: runEnd,
-          startColumn: col,
-          endColumn: col,
-        };
-        if (!overlapsExisting(candidate)) {
-          commands.push(mergeCellsCommand(sheetId, candidate));
-        }
-      }
-    };
-    for (let row = range.startRow; row <= range.endRow; row += 1) {
-      const raw = resolveCellScalar(cellsByKey.get(`${row}:${col}`), valuesByKey.get(`${row}:${col}`));
-      const text = raw === null || raw === undefined || raw === "" ? null : String(raw);
-      if (text !== null && text === runValue) {
-        continue;
-      }
-      flush(row - 1);
-      runStart = row;
-      runValue = text;
+  // Full-column and full-sheet selections can span billions of empty coordinates.
+  // Only stored cells can participate in a merge. A missing row breaks a run.
+  const cells = Array.from(cellsByKey.values())
+    .filter(cell => pointInRange(range, cell.row, cell.column))
+    .sort((a, b) => a.column - b.column || a.row - b.row);
+  let run: GridRange | undefined;
+  let value: string | undefined;
+  const flush = () => {
+    if (run && run.endRow > run.startRow && !overlapsExisting(run)) {
+      commands.push(mergeCellsCommand(sheetId, run));
     }
-    flush(range.endRow);
+  };
+  for (const cell of cells) {
+    const { row, column } = cell;
+    const raw = resolveCellScalar(cell, valuesByKey.get(`${row}:${column}`));
+    if (raw == null || raw === "") continue;
+    const text = String(raw);
+    if (run && column === run.startColumn && row === run.endRow + 1 && text === value) {
+      run.endRow = row;
+    } else {
+      flush();
+      run = { startRow: row, endRow: row, startColumn: column, endColumn: column };
+      value = text;
+    }
   }
+  flush();
   return commands;
 }
 

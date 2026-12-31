@@ -1,0 +1,32 @@
+.ss-people { position: relative; flex: none; font-size: 12px; }
+.ss-people button { display: flex; align-items: center; border: 0; color: inherit; background: transparent; cursor: pointer; border-radius: 7px; }
+.ss-people button:hover:not(:disabled), .ss-people__toggle[aria-expanded=true] { background: var(--oo-color-surface-hover); }
+.ss-people button:disabled { cursor: default; }
+.ss-people__toggle { white-space: nowrap; padding: 3px 7px; font: inherit; }
+.ss-people__avatar { display: grid; place-items: center; box-sizing: border-box; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--oo-color-surface); font: 600 12px/1 system-ui; color: white; }
+.ss-people__toggle .ss-people__avatar + .ss-people__avatar { margin-left: -7px; }
+.ss-people__toggle > span:last-child { margin-left: 4px; }
+.ss-people__list {
+  position: absolute; z-index: 120; top: calc(100% + 6px); right: 0; width: min(276px, 85vw);
+  overflow: auto; max-height: min(375px, 72vh); padding: 8px; background: var(--oo-color-surface-raised, var(--oo-color-surface));
+  border: 1px solid var(--oo-color-border); box-shadow: var(--oo-shadow-popover); border-radius: 10px;
+}
+.ss-people__list > strong, .ss-people__list > small { display: block; padding: 7px; }
+.ss-people__list button { width: 100%; gap: 8px; padding: 8px; text-align: left; font-size: 13px; }
+.ss-people__list button span:nth-child(2) { flex: 1; min-width: 0; }
+.ss-people__list b, .ss-people__list small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ss-people__list small, .ss-people__list em { font: 12px/1.6 system-ui; color: var(--oo-color-text-muted); }
+.ss-peer-range { pointer-events: none; box-sizing: border-box; position: absolute; z-index: 6; border: 2px solid currentColor; }
+.ss-peer-range.is-editing { border-style: dashed; }
+.ss-peer-range span { display: block; position: absolute; bottom: 100%; left: -2px; box-sizing: border-box; border-radius: 4px 4px 0 0; padding: 2px 6px; color: white; font: 500 11px/15px system-ui; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-peer-range.is-first span { top: 0; bottom: auto; border-radius: 0 0 4px 4px; }
+/* Leave the outline visible while freeing the cells beneath idle names. */
+.ss-peer-range:not(.is-editing) span { animation: ss-peer-hide 160ms 2.4s forwards; }
+@keyframes ss-peer-hide { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .ss-peer-range:not(.is-editing) span { animation-duration: 0s; }
+}
+@media(max-width: 800px) {
+  .ss-people__toggle > span:last-child, .ss-people__toggle .ss-people__avatar + .ss-people__avatar { display: none; }
+  .ss-people__list { position: fixed; right: 8px; top: 46px; }
+}

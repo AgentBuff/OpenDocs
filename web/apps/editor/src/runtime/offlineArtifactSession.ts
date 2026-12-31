@@ -1,7 +1,8 @@
+import { isVersionConflict } from "@open-office/sdk";
 import { isDirectoryExpiry } from "./directoryAccess.js";
-import { parseSnapshot, type ArtifactCommandEnvelope, type ArtifactKind, type SnapshotEnvelope } from "@open-office/schema/artifact";
+import { CURRENT_SCHEMA_VERSION, parseSnapshot, type ArtifactCommandEnvelope, type ArtifactKind, type SnapshotEnvelope } from "@open-office/schema/artifact";
 import { completeSelection, type ConflictChoice } from "./conflictChoice.js";
-import { api } from "../api.js";
+import { api, ApiRequestError } from "../api.js";
 
 export interface OfflineCommand { typeId: string; payload: Record<string, unknown>; commandId?: string }
 export interface OfflineConflict { target: string; local: unknown; remote: unknown }
@@ -10,6 +11,8 @@ export interface OfflineArtifactState {
   committedSnapshot: SnapshotEnvelope | null;
   loading: boolean;
   saving: boolean;
+  /** Local changes already applied and queued. New cell input can be serialized behind them. */
+  syncingLocalEdits?: boolean;
   offline: boolean;
   pendingCount: number;
   error: string | null;
@@ -33,7 +36,7 @@ export interface OfflineArtifactOptions {
   independentTarget?: (base: SnapshotEnvelope, remote: SnapshotEnvelope, commands: readonly OfflineCommand[]) => string | undefined;
   transport?: {
     readSnapshot: (id: string) => Promise<SnapshotEnvelope>;
-    submit: (id: string, envelope: ArtifactCommandEnvelope) => Promise<{ revision: number; canUndo?: boolean; canRedo?: boolean }>;
+    submit: (id: string, envelope: ArtifactCommandEnvelope, mentions?: readonly string[]) => Promise<{ revision: number; canUndo?: boolean; canRedo?: boolean }>;
     history?: (id: string) => Promise<{ canUndo: boolean; canRedo: boolean }>;
   };
   /** Permission-filtered sessions must never load or create local copies. */
@@ -43,6 +46,7 @@ export interface OfflineArtifactOptions {
 }
 interface QueuedIntent { envelope: ArtifactCommandEnvelope; attempted: boolean }
 interface StoredArtifact { version: 1; base: SnapshotEnvelope; pending: QueuedIntent[]; redo: QueuedIntent[]; history?: ArtifactCommandEnvelope }
+const MAX_SHARED_CELL_RETRIES = 8;
 const PREFIX = "open-office:offline-artifact:v1:";
 const CACHE = "open-office:offline-snapshot:v1:";
 const randomId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -96,7 +100,7 @@ export class OfflineArtifactSession {
   readState = (): OfflineArtifactState => this.state;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(patch: Partial<OfflineArtifactState>) {
-    this.state = { ...this.state, ...patch, pendingCount: this.pending.length + (this.historyIntent ? 1 : 0), canUndoPending: this.pending.at(-1)?.attempted === false, canRedoPending: this.redo.length > 0 };
+    this.state = { ...this.state, ...(patch.saving !== undefined && {syncingLocalEdits:false}), ...patch, pendingCount: this.pending.length + (this.historyIntent ? 1 : 0), canUndoPending: this.pending.at(-1)?.attempted === false, canRedoPending: this.redo.length > 0 };
     if (!this.disposed) this.listeners.forEach(listener => listener());
   }
   private serial<T>(operation: () => Promise<T>): Promise<T> {
@@ -106,6 +110,23 @@ export class OfflineArtifactSession {
   }
   private active(lifecycle: number): boolean { return !this.disposed && lifecycle === this.lifecycle; }
   private key(owner = this.state.ownerId) { return `${PREFIX}${encodeURIComponent(this.options.artifactId)}:${encodeURIComponent(owner)}`; }
+  // A protected read can itself race another commit between loading the
+  // document and validating the projection. Repeat only that read. In
+  // particular an acknowledged write must never be sent again here.
+  private async readSnapshot(lifecycle: number): Promise<SnapshotEnvelope> {
+    for (let retry = 0; ; retry++) {
+      try {
+        return this.checked(await this.transport.readSnapshot(this.options.artifactId));
+      } catch (error) {
+        const conflict = isVersionConflict(error) ||
+          (error instanceof ApiRequestError && error.status === 409 && error.code === "version_conflict");
+        if (!this.options.onlineOnly || !conflict || retry >= 5 || !this.active(lifecycle)) throw error;
+        const delay = (15 + Math.random() * 25) * 2 ** retry;
+        await new Promise<void>(resolve => setTimeout(resolve, delay));
+        if (!this.active(lifecycle)) throw error;
+      }
+    }
+  }
   private checked(snapshot: SnapshotEnvelope): SnapshotEnvelope {
     const parsed = parseSnapshot(snapshot);
     if (parsed.artifact.artifactId !== this.options.artifactId || parsed.artifact.kind !== this.options.kind) throw new Error("离线快照与当前文件不匹配");
@@ -116,6 +137,15 @@ export class OfflineArtifactSession {
     if (!raw) return null;
     const value = JSON.parse(raw) as StoredArtifact;
     if (value.version !== 1 || !Array.isArray(value.pending) || !Array.isArray(value.redo)) throw new Error("离线恢复记录无效，原始数据已保留");
+    // A synchronized base is disposable. Older drafts must be upgraded separately,
+    // never replayed against a newly fetched revision or overwritten on reconnect.
+    const version = value.base?.artifact?.schemaVersion;
+    if (typeof version === "number" && version > 0 && version < CURRENT_SCHEMA_VERSION) {
+      const prefix = "open-office:input-draft:v1:" + encodeURIComponent(this.options.artifactId) + ":" + encodeURIComponent(owner) + ":";
+      const hasInput = Array.from({length:this.storage!.length}, (_,i)=>this.storage!.key(i)).some(key=>key?.startsWith(prefix));
+      if (!value.pending.length && !value.redo.length && !value.history && !hasInput) return null;
+      throw new Error("存在旧版离线草稿，请关闭编辑页后在本站 /upgrade-drafts.html 升级。原始草稿已保留。");
+    }
     value.base = this.checked(value.base);
     const ids = new Set<string>();
     for (const [index, intent] of value.pending.entries()) {
@@ -135,9 +165,9 @@ export class OfflineArtifactSession {
   }
   private persist(base = this.state.committedSnapshot, pending = this.pending, redo = this.redo): boolean {
     if (this.options.onlineOnly) return false;
-    if (!base || this.disposed) return false;
+    if (!base || this.disposed || this.unreadable) return false;
     try {
-      if (!this.storage || this.unreadable) throw new Error("local storage unavailable");
+      if (!this.storage) throw new Error("local storage unavailable");
       // One atomic record prevents a manifest from referring to a partially-written base.
       this.storage.setItem(this.key(), JSON.stringify({ version: 1, base, pending, redo, ...(this.historyIntent ? { history: this.historyIntent } : {}) } satisfies StoredArtifact));
       // The owner record is the atomic durable source. A secondary cache failure cannot reject an accepted intent.
@@ -194,7 +224,7 @@ export class OfflineArtifactSession {
       this.publish({ loading: true, error: null });
       if (this.options.onlineOnly) {
         try {
-          const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+          const snapshot = await this.readSnapshot(lifecycle);
           if (!this.active(lifecycle)) return null;
           this.publish({ snapshot, committedSnapshot: snapshot, loading: false, offline: false, error: null });
           return snapshot;
@@ -210,7 +240,7 @@ export class OfflineArtifactSession {
       let remote: SnapshotEnvelope | null = null;
       let offline = false;
       try {
-        remote = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+        remote = await this.readSnapshot(lifecycle);
         if (!this.active(lifecycle)) return null;
         this.latest = remote;
       }
@@ -252,7 +282,40 @@ export class OfflineArtifactSession {
     }
     return snapshot;
   }
-  async submit(commands: readonly OfflineCommand[], origin: "local" | "undo" | "redo" = "local", expectedSnapshot?: SnapshotEnvelope["artifact"]): Promise<boolean> {
+  // Shared workbooks cannot use the durable offline queue. A concurrent
+  // commit to another cell can still be reconciled against a filtered read.
+  private async submitOnline(before: SnapshotEnvelope, envelope: ArtifactCommandEnvelope, lifecycle: number) {
+    const id = this.options.artifactId;
+    const commands = commandInputs(envelope);
+    let attempt = envelope;
+    for (let retries = 0; this.active(lifecycle); retries++) {
+      try {
+        await this.transport.submit(id, attempt);
+        return;
+      } catch (error) {
+        if (!this.active(lifecycle) || retries >= MAX_SHARED_CELL_RETRIES || !isVersionConflict(error) || !this.options.independentTarget) throw error;
+        // A burst of simultaneous submissions can otherwise all re-read the
+        // same revision and collide again. Delay before the filtered read, not
+        // between checking the target and submitting the reviewed revision.
+        if (retries > 0) {
+          const windowMs = Math.min(720, 60 * 2 ** (retries - 1));
+          await new Promise<void>(resolve => setTimeout(resolve, Math.random() * windowMs));
+          if (!this.active(lifecycle)) throw error;
+        }
+        const latest = await this.readSnapshot(lifecycle);
+        if (!this.active(lifecycle) || latest.artifact.revision <= attempt.baseRevision ||
+            !this.options.independentTarget(before, latest, commands) || this.conflicts(before, latest, commands).length) throw error;
+        // Keep request identity. The server checks the new revision and the
+        // current owner/row permissions for each submission.
+        attempt = { ...envelope, baseRevision: latest.artifact.revision };
+      }
+    }
+  }
+  async submit(commands: readonly OfflineCommand[], origin: "local" | "undo" | "redo" = "local", expectedSnapshot?: SnapshotEnvelope["artifact"], serverValidated = false, mentions?: readonly string[]): Promise<boolean> {
+    if (mentions?.length) {
+      if (this.options.kind !== "spreadsheet" || origin !== "local") return false;
+      serverValidated = true;
+    }
     if (origin !== "local") return this.submitHistory(origin);
     const lifecycle = this.lifecycle;
     const accepted = await this.serial(async () => {
@@ -268,13 +331,25 @@ export class OfflineArtifactSession {
       if (this.historyIntent) { this.publish({ error: "请先完成上一次撤销或重做的同步。" }); return false; }
       try {
         const envelope: ArtifactCommandEnvelope = { protocolVersion: 1, transactionId: randomId(), intentId: randomId(), artifactId: this.options.artifactId, actorId: this.options.actorId, baseRevision: before.artifact.revision, origin: "local", commands: commands.map(command => ({ ...command, commandId: command.commandId ?? randomId() })) };
-        if (this.options.onlineOnly) {
+        if (this.options.onlineOnly || serverValidated) {
+          // Coordinate protection and assignments live on the server. Do not
+          // queue an optimistic move that the local engine cannot authorize.
+          if (serverValidated && (!expectedSnapshot || this.pending.length || this.state.offline)) {
+            this.publish({ error: mentions?.length ? "请联网并等待表格同步后再发送提及提醒。" : "请联网并等待表格同步后再调整受保护的行列。" });
+            return false;
+          }
           this.publish({ saving: true, error: null });
           try {
-            await this.transport.submit(this.options.artifactId, envelope);
-            const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+            const ack = expectedSnapshot
+              ? await this.transport.submit(this.options.artifactId, envelope, mentions)
+              : await this.submitOnline(before, envelope, lifecycle);
             if (!this.active(lifecycle)) return false;
-            this.publish({ snapshot, committedSnapshot: snapshot, offline: false });
+            const snapshot = await this.readSnapshot(lifecycle);
+            if (!this.active(lifecycle)) return false;
+            if (serverValidated) this.redo = [];
+            this.publish({ snapshot, committedSnapshot: snapshot, offline: false,
+              ...(serverValidated && ack ? { canUndo: ack.canUndo ?? false, canRedo: ack.canRedo ?? false } : {}) });
+            if (serverValidated) this.persist();
             return true;
           } catch (reason) {
             if (this.active(lifecycle)) {
@@ -282,7 +357,7 @@ export class OfflineArtifactSession {
               this.publish({ error: denied ? "操作涉及受保护的区域，未保存任何更改。" : errorText(reason) });
               if (!denied) {
                 try {
-                  const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+                  const snapshot = await this.readSnapshot(lifecycle);
                   if (this.active(lifecycle)) this.publish({ snapshot, committedSnapshot: snapshot });
                 } catch { /* Keep the submit error until the next refresh. */ }
               }
@@ -339,7 +414,7 @@ export class OfflineArtifactSession {
           const head = this.pending[0];
           if (!head) return null;
           head.attempted = true;
-          this.persist(); this.publish({ saving: true, error: null });
+          this.persist(); this.publish({ saving: true, syncingLocalEdits: true, error: null });
           // Start the request in the same turn as its connectivity check and durable mark.
           return { head, response: this.transport.submit(this.options.artifactId, head.envelope) };
         });
@@ -360,14 +435,14 @@ export class OfflineArtifactSession {
         });
         if (!this.active(lifecycle)) return;
         // Reconcile newer remote work after an idempotent replay, even when the queue is empty.
-        const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+        const latest = await this.readSnapshot(lifecycle);
         if (!this.active(lifecycle)) return;
         await this.serial(async () => { await this.reconcile(latest, lifecycle); });
       } catch (reason) {
         if (!this.active(lifecycle)) return;
         if (statusOf(reason) === 409) {
           try {
-            const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+            const latest = await this.readSnapshot(lifecycle);
             if (!this.active(lifecycle)) return;
             const safe = await this.serial(async () => this.reconcile(latest, lifecycle));
             if (safe) continue;
@@ -432,7 +507,7 @@ export class OfflineArtifactSession {
       // The subsequent submit still carries If-Match to cover edits after this read.
       this.publish({ saving: true, error: null });
       try {
-        const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+        const latest = await this.readSnapshot(lifecycle);
         if (!this.active(lifecycle)) return;
         if (latest.artifact.revision !== this.latest.artifact.revision) {
           if (latest.artifact.revision < this.latest.artifact.revision) throw new Error("尚未读到最新版本，请稍后重试。");
@@ -497,7 +572,7 @@ export class OfflineArtifactSession {
       this.publish({ saving: true, error: null });
       const result = await this.transport.submit(this.options.artifactId, envelope);
       if (!this.active(lifecycle)) return false;
-      const snapshot = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+      const snapshot = await this.readSnapshot(lifecycle);
       if (!this.active(lifecycle)) return false;
       await this.serial(async () => {
         if (!this.active(lifecycle) || this.historyIntent !== envelope) return;
@@ -513,7 +588,7 @@ export class OfflineArtifactSession {
       if (statusOf(reason) === 409 || statusOf(reason) === 423) {
         // A rejected history request is definitive. Never apply it to a different remote history automatically.
         try {
-          const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId));
+          const latest = await this.readSnapshot(lifecycle);
           if (!this.active(lifecycle)) return false;
           await this.serial(async () => {
             if (!this.active(lifecycle)) return;
@@ -553,7 +628,7 @@ export class OfflineArtifactSession {
     const lifecycle = this.lifecycle;
     if (!this.active(lifecycle)) return;
     if (this.pending.length || this.historyIntent) { await this.retry(); return; }
-    try { const latest = this.checked(await this.transport.readSnapshot(this.options.artifactId)); await this.serial(async () => { await this.reconcile(latest, lifecycle); }); }
+    try { const latest = await this.readSnapshot(lifecycle); await this.serial(async () => { await this.reconcile(latest, lifecycle); }); }
     catch (reason) { if (this.active(lifecycle)) this.publish({ error: errorText(reason), offline: isOfflineTransportError(reason) }); }
   }
   exportDraft(): string { return JSON.stringify({ version: 1, base: this.state.committedSnapshot, pending: this.pending, redo: this.redo, history: this.historyIntent }, null, 2); }

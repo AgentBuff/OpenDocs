@@ -112,6 +112,8 @@ pub(super) async fn correlation(
                 count: 0,
                 band: None,
                 sorted: None,
+                splits: vec![],
+                joins: vec![],
                 transfer: Some(Transfer {
                     id: token.to_owned(),
                     pending: true,

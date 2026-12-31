@@ -1,7 +1,7 @@
 import { authFetch, getCurrentActorId } from "./auth/index.js";
 /** 后端 API 的客户端封装。 */
 
-import { parseCommitResult, parseSnapshot } from "@open-office/schema/artifact";
+import { parseCommitResult, parseSnapshot, parseFilter, parseConditionalIcon, type FilterSpec, type SortKey } from "@open-office/schema/artifact";
 import { DOCUMENT_HISTORY_TYPE_ID, MINDMAP_HISTORY_TYPE_ID } from "@open-office/schema/artifact";
 import { parseTransferRequest, parseFileSecurity, type FileSecurity, parseOwnershipPreview, type OwnershipPreview, parseSharingDirectory, type ScopeUpdate, parseInboxPage, parseSpaceId, parseSpaceDirectory, type SpaceAction, parseWorkspaceDirectory, parseWorkspaceFolder, ArtifactApiClient, parseArtifactMeta, parseCapabilityCatalog } from "@open-office/schema/api";
 import type { CloudSelection, ArtifactSearchQuery, EventRequest, ProjectionRequest } from "@open-office/schema/api";
@@ -140,7 +140,104 @@ export type DocumentProtectionUpdate = {
   password: string;
 };
 
+import type { SortCriterion } from "@open-office/spreadsheet-ui";
+
+export type PersonalSort = SortKey & { thenBy?: SortKey[]; criteria?: SortCriterion[] };
+export type PersonalSpec = FilterSpec & { sort?: PersonalSort };
+
+function parsePersonalSort(raw: unknown, {range}: FilterSpec): PersonalSort {
+  const invalid = () => new Error("个人排序条件无效");
+  function level(input: unknown): SortKey {
+    const {column,direction}=asRecord(input,"个人排序");
+    if (typeof column!=="number" || !Number.isSafeInteger(column) || column<range.startColumn ||
+        column>range.endColumn || (direction!=="ascending" && direction!=="descending")) throw invalid();
+    return {column,direction};
+  }
+  const sort: PersonalSort = level(raw);
+  const {thenBy,criteria}=asRecord(raw,"个人排序");
+  if (thenBy!==undefined) {
+    if (!Array.isArray(thenBy) || thenBy.length>=64) throw invalid();
+    sort.thenBy=thenBy.map(level);
+  }
+  if (criteria!==undefined) {
+    if (!Array.isArray(criteria) || criteria.length!==1+(sort.thenBy?.length??0)) throw invalid();
+    sort.criteria=criteria.map((item):SortCriterion=>{
+      const {type,color,values,icon}=asRecord(item,"个人排序依据");
+      if (type==="icon") return {type,icon:icon===null?null:parseConditionalIcon(icon)};
+      if (type==="pinyin" || type==="values") return {type};
+      if ((type==="fillColor" || type==="fontColor") && typeof color==="string" &&
+          new TextEncoder().encode(color).length<=96 && !/\p{Cc}/u.test(color)) return {type,color};
+      if (type==="custom" && Array.isArray(values) && values.length>0 && values.length<=256 &&
+          values.every(v=>typeof v==="string" && v.trim() && Array.from(v.trim()).length<=128 && !/[\r\n]/.test(v.trim())) &&
+          new Set(values.map(v=>v.trim())).size===values.length) return {type,values};
+      throw invalid();
+    });
+  }
+  const used = new Set<string>();
+  [sort,...sort.thenBy??[]].forEach(({column},i)=>{
+    const criterion=sort.criteria?.[i];
+    let id=column+":value";
+    if(criterion?.type==="icon") id=column+":icon:"+JSON.stringify(criterion.icon);
+    if (criterion && "color" in criterion) {
+      const raw=criterion.color.trim().toLowerCase();
+      const hex=/^#[a-f0-9]{3,4}$/.test(raw)?"#"+raw.slice(1).split("").map(d=>d+d).join(""):raw;
+      id=column+":"+criterion.type+":"+hex;
+    }
+    if (used.has(id)) throw invalid();
+    used.add(id);
+  });
+  return sort;
+}
+export type SavedFilterView = { name: string; version: string; spec: PersonalSpec | null };
+export type FilterViewChange =
+  | { type:"create"; name:string; spec:PersonalSpec }
+  | { type:"replace"; name:string; version:string; spec:PersonalSpec }
+  | { type:"rename"; name:string; version:string; to:string }
+  | { type:"remove"; name:string; version:string };
+
+export function parseFilterViews(value:unknown) {
+  const data=asRecord(value,"个人筛选视图");
+  if (!Array.isArray(data.views) || data.views.length>20 || typeof data.revision!=="number" ||
+      !Number.isSafeInteger(data.revision) || data.revision<1) throw Error("筛选视图版本无效");
+  const names=new Set<string>();
+  const views:SavedFilterView[]=data.views.map(item=>{
+    const view=asRecord(item,"个人筛选视图");
+    if (typeof view.name!=="string" || !view.name.trim() || names.has(view.name) ||
+        typeof view.version!=="string" || !view.version) throw Error("筛选视图名称或版本无效");
+    names.add(view.name);
+    const spec:PersonalSpec|null=view.spec===null ? null : parseFilter(view.spec,"个人筛选视图");
+    if (spec) {
+      const raw=asRecord(view.spec,"个人筛选视图").sort;
+      if (raw!==undefined) spec.sort=parsePersonalSort(raw,spec);
+      const scalar=(value:unknown)=>value===null || typeof value==="string" || typeof value==="boolean" || Number.isFinite(value);
+      if (spec.range.endRow>=1048576 || spec.range.endColumn>=16384 || spec.range.startRow>=spec.range.endRow ||
+          (!spec.columns.length && !spec.sort) || new Set(spec.columns.map(c=>c.column)).size!==spec.columns.length ||
+          spec.columns.some(({predicate:p,column})=>{
+            if (column<spec.range.startColumn || column>spec.range.endColumn) return true;
+            switch (p.type) {
+              case "values": return !p.value.length || !p.value.every(scalar);
+              case "isBlank": case "isNotBlank": case "between": return false;
+              case "contains": case "notContains": case "startsWith": case "endsWith": return !p.value.trim();
+              case "fillColor": case "fontColor": case "icon": return false;
+              default: return !scalar(p.value);
+            }
+          })) {
+        throw Error("筛选视图条件无效");
+      }
+    }
+    return {name:view.name,version:view.version,spec};
+  });
+  return {revision:data.revision,views};
+}
+
 export const api = {
+  filterViews: async (id:string,sheetId:string, change?:{expectedRevision:number; action:FilterViewChange}, signal?:AbortSignal)=>{
+    const url="/api/artifacts/"+encodeURIComponent(id)+"/spreadsheet-filter-views?"+new URLSearchParams({sheetId});
+    const response=await request<unknown>(url,{cache:"no-store",signal,...(change && {
+      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(change),
+    })});
+    return parseFilterViews(response);
+  },
   recordView: (id: string, visitId: string) =>
     request<void>(`/api/artifacts/${encodeURIComponent(id)}/views`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ visitId }),
@@ -192,6 +289,8 @@ export const api = {
   presence: (id: string) => typedArtifactApi.presentationPresence(id),
   updatePresence: (id: string, sessionId: string, update: Parameters<typeof typedArtifactApi.updatePresentationPresence>[2]) =>
     typedArtifactApi.updatePresentationPresence(id, sessionId, update),
+  updateSpreadsheetPresence: (id: string, sessionId: string, update: Parameters<typeof typedArtifactApi.updateSpreadsheetPresence>[2]) =>
+    typedArtifactApi.updateSpreadsheetPresence(id, sessionId, update),
   documentPresence: (id: string) => typedArtifactApi.documentPresence(id),
   updateDocumentPresence: (id: string, sessionId: string, update: Parameters<typeof typedArtifactApi.updateDocumentPresence>[2]) =>
     typedArtifactApi.updateDocumentPresence(id, sessionId, update),
@@ -208,9 +307,10 @@ export const api = {
     return { ...data, kind: asArtifactKind(data.kind, "access.kind"), security: parseFileSecurity(data.security) };
   },
   spreadsheetProtections: async (id: string, update?: { expectedRevision: number; expectedVersion: number; rules: SpreadsheetRule[] }
-    | { expectedRevision: number; expectedVersion: number; sheetId: string; column: number; enabled: boolean }) => {
+    | { expectedRevision: number; expectedVersion: number; sheetId: string; column: number; enabled: boolean; wholeRow?: boolean; publicHeader?: boolean; assignments?: RowAssignment[]; inputPolicy?: RowInputPolicy; maskRules?: PrivacyMask[] }) => {
     const data = await request<SpreadsheetPolicy>(`/api/artifacts/${encodeURIComponent(id)}/spreadsheet-protections`,
       update ? { method: "rules" in update ? "PUT" : "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(update) } : { cache: "no-store" });
+    if (data?.storageEncrypted !== undefined && typeof data.storageEncrypted !== "boolean") throw new Error("存储加密状态无效");
     if (data?.collectionSheetId !== undefined && typeof data.collectionSheetId !== "string") throw new Error("收集结果表无效");
     if (data?.privateColumns !== undefined && (!Array.isArray(data.privateColumns) || !data.privateColumns.every(validPrivateColumn))) throw new Error("隐私列配置无效");
     if (!Number.isSafeInteger(data?.version) || data.version < 0 || !Array.isArray(data.rules) || !data.rules.every(validSpreadsheetRule)) throw new Error("表格保护配置无效");
@@ -253,6 +353,15 @@ export const api = {
   setDocumentCollaborator: (id: string, user: string, role: "editor" | "viewer" | null) =>
     request<void>(`/api/artifacts/${encodeURIComponent(id)}/collaborators/${encodeURIComponent(user)}`, role
       ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }) } : { method: "DELETE" }),
+  spreadsheetMentionCandidates: async (id: string, target: {sheetId: string; row:number; column:number}) => {
+    const people = await request<{ id: string; name: string; department: string | null }[]>(
+      `/api/artifacts/${encodeURIComponent(id)}/spreadsheet-mention-candidates`, {
+        method:"POST", cache:"no-store", headers:{"content-type":"application/json"}, body:JSON.stringify(target),
+      });
+    if (!Array.isArray(people) || !people.every(p => typeof p?.id === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(p.id)
+        && typeof p.name === "string" && (p.department === null || typeof p.department === "string"))) throw new Error("成员信息无效");
+    return people;
+  },
   spreadsheetReviews: (id: string) => typedArtifactApi.spreadsheetReviews(id),
   createSpreadsheetReview: (...args: Parameters<typeof typedArtifactApi.createSpreadsheetReview>) =>
     typedArtifactApi.createSpreadsheetReview(...args),
@@ -358,8 +467,9 @@ export const api = {
     }).then(rememberMeta),
 
   /** 新的版本化 Artifact 快照入口；网络 JSON 先经过结构校验再交给业务层。 */
-  getArtifact: async (id: string) =>
-    parseSnapshot(await request<unknown>(`/api/artifacts/${id}/snapshot`)),
+  getArtifact: async (id: string, protectionVersion?: number) =>
+    parseSnapshot(await request<unknown>(`/api/artifacts/${id}/snapshot`, protectionVersion === undefined ? undefined :
+      { cache: "no-store", headers: { "x-spreadsheet-protection-version": String(protectionVersion) } })),
 
   getHistoryState: (id: string) =>
     request<DocumentHistoryState>(`/api/artifacts/${id}/history`),
@@ -440,15 +550,15 @@ export const api = {
       : `/api/artifacts/${id}/export/${format}`,
   exportWhiteboard: (id: string, format: "originalOrSvg" | "json" | "svg" | "html" | "pdf") => `/api/artifacts/${id}/export/${format}`,
 
-  submitTransaction: (id: string, transaction: ArtifactCommandEnvelope) =>
-    request<unknown>(`/api/artifacts/${id}/transactions`, {
+  submitTransaction: (id: string, transaction: ArtifactCommandEnvelope, mentions?: readonly string[]) =>
+    request<unknown>(`/api/artifacts/${id}/${mentions?.length ? "spreadsheet-mentions" : "transactions"}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "if-match": `"${transaction.baseRevision}"`,
         "x-transaction-id": transaction.transactionId,
       },
-      body: JSON.stringify(transaction),
+      body: JSON.stringify(mentions?.length ? { transaction, mentions } : transaction),
     }).then(parseDocumentCommitResult),
 
   /** Submit a server-authoritative undo/redo intent; no inverse document operation crosses HTTP. */
@@ -604,10 +714,37 @@ export interface SpreadsheetRule {
   defaultAccess: SpreadsheetAccess;
   members: Record<string, "view" | "edit">;
 }
-export interface PrivateColumn { sheetId: string; column: number; hiddenRows: number[] }
-export interface SpreadsheetPolicy { version: number; rules: SpreadsheetRule[]; privateColumns?: PrivateColumn[]; collectionSheetId?: string }
+export interface RowAssignment { row: number; userId: string }
+export interface PrivacyMask { column: number; kind: "mobile" | "identity" }
+export interface RowInputPolicy { allColumns: boolean; columns: number[]; paused: boolean }
+export interface PrivateColumn {
+  inputPolicy?: RowInputPolicy;
+  maskRules?: PrivacyMask[];
+  columnMoves?: Array<{at: number; count: number; insert: boolean}>;
+  axisRevision?: number; sheetId: string; column: number; wholeRow?: boolean; publicHeader?: boolean; hiddenRows: number[]; assignedRows?: number[]; assignments?: RowAssignment[] }
+export interface SpreadsheetPolicy { version: number; storageEncrypted?: boolean; rules: SpreadsheetRule[]; privateColumns?: PrivateColumn[]; collectionSheetId?: string }
 function validPrivateColumn(c: PrivateColumn) {
   return c && typeof c.sheetId === "string" && !!c.sheetId && Number.isSafeInteger(c.column) && c.column >= 0 && c.column < 16384
+    && (c.inputPolicy === undefined || (c.wholeRow && c.inputPolicy && typeof c.inputPolicy.paused === "boolean"
+      && Array.isArray(c.inputPolicy.columns) && c.inputPolicy.allColumns === (c.inputPolicy.columns.length === 0)
+      && c.inputPolicy.columns.length <= 16384 && c.inputPolicy.columns.every((n, i, cols) =>
+        Number.isInteger(n) && n >= 0 && n < 16384 && (!i || n > cols[i-1]))))
+    && (c.maskRules === undefined || (Array.isArray(c.maskRules) && c.maskRules.length > 0 && c.maskRules.length <= 16 &&
+      c.maskRules.every((m, i, rules) => m && (m.kind === "mobile" || m.kind === "identity") &&
+        Number.isSafeInteger(m.column) && m.column >= 0 && m.column < 16384 && (!i || m.column > rules[i-1].column) &&
+        (c.wholeRow || m.column === c.column))))
+    && (c.columnMoves === undefined || (c.axisRevision !== undefined && c.assignedRows !== undefined &&
+      Array.isArray(c.columnMoves) && c.columnMoves.length <= 32 && c.columnMoves.every(m => m &&
+        Number.isSafeInteger(m.at) && m.at >= 0 && m.at < 16384 && Number.isSafeInteger(m.count) &&
+        m.count > 0 && m.count <= 16384 && typeof m.insert === "boolean")))
+    && (c.axisRevision === undefined || (Number.isSafeInteger(c.axisRevision) && c.axisRevision > 0))
+    && (c.wholeRow === undefined || typeof c.wholeRow === "boolean")
+    && (c.publicHeader === undefined || (c.wholeRow && typeof c.publicHeader === "boolean"))
+    && (c.assignedRows === undefined || (c.wholeRow && c.assignments === undefined && Array.isArray(c.assignedRows)
+      && c.assignedRows.every((r, i, rows) => Number.isSafeInteger(r) && r >= (c.publicHeader ? 1 : 0) && r < 1048576 && (!i || r > rows[i - 1]))))
+    && (c.assignments === undefined || (c.wholeRow && Array.isArray(c.assignments)
+      && c.assignments.every((a, i, rows) => Number.isSafeInteger(a?.row) && a.row >= (c.publicHeader ? 1 : 0) && a.row < 1048576
+        && (!i || a.row > rows[i - 1].row) && typeof a.userId === "string" && !!a.userId)))
     && Array.isArray(c.hiddenRows) && c.hiddenRows.every((r, i) => Number.isSafeInteger(r) && r >= 0 && r <= 0xffffffff && (!i || r > c.hiddenRows[i - 1]));
 }
 function validSpreadsheetRule(rule: SpreadsheetRule) {

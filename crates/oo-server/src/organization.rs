@@ -189,14 +189,17 @@ pub async fn get(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Response, AppError> {
     authorize(&state, &user, &id, Role::Owner).await?;
+    let core = state.oidc.active_members(&headers, &user).await?;
     let mut tx = state.pool.begin().await?;
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=? AND owner_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=? AND owner_id=? AND tenant_id=?)",
     )
     .bind(&id)
     .bind(&user.id)
+    .bind(&user.tenant_id)
     .fetch_one(&mut *tx)
     .await?
     {
@@ -217,7 +220,7 @@ pub async fn get(
             FROM organization_memberships d LEFT JOIN artifact_organization_grants g
             ON g.artifact_id=? AND g.organization_id=d.organization_id AND g.department_id=d.department_id
             WHERE d.organization_id=? ORDER BY name,id").bind(&id).bind(&org.id).fetch_all(&mut *tx).await?;
-        let members = sqlx::query_as(
+        let mut members: Vec<Member> = sqlx::query_as(
             "SELECT user_id,display_name,department_id FROM organization_directory
             WHERE organization_id=? AND user_id<>? ORDER BY display_name,user_id",
         )
@@ -225,13 +228,28 @@ pub async fn get(
         .bind(&user.id)
         .fetch_all(&mut *tx)
         .await?;
+        if let Some(core) = core {
+            let active: HashSet<_> = core.into_iter().map(|m| m.user_id).collect();
+            members.retain(|m| active.contains(&m.user_id));
+        }
         (departments, members)
+    } else if let Some(core) = core {
+        let members = core
+            .into_iter()
+            .filter(|m| m.user_id != user.id)
+            .map(|m| Member {
+                display_name: m.display_name(),
+                user_id: m.user_id,
+                department_id: None,
+            })
+            .collect();
+        (vec![], members)
     } else {
         // Only explicit grants made by the current owner can populate recent contacts.
         let members=sqlx::query_as("SELECT c.user_id,c.user_id display_name,NULL department_id
             FROM artifact_collaborators c JOIN artifacts a ON a.id=c.artifact_id
-            WHERE a.owner_id=? GROUP BY c.user_id ORDER BY MAX(c.created_at) DESC,c.user_id LIMIT 100")
-            .bind(&user.id).fetch_all(&mut *tx).await?;
+            WHERE a.owner_id=? AND a.tenant_id=? GROUP BY c.user_id ORDER BY MAX(c.created_at) DESC,c.user_id LIMIT 100")
+            .bind(&user.id).bind(&user.tenant_id).fetch_all(&mut *tx).await?;
         (vec![], members)
     };
     tx.commit().await?;

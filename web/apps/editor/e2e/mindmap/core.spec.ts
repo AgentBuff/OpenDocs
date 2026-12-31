@@ -114,7 +114,7 @@ test.describe("Mindmap canonical editing", () => {
     }
 
     await page.goto("/");
-    await page.getByTitle("工作区设置与导入配置").filter({visible:true}).first().click();
+    await page.getByRole("button", { name: /^(工作区设置$|账号菜单，)/ }).click();
     await page.getByLabel("导入策略").click();
     await page.getByRole("option", { name: "兼容导入并报告降级" }).click();
     await page.locator('input[type="file"]').setInputFiles({ name: downloaded.suggestedFilename(), mimeType: "application/json", buffer: await readFile(downloadPath!) });
@@ -127,7 +127,7 @@ test.describe("Mindmap canonical editing", () => {
 
   test("strict browser import rejects a lossy FreeMind file before persistence", async ({ page }) => {
     await page.goto("/");
-    await page.getByTitle("工作区设置与导入配置").filter({visible:true}).first().click();
+    await page.getByRole("button", { name: /^(工作区设置$|账号菜单，)/ }).click();
     await page.getByLabel("导入策略").click();
     await page.getByRole("option", { name: "有损内容直接拒绝" }).click();
     await page.locator('input[type="file"]').setInputFiles(resolve(process.cwd(), "../fixtures/mindmap/freemind/basic.mm"));

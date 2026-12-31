@@ -1,0 +1,13 @@
+.ss-mentions {
+  position: fixed; z-index: 1200; width: min(290px, calc(100vw - 12px)); box-sizing: border-box;
+  background: var(--oo-color-surface-raised); color: var(--oo-color-text); font: 13px/1.5 system-ui,sans-serif;
+  border: 1px solid var(--oo-color-border); box-shadow: var(--oo-shadow-popover); border-radius: 10px; padding: 5px;
+}
+.ss-mentions [role=status] { padding: 5px 8px; font-size: 12px; color: var(--oo-color-text-muted); }
+.ss-mentions [role=listbox] { max-height: min(220px,35vh); overflow: auto; overscroll-behavior: contain; }
+.ss-mentions [role=option] { display: flex; gap: 8px; align-items: center; padding: 8px; cursor: pointer; border-radius: 5px; }
+.ss-mentions [role=option]:hover { background: var(--oo-color-surface-hover); }
+.ss-mentions [aria-selected=true] { background: var(--oo-color-accent-soft); color: var(--oo-color-accent); }
+.ss-mentions [role=option] > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-mentions span, .ss-mentions small { color: var(--oo-color-text-secondary); font-size: 12px; }
+.ss-mentions small { margin-left: auto; }

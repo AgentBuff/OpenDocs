@@ -248,11 +248,32 @@ pub async fn artifact_projection(
                     .sheets
                     .iter()
                     .map(|sheet| {
+                        // The structure projection omits cells. Preserve the extent of
+                        // the caller's visible sparse data without sending its payload.
+                        let mut metadata = sheet.metadata.clone();
+                        let mut rows = metadata.row_count.unwrap_or(0).max(metadata.freeze.rows);
+                        let mut columns = metadata.column_count.unwrap_or(0).max(metadata.freeze.columns);
+                        for layout in &metadata.column_layout {
+                            columns = columns.max(layout.column.saturating_add(1));
+                        }
+                        for layout in &metadata.row_layout {
+                            rows = rows.max(layout.row.saturating_add(1));
+                        }
+                        for cell in &sheet.cells {
+                            rows = rows.max(cell.row.saturating_add(1));
+                            columns = columns.max(cell.column.saturating_add(1));
+                        }
+                        if rows > 0 {
+                            metadata.row_count = Some(rows);
+                        }
+                        if columns > 0 {
+                            metadata.column_count = Some(columns);
+                        }
                         serde_json::json!({
                             "id": sheet.id,
                             "name": sheet.name,
                             "cells": [],
-                            "metadata": sheet.metadata,
+                            "metadata": metadata,
                         })
                     })
                     .collect::<Vec<_>>();

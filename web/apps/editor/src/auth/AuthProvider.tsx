@@ -15,6 +15,7 @@ import {
   type OidcPublicConfig,
 } from "./config.js";
 import { authFetch, AUTH_EXPIRED_EVENT, AUTH_REVOKED_EVENT } from "./fetch.js";
+import { canResumeDraft } from "./offlineOwner.js";
 import { isTokenExpired } from "./jwt.js";
 import {
   completeOidcCallback,
@@ -29,6 +30,7 @@ import {
   clearPkceTransaction,
   clearTokenSet,
   markLoggedOut,
+  loadActorSnapshot,
   loadTokenSet,
   wasExplicitlyLoggedOut,
   type AuthenticatedActor,
@@ -38,6 +40,7 @@ import "./auth.css";
 export type AuthStatus =
   | "loading"
   | "callback"
+  | "offline-owner"
   | "authenticated"
   | "unauthenticated"
   | "forbidden";
@@ -229,7 +232,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             beginAutoLogin(runtimeConfig);
           }
         }
-      } catch {
+      } catch (reason) {
+        if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
+        if (reason instanceof TypeError && await canResumeDraft()) {
+          if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
+          setActor(loadActorSnapshot());
+          setError(null);
+          setStatus("offline-owner");
+          return;
+        }
         if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
         clearTokenSet();
         setActor(null);
@@ -250,7 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Idle workspace and settings views have no document event stream. Enforce
   // the same revocation handling even when there are no edits or navigations.
   useEffect(() => {
-    if (status !== "authenticated") return;
+    if (status !== "authenticated" && status !== "offline-owner") return;
     const session = loadTokenSet()?.accessToken;
     let pending: AbortController | undefined;
     const check = async () => {
@@ -259,7 +270,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const timeout = window.setTimeout(() => pending?.abort(), 5000);
       try {
         const response = await authFetch("/api/auth/me", { cache: "no-store", signal: pending.signal });
-        await response.body?.cancel();
+        if (status === "offline-owner" && response.ok && session === loadTokenSet()?.accessToken && !pending.signal.aborted) {
+          const verified = await response.json() as AuthenticatedActor;
+          if (verified.userId === actor?.userId && verified.tenantId === actor?.tenantId &&
+              session === loadTokenSet()?.accessToken && !pending.signal.aborted) {
+            setActor(verified);
+            setStatus("authenticated");
+          }
+        } else await response.body?.cancel();
       } catch {
         // Local connectivity loss alone is not evidence of account revocation.
       } finally {
@@ -268,10 +286,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
     const interval = window.setInterval(check, 5000);
+    window.addEventListener("online", check);
     window.addEventListener("pageshow", check);
     window.addEventListener("focus", check);
     return () => {
       window.removeEventListener("focus", check);
+      window.removeEventListener("online", check);
       window.removeEventListener("pageshow", check);
       window.clearInterval(interval);
       pending?.abort();
@@ -324,7 +344,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider value={value}>
-      {status === "authenticated" ? (
+      {status === "authenticated" || status === "offline-owner" ? (
         children
       ) : status === "callback" ? (
         <OAuthCallbackScreen error={error} onRetryLogin={() => login("/")} />

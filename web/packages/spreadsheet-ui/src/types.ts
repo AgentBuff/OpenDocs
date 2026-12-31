@@ -1,4 +1,4 @@
-import type { GridRange, SheetLink, SheetMedia, SortDirection, PivotFields, SpreadsheetChart } from "@open-office/schema/artifact";
+import type { SheetColumnLayout, SpreadsheetNamedRange, GridRange, OutlineAxis, OutlineAxisTarget, CellLinkTarget, SheetLink, SheetMedia, SortDirection, PivotFields, SpreadsheetChart } from "@open-office/schema/artifact";
 
 /**
  * Typed Spreadsheet semantic command surface.
@@ -101,7 +101,14 @@ export interface SpreadsheetUnmergeCellsPayload {
   range: GridRange;
 }
 
+export type SortCriterion =
+  | { type: "values" | "pinyin" }
+  | { type: "custom"; values: string[] }
+  | { type: "fillColor" | "fontColor"; color: string }
+  | { type: "icon"; icon: import("@open-office/schema/artifact").ConditionalIcon | null };
+
 export interface SpreadsheetSortRangePayload {
+  criteria?: SortCriterion[];
   type: "sortRange";
   sheetId: string;
   range: GridRange;
@@ -142,7 +149,16 @@ export interface SpreadsheetReplaceRangePayload {
 
 export type SpreadsheetPasteMode = "all" | "values" | "formats";
 
+export type SpreadsheetPasteOperation = "add" | "subtract" | "multiply" | "divide";
+export interface SpreadsheetPasteOptions {
+  sourceTransposed?: boolean;
+  skipBlanks?: boolean;
+  operation?: SpreadsheetPasteOperation;
+  sourcePeriod?: {rows:number;columns:number};
+}
+
 export interface SpreadsheetPasteRangePayload {
+  options?: SpreadsheetPasteOptions;
   type: "pasteRange";
   cutId?: string;
   sheetId: string;
@@ -164,6 +180,7 @@ export interface SpreadsheetPasteRangePayload {
 
 export interface SpreadsheetFillRangePayload {
   type: "fillRange";
+  pattern?: "repeat" | "copy" | "auto" | "entry";
   sourceSheetId: string;
   sourceRange: GridRange;
   destinationSheetId: string;
@@ -197,6 +214,12 @@ export interface SpreadsheetClearFilterColumnPayload {
   column: number | null;
 }
 
+export interface SpreadsheetEditNamedRangePayload {
+  type: "editNamedRange";
+  before: SpreadsheetNamedRange | null;
+  after: SpreadsheetNamedRange | null;
+}
+
 export interface SpreadsheetSetCalculationModePayload {
   type: "setCalculationMode";
   calculationMode: "automatic" | "manual";
@@ -216,6 +239,7 @@ export interface SpreadsheetSetColumnDimensionsPayload {
 
 export interface SpreadsheetUpsertConditionalFormatPayload {
   type: "upsertConditionalFormat";
+  position?: number;
   sheetId: string;
   rule: import("@open-office/schema/artifact").ConditionalFormatRule;
 }
@@ -238,6 +262,38 @@ export interface SpreadsheetDeleteDataValidationPayload {
   ruleId: string;
 }
 
+export type SpreadsheetGroupAxisPayload = {
+  type: "groupAxis";
+  sheetId: string;
+  axis: OutlineAxis;
+  start: number;
+  end: number;
+};
+
+export interface SpreadsheetUngroupAxisPayload {
+  type: "ungroupAxis";
+  sheetId: string;
+  axis: OutlineAxis;
+  start: number;
+  end: number;
+}
+
+export type SpreadsheetSetAxisGroupCollapsedPayload = {
+  type: "setAxisGroupCollapsed";
+  sheetId: string;
+  axis: OutlineAxis;
+  start: number;
+  end: number;
+  collapsed: boolean;
+};
+
+export interface SpreadsheetSetOutlineLevelPayload {
+  type: "setOutlineLevel";
+  sheetId: string;
+  axis: OutlineAxisTarget;
+  maxExpandedLevel: number;
+}
+
 /** Discriminated union of every Spreadsheet command the server accepts. */
 export type SpreadsheetSemanticCommand =
   | { typeId: "spreadsheet.upsertMedia"; payload: { type: "upsertMedia"; sheetId: string; media: SheetMedia } }
@@ -249,7 +305,7 @@ export type SpreadsheetSemanticCommand =
   | { typeId: "spreadsheet.setCell"; payload: SpreadsheetSetCellPayload }
   | { typeId: "spreadsheet.clearCell"; payload: SpreadsheetClearCellPayload }
   | { typeId: "spreadsheet.setCellLink"; payload: { type: "setCellLink"; sheetId: string; row: number; column: number; href: string | null; text?: string; tooltip?: string } }
-  | { typeId: "spreadsheet.setCellInternalLink"; payload: { type: "setCellInternalLink"; sheetId: string; row: number; column: number; target: SheetLink; text?: string; tooltip?: string } }
+  | { typeId: "spreadsheet.setCellInternalLink"; payload: { type: "setCellInternalLink"; sheetId: string; row: number; column: number; target: CellLinkTarget; text?: string; tooltip?: string } }
   | { typeId: "spreadsheet.setCellStyle"; payload: SpreadsheetSetCellStylePayload }
   | { typeId: "spreadsheet.setSheetMetadata"; payload: SpreadsheetSetSheetMetadataPayload }
   | { typeId: "spreadsheet.createSheet"; payload: SpreadsheetCreateSheetPayload }
@@ -272,14 +328,20 @@ export type SpreadsheetSemanticCommand =
   | { typeId: "spreadsheet.setAutoFilter"; payload: SpreadsheetSetAutoFilterPayload }
   | { typeId: "spreadsheet.upsertFilterColumn"; payload: SpreadsheetUpsertFilterColumnPayload }
   | { typeId: "spreadsheet.clearFilter"; payload: SpreadsheetClearFilterColumnPayload }
+  | { typeId: "spreadsheet.editNamedRange"; payload: SpreadsheetEditNamedRangePayload }
   | { typeId: "spreadsheet.setCalculationMode"; payload: SpreadsheetSetCalculationModePayload }
+  | { typeId: "spreadsheet.setColumnLayout"; payload: { type: "setColumnLayout"; sheetId: string; columns: SheetColumnLayout[] } }
   | { typeId: "spreadsheet.setRowLayout"; payload: { type: "setRowLayout"; sheetId: string; startRow: number; endRow: number; height?: number; resetHeight?: boolean; hidden?: boolean } }
   | { typeId: "spreadsheet.setRowDimensions"; payload: SpreadsheetSetRowDimensionsPayload }
   | { typeId: "spreadsheet.setColumnDimensions"; payload: SpreadsheetSetColumnDimensionsPayload }
   | { typeId: "spreadsheet.upsertConditionalFormat"; payload: SpreadsheetUpsertConditionalFormatPayload }
   | { typeId: "spreadsheet.deleteConditionalFormat"; payload: SpreadsheetDeleteConditionalFormatPayload }
   | { typeId: "spreadsheet.upsertDataValidation"; payload: SpreadsheetUpsertDataValidationPayload }
-  | { typeId: "spreadsheet.deleteDataValidation"; payload: SpreadsheetDeleteDataValidationPayload };
+  | { typeId: "spreadsheet.deleteDataValidation"; payload: SpreadsheetDeleteDataValidationPayload }
+  | { typeId: "spreadsheet.groupAxis"; payload: SpreadsheetGroupAxisPayload }
+  | { typeId: "spreadsheet.ungroupAxis"; payload: SpreadsheetUngroupAxisPayload }
+  | { typeId: "spreadsheet.setAxisGroupCollapsed"; payload: SpreadsheetSetAxisGroupCollapsedPayload }
+  | { typeId: "spreadsheet.setOutlineLevel"; payload: SpreadsheetSetOutlineLevelPayload };
 
 /** The server-owned undo/redo intent; never mixed with grid commands. */
 export type SpreadsheetHistoryAction = "undo" | "redo";

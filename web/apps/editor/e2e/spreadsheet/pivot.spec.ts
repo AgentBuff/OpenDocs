@@ -1,3 +1,4 @@
+import { sheetHeaders, sheetSession } from "../support/sheetIdentity.js";
 import { pivotFixture as fixture } from "../support/pivotFixture.js";
 import { expect, test, type Page } from "@playwright/test";
 import type { SheetModel } from "@open-office/schema/artifact";
@@ -365,11 +366,11 @@ test("编辑透视表时重选范围、移动输出、切换字段并保存筛�
 });
 
 test("隐藏来源后协作者看不到跨表汇总，解除后可重新编辑透视表", async ({ page, request, browser, baseURL }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
+  test.skip(!process.env.SHEET_TEST_KEY, "需要独立的 Core 测试身份");
   const { id, snapshot, remove } = await fixture(request, page);
   const url = api + "/" + id;
-  const headers = { "x-oo-user": "pivot-writer" };
-  const writer = await browser.newPage({ baseURL, extraHTTPHeaders: headers });
+  const headers = sheetHeaders("pivot-writer");
+  const writer = await browser.newPage({ baseURL, ...sheetSession("pivot-writer") });
   const protect = async (expectedVersion: number, rules: object[]) => {
     const response = await request.put(url + "/spreadsheet-protections", { data: { expectedVersion, expectedRevision: 3, rules } });
     expect(response.ok(), await response.text()).toBeTruthy();
@@ -768,6 +769,71 @@ test("行列小计交叉、两种汇总和筛选集合经过严格重导后可�
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => (await restored()).cells.length).toBe(126);
     expect((await restored()).metadata.pivots![0].fields).toEqual(pivot.fields);
+  } finally {
+    if (imported) await deleteFixture(request, { artifactId: imported, revision: 1 });
+    await remove();
+  }
+});
+
+test("三级行列独立小计跟随字段上移、交换、XLSX 重导和撤销", async ({ page, request }) => {
+  const { id, snapshot, remove } = await fixture(request, page);
+  let imported: string | undefined;
+  try {
+    const dialog = await open(page);
+    const field = (name: string) => dialog.getByLabel(name, { exact: true });
+    const click = (name: string) => dialog.getByRole("button", { name, exact: true }).click();
+    for (const axis of ["行", "列"]) {
+      await click("添加" + axis + "分组");
+      await click("添加" + axis + "分组");
+      await field(axis + "分组 2字段").selectOption("2");
+      await field(axis + "分组 3字段").selectOption(axis === "行" ? "1" : "0");
+      await field("显示" + axis + "小计").check();
+    }
+    await field("行小计 2 渠道").uncheck();
+    await field("列小计 1 产品").uncheck();
+    await expect(field("显示行小计")).toHaveJSProperty("indeterminate", true);
+    await click("上移行分组 2");
+    await expect(field("行小计 1 渠道")).not.toBeChecked();
+    await expect(field("行小计 2 地区")).toBeChecked();
+    await click("上移行分组 2");
+    await click("交换行列");
+    await expect(field("行小计 1 产品")).not.toBeChecked();
+    await expect(field("列小计 2 渠道")).not.toBeChecked();
+    await click("交换行列");
+    await expect(dialog.locator("tbody tr.is-subtotal td.is-total")).toHaveText(["300", "200"]);
+    await expect(dialog.locator("tbody tr").last().locator("td.is-subtotal")).toHaveText(["300", "200"]);
+    await expect(dialog).toContainText("A1:I9");
+    await click("生成到新工作表");
+    await expect.poll(snapshot).toMatchObject({ revision: 3 });
+    const sheet = (await snapshot()).sheets[1];
+    const fields = sheet.metadata.pivots![0].fields;
+    expect(fields).toMatchObject({ hiddenRowSubtotals: [1], hiddenColumnSubtotals: [0] });
+    expect(value(sheet, 8, 8)).toBe(500);
+    const file = await request.get(api + "/" + id + "/export/xlsx");
+    expect(file.ok()).toBeTruthy();
+    const result = await request.post(api + "/import", { multipart: { mode: "strict",
+      file: { name: "逐层小计.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: await file.body() } } });
+    expect(result.ok(), await result.text()).toBeTruthy();
+    const data = await result.json();
+    imported = data.id;
+    expect(data.warnings).toEqual([]);
+    const restored = async () => (await (await request.get(api + "/" + imported + "/snapshot")).json()).artifact.payload.data.sheets[1] as SheetModel;
+    expect((await restored()).metadata.pivots![0].fields).toEqual(fields);
+    expect(value(await restored(), 8, 8)).toBe(500);
+    await page.goto("/?doc=" + imported);
+    await page.locator(".ss__sheet-tab").last().click();
+    await grid(page, "5:5").click();
+    await page.getByRole("button", { name: "编辑透视表", exact: true }).click();
+    await expect(field("行小计 2 渠道")).not.toBeChecked();
+    await field("行小计 1 地区").uncheck();
+    await expect(field("显示行小计")).not.toBeChecked();
+    await expect(dialog).toContainText("A1:I7");
+    await click("刷新并应用");
+    await expect.poll(async () => (await restored()).cells.length).toBe(63);
+    await expect(page.getByRole("button", { name: "撤销", exact: true })).toBeEnabled();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await restored()).cells.length).toBe(81);
+    expect((await restored()).metadata.pivots![0].fields).toEqual(fields);
   } finally {
     if (imported) await deleteFixture(request, { artifactId: imported, revision: 1 });
     await remove();

@@ -14,9 +14,11 @@ async function pasteImage(page: Page) {
 }
 
 board("shape search filters without changing the scene and supports insertion, drag and undo", async ({ page, board: { read } }, info) => {
+  const area = canvas(page);
   const menu = page.locator(".wb-popover-panel--shapes");
   const search = menu.getByRole("searchbox", { name: "搜索图形" });
   const results = menu.getByRole("button");
+  const hint = page.locator(".wb-topic-hint");
   const open = async () => {
     await button(page, "图形 (S)").click();
     await expect(search).toBeFocused();
@@ -25,6 +27,7 @@ board("shape search filters without changing the scene and supports insertion, d
   };
   await open();
   await expect(menu.locator("svg")).toHaveCount(52);
+  await expect(menu.getByRole("checkbox")).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("shapes.png") });
   await search.pressSequentially("nothing");
   await expect(menu.getByRole("status")).toContainText("没有匹配的图形");
@@ -34,76 +37,166 @@ board("shape search filters without changing the scene and supports insertion, d
   await expect(results).toHaveText(["菱形（判断）", "平行四边形", "六边形", "数据库", ...diagramShapes.filter(row => row[2] === "flowchart").map(row=>row[1]!)]);
   await search.press("Enter");
   await expect(search).toBeFocused();
-  await menu.getByRole("checkbox").check();
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   expect(await read()).toEqual({ revision: 1, elements: [] });
 
   await open();
-  await expect(menu.getByRole("checkbox")).not.toBeChecked();
   await search.fill(" 流程图   判断 ");
   await expect(results).toHaveText(["菱形（判断）"]);
   await search.press("Enter");
   checkedControl("白板", "图形库", "搜索图形");
+  await expect(menu).toBeHidden();
+  await expect(area).toHaveClass(/wb-cursor--shape/);
+  await expect(area).toHaveCSS("cursor", "crosshair");
+  await expect(hint).toHaveText("绘制「菱形（判断）」· 在画布上按住拖动绘制（Shift 等比），单击默认大小，Esc / 右键取消");
+  expect(await read()).toEqual({ revision: 1, elements: [] });
+  await area.click({ position: { x: 460, y: 280 } });
   await expect(page.getByRole("textbox", { name: "图形文字" })).toBeFocused();
   await page.getByRole("textbox", { name: "图形文字" }).blur();
+  await expect(area).not.toHaveClass(/wb-cursor--shape/);
   await expect.poll(read).toMatchObject({ revision: 2, elements: [{ attrs: { shape: "diamond" } }] });
   await open();
   await search.fill("ＳＴＡＲ");
-  await button(page, "五角星").dragTo(canvas(page), { targetPosition: { x: 930, y: 280 } });
+  await button(page, "五角星").dragTo(area, { targetPosition: { x: 930, y: 280 } });
   await expect.poll(read).toMatchObject({ revision: 3, elements: [
     { attrs: { shape: "diamond" } }, { attrs: { shape: "star" }, transform: { x: 860, y: 210 } },
   ] });
   await open();
   await search.fill("圆角");
   await button(page, "圆角矩形").click();
-  await page.getByRole("textbox", { name: "图形文字" }).blur();
+  await expect(menu).toBeHidden();
+  await expect(area).toHaveClass(/wb-cursor--shape/);
+  await expect(hint).toContainText("绘制「圆角矩形」");
+  expect((await read()).revision).toBe(3);
+  const box = (await area.boundingBox())!;
+  await page.mouse.move(box.x + 420, box.y + 420);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 620, box.y + 530, { steps: 6 });
+  await page.mouse.up();
   await expect.poll(async () => (await read()).elements.map(el => el.attrs.shape)).toEqual(["diamond", "star", "roundedRect"]);
+  await expect.poll(async () => (await read()).elements[2]?.transform).toMatchObject({ x: 420, y: 420, width: 200, height: 110 });
   await button(page, "撤销").click();
   await expect.poll(async () => (await read()).revision).toBe(5);
   await page.reload();
-  await expect(canvas(page).locator(".wb-shape-box")).toHaveCount(2);
+  await expect(area.locator(".wb-shape-box")).toHaveCount(2);
   expect((await read()).elements.map(el => el.attrs.shape)).toEqual(["diamond", "star"]);
 });
 
 board("menu and keyboard support click, reverse drag, Shift and cancelled drawing", async ({ page, board: { read } }) => {
-  const area = (await canvas(page).boundingBox())!;
+  const canvasEl = canvas(page);
+  const area = (await canvasEl.boundingBox())!;
   const start = { x: area.x + 950, y: area.y + 570 };
+  const menu = page.locator(".wb-popover-panel--shapes");
+  const hint = page.locator(".wb-topic-hint");
+  const ctxMenu = page.getByRole("menu", { name: "画布右键菜单" });
+
+  // Opening the shape library and dismissing it by clicking empty canvas must not create a shape.
   await button(page, "图形 (S)").click();
-  await page.getByRole("checkbox", { name: "选好图形后在画布上绘制" }).check();
+  await expect(menu).toBeVisible();
+  await page.mouse.click(area.x + 500, area.y + 300);
+  await expect(menu).toBeHidden();
+  await expect(canvasEl).not.toHaveClass(/wb-cursor--shape/);
+  await expect(hint).toHaveCount(0);
+  expect(await read()).toEqual({ revision: 1, elements: [] });
+
+  // Picking a shape directly arms shape drawing mode without needing an extra checkbox.
+  await button(page, "图形 (S)").click();
   await button(page, "菱形（判断）").click();
+  await expect(menu).toBeHidden();
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
+  await expect(canvasEl).toHaveCSS("cursor", "crosshair");
+  await expect(hint).toHaveText("绘制「菱形（判断）」· 在画布上按住拖动绘制（Shift 等比），单击默认大小，Esc / 右键取消");
+
   const drag = async () => {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(start.x - 280, start.y - 160, { steps: 6 });
     await expect(page.locator(".wb-placement svg")).toBeVisible();
+    await expect(hint).toHaveText("菱形（判断） · 280 × 160");
   };
+
+  // First Escape mid-drag cancels the active drag but keeps shape mode armed.
   await drag();
   expect(await read()).toEqual({ revision: 1, elements: [] });
   await page.keyboard.press("Escape");
   await page.mouse.up();
   await expect(page.locator(".wb-placement")).toHaveCount(0);
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
+  await expect(hint).toHaveText("绘制「菱形（判断）」· 在画布上按住拖动绘制（Shift 等比），单击默认大小，Esc / 右键取消");
+
+  // Right-click mid-drag cancels the active drag without opening the context menu and keeps tool armed.
+  await drag();
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await page.mouse.up();
+  await expect(page.locator(".wb-placement")).toHaveCount(0);
+  await expect(ctxMenu).toHaveCount(0);
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
+  expect(await read()).toEqual({ revision: 1, elements: [] });
+
+  // Second Escape while idle exits back to select.
+  await page.keyboard.press("Escape");
+  await expect(canvasEl).not.toHaveClass(/wb-cursor--shape/);
+  await expect(hint).toHaveCount(0);
+
+  // Idle right-click in shape mode also exits back to select without opening the context menu.
+  await button(page, "图形 (S)").click();
+  await button(page, "菱形（判断）").click();
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
+  await canvasEl.click({ button: "right", position: { x: 500, y: 300 } });
+  await expect(canvasEl).not.toHaveClass(/wb-cursor--shape/);
+  await expect(hint).toHaveCount(0);
+  await expect(ctxMenu).toHaveCount(0);
+
+  // Re-enter with S and complete the reverse drag.
+  await page.keyboard.press("s");
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
   await drag();
   await page.mouse.up();
+  await expect(canvasEl).not.toHaveClass(/wb-cursor--shape/);
   await expect.poll(read).toMatchObject({ revision: 2, elements: [{
     typeId: "whiteboard.shape", attrs: { shape: "diamond" }, transform: { x: 670, y: 410, width: 280, height: 160 },
   }] });
-  checkedControl("白板","图形库","选好图形后在画布上绘制");
+
+  // Live Shift toggle during drag immediately updates preview dimensions and aspect ratio.
   await page.keyboard.press("o");
-  await page.keyboard.down("Shift");
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
   await page.mouse.move(area.x + 350, area.y + 210);
   await page.mouse.down();
   await page.mouse.move(area.x + 460, area.y + 280, { steps: 4 });
+  await expect(hint).toHaveText("圆形 / 椭圆 · 110 × 70");
+  await expect(page.locator(".wb-placement")).toHaveCSS("width", "110px");
+  await expect(page.locator(".wb-placement")).toHaveCSS("height", "70px");
+  await page.keyboard.down("Shift");
+  await expect(hint).toHaveText("圆形 / 椭圆 · 110 × 110");
+  await expect(page.locator(".wb-placement")).toHaveCSS("width", "110px");
+  await expect(page.locator(".wb-placement")).toHaveCSS("height", "110px");
+  await page.keyboard.up("Shift");
+  await expect(hint).toHaveText("圆形 / 椭圆 · 110 × 70");
+  await expect(page.locator(".wb-placement")).toHaveCSS("height", "70px");
+  await page.keyboard.down("Shift");
+  await expect(page.locator(".wb-placement")).toHaveCSS("height", "110px");
   await page.mouse.up();
   await page.keyboard.up("Shift");
   await expect.poll(async () => (await read()).elements[1]).toMatchObject({ attrs: { shape: "ellipse" }, transform: { width: 110, height: 110 } });
+
+  // Choosing rectangle and clicking on canvas places default-sized rectangle and focuses inline text edit.
   await button(page, "图形 (S)").click();
   await button(page, "矩形").click();
+  await expect(canvasEl).toHaveClass(/wb-cursor--shape/);
+  await expect(hint).toContainText("绘制「矩形」");
+  expect((await read()).revision).toBe(3);
+  await canvasEl.click({ position: { x: 240, y: 480 } });
   await expect(page.getByRole("textbox", { name: "图形文字" })).toBeFocused();
   await page.getByRole("textbox", { name: "图形文字" }).blur();
   await expect.poll(async () => (await read()).revision).toBe(4);
+  await expect.poll(async () => (await read()).elements[2]).toMatchObject({
+    attrs: { shape: "rectangle" },
+    transform: { width: 180, height: 110 },
+  });
   await page.reload();
-  await expect(canvas(page).locator(".wb-shape-box")).toHaveCount(3);
+  await expect(canvasEl.locator(".wb-shape-box")).toHaveCount(3);
 });
 
 board("shape and sticker drops follow canvas zoom and pan, clicks and undo stay independent", async ({ page, board: { read } }) => {

@@ -69,7 +69,9 @@ export const SPREADSHEET_CAPABILITY_MATRIX: readonly SpreadsheetCapabilityDescri
   { typeId: "spreadsheet.setAutoFilter", scope: "sheet", selectionRequirement: "none", label: "筛选", undoable: true, toolbarGroup: "data" },
   { typeId: "spreadsheet.upsertFilterColumn", scope: "sheet", selectionRequirement: "none", label: "筛选列谓词", undoable: true, toolbarGroup: "data" },
   { typeId: "spreadsheet.clearFilter", scope: "sheet", selectionRequirement: "none", label: "清除筛选列", undoable: true, toolbarGroup: "data" },
+  { typeId: "spreadsheet.editNamedRange", scope: "workbook", selectionRequirement: "none", label: "名称管理器", undoable: true, toolbarGroup: null },
   { typeId: "spreadsheet.setCalculationMode", scope: "workbook", selectionRequirement: "none", label: "计算模式", undoable: true, toolbarGroup: null },
+  { typeId: "spreadsheet.setColumnLayout", scope: "sheet", selectionRequirement: "none", label: "列宽与可见性", undoable: true, toolbarGroup: null },
   { typeId: "spreadsheet.setRowLayout", scope: "sheet", selectionRequirement: "none", label: "行高与可见性", undoable: true, toolbarGroup: null },
   { typeId: "spreadsheet.setRowDimensions", scope: "sheet", selectionRequirement: "none", label: "行数维度", undoable: true, toolbarGroup: null },
   { typeId: "spreadsheet.setColumnDimensions", scope: "sheet", selectionRequirement: "none", label: "列数维度", undoable: true, toolbarGroup: null },
@@ -77,6 +79,10 @@ export const SPREADSHEET_CAPABILITY_MATRIX: readonly SpreadsheetCapabilityDescri
   { typeId: "spreadsheet.deleteConditionalFormat", scope: "sheet", selectionRequirement: "none", label: "删除条件格式", undoable: true, toolbarGroup: null },
   { typeId: "spreadsheet.upsertDataValidation", scope: "sheet", selectionRequirement: "none", label: "数据校验规则", undoable: true, toolbarGroup: null },
   { typeId: "spreadsheet.deleteDataValidation", scope: "sheet", selectionRequirement: "none", label: "删除数据校验", undoable: true, toolbarGroup: null },
+  { typeId: "spreadsheet.groupAxis", scope: "sheet", selectionRequirement: "range", label: "创建分组", undoable: true, toolbarGroup: "data" },
+  { typeId: "spreadsheet.ungroupAxis", scope: "sheet", selectionRequirement: "range", label: "取消分组", undoable: true, toolbarGroup: "data" },
+  { typeId: "spreadsheet.setAxisGroupCollapsed", scope: "sheet", selectionRequirement: "none", label: "折叠或展开分组", undoable: true, toolbarGroup: "data" },
+  { typeId: "spreadsheet.setOutlineLevel", scope: "sheet", selectionRequirement: "none", label: "切换大纲层级", undoable: true, toolbarGroup: "data" },
 ] as const;
 
 /** 工具栏分组渲染顺序；不在列表中的分组不渲染。 */

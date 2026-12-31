@@ -79,6 +79,12 @@ test("Core OIDC, Rust artifact permissions and WPS paste", { timeout: 120000, sk
       if (!data) return res.writeHead(401).end();
       return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data }));
     }
+    const caller = members.get(req.headers.authorization);
+    if (caller && req.url === "/api/v1/tenants/" + caller.activeTenantId + "/members") {
+      const data = [...members.values()].filter(m => m.activeTenantId === caller.activeTenantId)
+        .map(m => ({ tenantId: m.activeTenantId, userId: m.userId, username: m.userId, status: 1 }));
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: 0, data }));
+    }
     if (req.url !== "/.well-known/jwks.json") return res.writeHead(404).end();
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ keys: [jwk] }));
   });
@@ -170,6 +176,19 @@ test("Core OIDC, Rust artifact permissions and WPS paste", { timeout: 120000, sk
       assert.equal(await denied.text(), "");
     }
     assert.equal(reads, 0);
+  });
+
+  await t.test("sharing directory and grants stay in the active Core tenant", async () => {
+    token("2001", "2");
+    const root = backend + "/api/artifacts/" + id;
+    const directory = await fetch(root + "/organization", { headers });
+    assert.equal(directory.status, 200);
+    const { members } = await directory.json();
+    assert.deepEqual(members.map(m => m.userId), ["1002"]);
+    const invalid = await fetch(root + "/collaborators/2001", {
+      method: "PUT", headers, body: JSON.stringify({ role: "editor" }),
+    });
+    assert.equal(invalid.status, 403);
   });
 
   await t.test("losing editor access while the helper runs withholds the converted HTML", async () => {

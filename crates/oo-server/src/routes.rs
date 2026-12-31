@@ -92,6 +92,18 @@ pub(crate) async fn load_snapshot(
     let snapshot = db::get_artifact_snapshot(&state.pool, id, version)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("文档 {id} 的版本 {version} 不存在")))?;
+    read_registered_snapshot(state, id, &snapshot).await
+}
+
+/// The caller must authorize historical access to this artifact before reading.
+pub(crate) async fn read_registered_snapshot(
+    state: &AppState,
+    id: &str,
+    snapshot: &db::ArtifactSnapshot,
+) -> Result<SnapshotEnvelope, AppError> {
+    if snapshot.artifact_id != id {
+        return Err(AppError::Internal("历史版本文件不一致".into()));
+    }
     let bytes =
         crate::artifact_routes::registered_bytes(state, id, &snapshot.snapshot_key, "snapshot")
             .await?;
@@ -137,6 +149,26 @@ pub enum RevisionAction {
     Unknown,
 }
 
+pub(crate) fn revision_action(
+    origin: Option<&str>,
+    version: i64,
+    restored_from: Option<i64>,
+) -> RevisionAction {
+    match origin {
+        None if version == 1 => RevisionAction::Create,
+        None => RevisionAction::Unknown,
+        Some("undo") => RevisionAction::Undo,
+        Some("redo") => RevisionAction::Redo,
+        Some("import") if restored_from.is_some() => RevisionAction::Restore,
+        Some(_) => RevisionAction::Edit,
+    }
+}
+
+// Initial creation has no transaction. Never attribute later unrecorded writes to the owner.
+pub(crate) fn revision_author(author: Option<String>, version: i64, owner: &str) -> Option<String> {
+    author.or_else(|| (version == 1).then(|| owner.to_owned()))
+}
+
 /// 列出仍被保留的不可变 Artifact revisions。
 ///
 /// 历史版本不会覆盖当前指针；列表返回版本元数据，不泄露 BlobStore 的对象键。
@@ -161,19 +193,12 @@ pub async fn list_snapshots(
             label_version: snapshot.label_version,
             can_restore: current.owner_id == user.id && !policy.has_private(),
             can_copy: current.owner_id == user.id,
-            action: match snapshot.origin.as_deref() {
-                None if snapshot.version == 1 => RevisionAction::Create,
-                None => RevisionAction::Unknown,
-                Some("undo") => RevisionAction::Undo,
-                Some("redo") => RevisionAction::Redo,
-                Some("import") if snapshot.restored_from.is_some() => RevisionAction::Restore,
-                Some(_) => RevisionAction::Edit,
-            },
-            // Initial creation has no transaction. Later unrecorded versions
-            // must never be attributed to the owner by default.
-            author_id: snapshot
-                .author_id
-                .or_else(|| (snapshot.version == 1).then(|| current.owner_id.clone())),
+            action: revision_action(
+                snapshot.origin.as_deref(),
+                snapshot.version,
+                snapshot.restored_from,
+            ),
+            author_id: revision_author(snapshot.author_id, snapshot.version, &current.owner_id),
             restored_from: snapshot.restored_from,
         })
         .collect();

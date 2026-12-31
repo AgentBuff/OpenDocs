@@ -245,3 +245,39 @@ describe("Excel date display", () => {
     expect(formatDisplayValue(NaN, "yyyy-mm-dd")).toBe("NaN");
   });
 });
+
+import { mergeAlignment } from "../src/commands.js";
+import { decimalFormat } from "../src/toolbar.js";
+
+describe("cell format dialog and sheet rendering", () => {
+  it("retains significant zeros and rounds only for presentation", () => {
+    expect(formatDisplayValue(23,"000000")).toBe("000023");
+    expect(formatDisplayValue(-1234.5675,"€#,##0.000")).toBe("-€1,234.568");
+    expect(formatDisplayValue(1.005,"0.00")).toBe("1.01");
+    expect(formatDisplayValue(.1+.1-.22025+.01,"0.00%")).toBe("-1.03%");
+    expect(formatDisplayValue(0.0102499999999999,"0.00%")).toBe("1.02%");
+    expect(formatDisplayValue(1.234567890123456,"0.000000000000000")).toBe("1.234567890123456");
+    expect(formatDisplayValue(12345678901234.56,"¥#,##0.00")).toBe("¥12,345,678,901,234.56");
+    expect(formatDisplayValue(0.01525,"0.000%")).toBe("1.525%");
+    expect(formatDisplayValue("0012","0.00")).toBe("0012");
+    expect(formatDisplayValue(false,"0.00")).toBe("FALSE");
+    expect(formatDisplayValue(1.23,"[Red]0")).toBe("1.23");
+    for (const code of ["¥0%","0.0000000000000000","0.","#,0","0.00;0"]) expect(decimalFormat(code)).toBeUndefined();
+  });
+
+  it("distinguishes clocks, elapsed hours and calendar systems", () => {
+    expect(formatDisplayValue(1.25,"hh:mm:ss")).toBe("06:00:00");
+    expect(formatDisplayValue(1.25,"[h]:mm:ss")).toBe("30:00:00");
+    expect(formatDisplayValue(60.5,"yyyy-mm-dd hh:mm:ss")).toBe("1900-02-29 12:00:00");
+    expect(formatDisplayValue(60.9999999,"m/d/yy h:mm")).toBe("3/1/00 0:00");
+    expect(formatDisplayValue(0,"yyyy/mm/dd","excel1904")).toBe("1904/01/01");
+    expect(formatDisplayValue(-1,"hh:mm")).toBe("########");
+  });
+
+  it("can return to General without dropping the remaining alignment settings", () => {
+    expect(mergeAlignment({ horizontal:"center", vertical:"top", wrap:true },{horizontal:null}))
+      .toEqual({ horizontal:null, vertical:"top", wrap:true });
+    expect(mergeBorders(EMPTY,{style:"dotted",side:"bottom",color:"#de0012"}).borders?.bottom)
+      .toEqual({style:"dotted",color:"#de0012"});
+  });
+});

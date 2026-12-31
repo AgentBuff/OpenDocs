@@ -115,7 +115,7 @@ pub async fn capabilities() -> Json<CapabilityCatalog> {
                     import: ArtifactCapabilityStatus::Preview,
                     export: ArtifactCapabilityStatus::Preview,
                     assets: ArtifactCapabilityStatus::Preview,
-                    presence: ArtifactCapabilityStatus::Planned,
+                    presence: ArtifactCapabilityStatus::Preview,
                 },
                 commands: spreadsheet_command_capabilities(),
             },
@@ -1379,8 +1379,20 @@ pub async fn snapshot(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<SnapshotEnvelope>, AppError> {
-    let (_, artifact) = load_artifact(&state, &user, &id).await?;
+    // Shared grid sessions must not rebase in-flight writes onto a snapshot
+    // whose privacy layout differs from the one used by the editor.
+    let expected = headers
+        .get("x-spreadsheet-protection-version")
+        .map(|raw| {
+            raw.to_str()
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok())
+                .ok_or_else(|| AppError::BadRequest("表格保护版本无效".into()))
+        })
+        .transpose()?;
+    let (_, artifact) = load_artifact_checked(&state, &user, &id, expected).await?;
     Ok(Json(SnapshotEnvelope {
         protocol_version: CURRENT_PROTOCOL_VERSION,
         artifact,
@@ -1825,11 +1837,12 @@ pub async fn export(
                         } else {
                             Vec::new()
                         };
-                        oo_xlsx::write_xlsx_with_notes(&workbook, &assets, &notes).map_err(
-                            |error| {
+                        let arrays = oo_spreadsheet::dynamic_array_ranges(&workbook);
+                        let filtered = oo_spreadsheet::export::filtered_rows(&workbook);
+                        oo_xlsx::write_xlsx_with_projection(&workbook, &assets, &notes, &arrays, &filtered)
+                            .map_err(|error| {
                                 AppError::UnsupportedCapability(format!("XLSX 导出失败：{error}"))
-                            },
-                        )?
+                            })?
                     }
                     "csv" | "tsv" | "html" if linked.is_some() => linked
                         .unwrap()
@@ -2224,8 +2237,13 @@ pub async fn upsert_collaborator(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((id, target_user)): Path<(String, String)>,
+    headers: HeaderMap,
     Json(request): Json<UpsertCollaboratorRequest>,
 ) -> Result<StatusCode, AppError> {
+    state
+        .oidc
+        .require_recipient(&headers, &user, &target_user)
+        .await?;
     let _guard = state.write_lock.lock().await;
     let meta = authorize(&state, &user, &id, Role::Owner).await?;
     if target_user == meta.owner_id
@@ -2270,12 +2288,24 @@ pub(crate) async fn load_artifact(
     user: &CurrentUser,
     id: &str,
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
+    load_artifact_checked(state, user, id, None).await
+}
+
+async fn load_artifact_checked(
+    state: &AppState,
+    user: &CurrentUser,
+    id: &str,
+    expected_protection: Option<i64>,
+) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
     let (meta, mut artifact) = load_canonical_artifact(state, user, id).await?;
     if let ArtifactPayload::Spreadsheet(model) = &mut artifact.payload {
-        crate::spreadsheet_protection::restrictions(state, user, &meta)
-            .await?
-            .include_merges(model)
-            .mask(model);
+        let policy = crate::spreadsheet_protection::restrictions(state, user, &meta).await?;
+        if expected_protection
+            .is_some_and(|version| policy.access_scope().map(|scope| scope.0) != Some(version))
+        {
+            return Err(AppError::VersionConflict);
+        }
+        policy.include_merges(model).mask(model);
     }
     Ok((meta, artifact))
 }

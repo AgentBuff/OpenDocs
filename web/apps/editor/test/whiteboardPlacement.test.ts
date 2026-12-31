@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultPlacement, drawPlacement } from "../src/whiteboard/whiteboardPlacement.js";
+import { defaultPlacement, drawPlacement, shapeDrawHint } from "../src/whiteboard/whiteboardPlacement.js";
 import { SHAPE_PRESETS } from "../src/whiteboard/whiteboardTypes.js";
 
 describe("whiteboard placements", () => {
@@ -30,5 +30,21 @@ describe("whiteboard placements", () => {
     expect(drawPlacement(shape, anchor, end, 1, true)).toMatchObject({
       x: anchor.x - (dx < 0 ? 80 : 0), y: Math.min(end.y, anchor.y), width: 80, height: 80,
     });
+  });
+
+  it("formats idle instructions and active drag dimensions for shapeDrawHint", () => {
+    const diamond = SHAPE_PRESETS.find((preset) => preset.kind === "diamond")!;
+    expect(shapeDrawHint(shape, null)).toBe(
+      `绘制「${shape.label}」· 在画布上按住拖动绘制（Shift 等比），单击默认大小，Esc / 右键取消`,
+    );
+    expect(shapeDrawHint(diamond, null)).toBe(
+      "绘制「菱形（判断）」· 在画布上按住拖动绘制（Shift 等比），单击默认大小，Esc / 右键取消",
+    );
+    expect(shapeDrawHint(shape, { item: { preset: shape }, x: 100, y: 200, width: 240, height: 160 })).toBe(
+      `${shape.label} · 240 × 160`,
+    );
+    expect(shapeDrawHint(diamond, { item: { preset: diamond }, x: 100, y: 200, width: 240, height: 160 })).toBe(
+      "菱形（判断） · 240 × 160",
+    );
   });
 });

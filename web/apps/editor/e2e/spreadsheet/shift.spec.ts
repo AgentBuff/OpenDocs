@@ -1,3 +1,4 @@
+import { sheetHeaders, sheetSession } from "../support/sheetIdentity.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { checkedControl, checkedGuard } from "../support/toolbarChecks.js";
@@ -24,7 +25,7 @@ async function transaction(
     headers: {
       "if-match": '"' + revision + '"',
       "x-transaction-id": transactionId,
-      ...(user ? { "x-oo-user": user } : {}),
+      ...(user ? sheetHeaders(user) : {}),
     },
     data: {
       protocolVersion: 1,
@@ -187,7 +188,7 @@ test("选区外的合并格与受保护数据不会被局部移动拆开或覆�
   await expect(page.getByText(/移动会拆分合并单元格/).first()).toBeVisible();
   await expect(grid(page, 1, 1)).toHaveText("11");
   expect(await snapshot(request)).toEqual(original);
-  if (process.env.OO_TRUST_USER_HEADER === "1") {
+  if (process.env.SHEET_TEST_KEY) {
     await grid(page, 1, 1).click({ button: "right" });
     for (const label of ["插入单元格", "删除单元格"]) {
       const trigger = page.getByRole("menuitem", { name: label, exact: true });
@@ -213,7 +214,7 @@ test("选区外的合并格与受保护数据不会被局部移动拆开或覆�
       ).ok()
     ).toBeTruthy();
     expect((await transaction(request, 3, [{ ...shift, direction: "down" }], user)).status()).toBe(403);
-    const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": user } });
+    const peer = await browser.newPage(sheetSession(user));
     try {
       await peer.goto(page.url() + "&shared=1");
       await grid(peer, 1, 1).click({ button: "right" });
@@ -308,12 +309,18 @@ test("保存中断后重载只移动一次，仍可滚到原网格边缘之外",
   await expect(grid(page, 1199, 1)).toHaveText("");
 });
 
-test("右键菜单随窗口缩小保持可操作，键盘可进出插入和删除子菜单", async ({ page, request }) => {
+test("右键菜单随窗口缩小保持可操作，键盘可进出插入和删除子菜单", async ({ page, request },info) => {
   await page.goto("/?doc=" + id);
   await grid(page, 1, 1).click({ button: "right" });
   const menu = page.getByRole("menu", { name: "单元格菜单" });
   const last = menu.getByRole("menuitem", { name: "降序排序" });
   await expect(last).toBeInViewport({ ratio: 1 });
+  for (const height of [900,800,768,720]) {
+    await page.setViewportSize({width:1280, height});
+    await expect(menu.getByRole("menuitem",{name:"插入",exact:true})).toBeInViewport({ratio:1});
+    await expect(last).toBeInViewport({ratio:1});
+  }
+  await page.screenshot({path:info.outputPath("cell-menu-720.png")});
   await page.setViewportSize({ width: 900, height: 540 });
   for (const [label, option] of [
     ["插入单元格", "现有单元格右移"],

@@ -102,6 +102,71 @@ test.describe("Spreadsheet paste/fill domain command", () => {
     expect(payloads.at(-1)?.commands).toEqual([{ typeId: "spreadsheet.pasteRange", commandId: expect.any(String), payload: expect.any(Object) }]);
   });
 
+  test("粘贴跨越已设定的行列边界，刷新后内容完整，一次撤销恢复两个边界", async ({page,context,request,baseURL}) => {
+    await context.grantPermissions(["clipboard-read","clipboard-write"],{origin:baseURL});
+    await submit(request,artifactId,1,[
+      {typeId:"spreadsheet.setRowDimensions",payload:{type:"setRowDimensions",sheetId:"sheet-1",rows:1001}},
+      {typeId:"spreadsheet.setColumnDimensions",payload:{type:"setColumnDimensions",sheetId:"sheet-1",columns:27}},
+    ]);
+    const edge = () => page.locator(".ss-grid__viewport").evaluate(node => node.scrollTo(node.scrollWidth,node.scrollHeight));
+    const before = page.locator('[data-cell="1000:26"]');
+    const after = page.locator('[data-cell="1001:27"]');
+    await page.goto("/?doc="+artifactId);
+    await edge();
+    await before.click();
+    await page.evaluate(() => navigator.clipboard.writeText("甲\t乙\n丙\t丁"));
+    await page.keyboard.press("Control+V");
+    await expect(page.locator(".ss__status")).toContainText("revision 3");
+    await page.reload();
+    await edge();
+    await expect(after).toHaveText("丁");
+    await expect(before).toHaveText("甲");
+    await page.getByRole("button",{name:"撤销",exact:true}).click();
+    await expect(page.locator(".ss__status")).toContainText("revision 4");
+    await edge();
+    await expect(before).toHaveText("");
+    await expect(after).toHaveCount(0);
+    await expect(page.locator('[data-cell="1000:27"],[data-cell="1001:26"]')).toHaveCount(0);
+  });
+
+  test("表尾转置粘贴不截断，扩展行列与计算结果一次提交、刷新后一步撤销", async ({ page, context, request, baseURL }) => {
+    await context.grantPermissions(["clipboard-read","clipboard-write"], {origin:baseURL});
+    await submit(request, artifactId, 1, [
+      {typeId:"spreadsheet.setRowDimensions",payload:{type:"setRowDimensions",sheetId:"sheet-1",rows:1001}},
+      {typeId:"spreadsheet.setColumnDimensions",payload:{type:"setColumnDimensions",sheetId:"sheet-1",columns:27}},
+    ]);
+    await page.goto("/?doc=" + artifactId);
+    const edge = () => page.locator(".ss-grid__viewport").evaluate(node => node.scrollTo(node.scrollWidth,node.scrollHeight));
+    const cell = (address:string) => page.locator('[data-cell="' + address + '"]');
+    await cell("0:0").click();
+    const data = "1\t2\t=SUM(A1:B1)\n0007\t\t乙";
+    await page.evaluate(t=>navigator.clipboard.writeText(t),data);
+    await page.keyboard.press("Control+V");
+    await expect(page.locator(".ss__status")).toContainText("revision 3");
+    await expect(cell("0:2")).toHaveText("3");
+    await cell("0:0").click();
+    await cell("1:2").click({modifiers:["Shift"]});
+    await page.evaluate(()=>navigator.clipboard.writeText("清除上一次内容"));
+    await page.keyboard.press("Control+C");
+    await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe(data);
+    await edge();
+    await cell("1000:26").click({button:"right"});
+    await page.getByRole("menuitem",{name:"转置粘贴",exact:true}).click();
+    await expect(page.locator(".ss__status")).toContainText("revision 4");
+    await page.reload();
+    await edge();
+    for (const [address,value] of [["1000:26","1"],["1001:26","2"],["1002:26","3"],
+      ["1000:27","0007"],["1001:27",""],["1002:27","乙"]]) {
+      await expect(cell(address)).toHaveText(value);
+    }
+    await page.getByRole("button",{name:"撤销",exact:true}).click();
+    await expect(page.locator(".ss__status")).toContainText("revision 5");
+    await edge();
+    await expect(cell("1000:26")).toHaveText("");
+    await expect(cell("1001:26")).toHaveCount(0);
+    await expect(cell("1000:27")).toHaveCount(0);
+  });
+
   test("pastes 10k system cells as one undoable history entry", async ({ page, context, request, baseURL }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL });
     const matrix = Array.from({ length: 100 }, (_, row) =>

@@ -187,9 +187,6 @@ pub(crate) async fn result_sheet(state: &AppState, id: &str) -> Result<Option<St
             .await?,
     )
 }
-pub(crate) async fn managed(state: &AppState, id: &str, sheet: &str) -> Result<bool, AppError> {
-    Ok(bound(state, id).await?.is_some_and(|l| l.sheet_id == sheet))
-}
 fn grid(snapshot: &ArtifactEnvelope) -> Result<&SpreadsheetModel, AppError> {
     match &snapshot.payload {
         ArtifactPayload::Spreadsheet(m) => Ok(m),
@@ -242,8 +239,8 @@ async fn management(
         let sources:Vec<(String,String,i64,i64)>=sqlx::query_as(
             "SELECT l.id,a.title,l.version,(SELECT count(*) FROM collection_receipts r WHERE r.form_id=l.id)
              FROM spreadsheet_collections l JOIN artifacts a ON a.id=l.artifact_id
-             WHERE a.owner_id=? AND a.id<>? ORDER BY a.updated_at DESC")
-            .bind(&user.id).bind(id).fetch_all(&state.pool).await?;
+             WHERE a.owner_id=? AND a.tenant_id=? AND a.id<>? ORDER BY a.updated_at DESC")
+            .bind(&user.id).bind(&user.tenant_id).bind(id).fetch_all(&state.pool).await?;
         body["sources"]=Value::Array(sources.into_iter().map(|(id,title,version,count)|json!({"id":id,"title":title,"version":version,"count":count})).collect());
     }
     Ok(Json(body))
@@ -300,6 +297,7 @@ async fn commit(
         envelope,
         Default::default(),
         Some(update),
+        None,
     )
     .await?;
     Ok(())
@@ -383,6 +381,14 @@ pub async fn configure(
                     if l.count(&state, None).await? > 0 {
                         return Err(AppError::BadRequest("已收到答卷，不能更改题目".into()));
                     }
+                    if crate::spreadsheet_protection::read(&state, &id)
+                        .await?
+                        .has_preview_rules(&sheet)
+                    {
+                        return Err(AppError::BadRequest(
+                            "请先移除收集结果表的脱敏显示规则，再更改题目".into(),
+                        ));
+                    }
                     for col in form.questions.len()..prior.questions.len() {
                         commands.push(SpreadsheetCommand::ClearCell {
                             sheet_id: sheet.clone(),
@@ -409,6 +415,14 @@ pub async fn configure(
             owner(&state, &user, &l.artifact_id).await?;
             if l.version != version || l.count(&state, None).await? != count {
                 return Err(AppError::VersionConflict);
+            }
+            if crate::spreadsheet_protection::read(&state, &l.artifact_id)
+                .await?
+                .private_range(&l.sheet_id, oo_schema::GridRange::default())
+            {
+                return Err(AppError::BadRequest(
+                    "收集结果已按行保护，无法将答卷转入其他工作簿".into(),
+                ));
             }
             let source = head(&state, &l.artifact_id).await?;
             let prior = l.sheet(grid(&source)?)?;

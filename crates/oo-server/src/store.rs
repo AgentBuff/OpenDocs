@@ -89,16 +89,47 @@ pub async fn remove_unreferenced(
     Ok(removed)
 }
 
+const KEY_CHECK: &str = ".oo-key-check";
+
 /// 把对象存成本地目录下的文件。
 pub struct LocalFsStore {
     root: PathBuf,
+    cipher: Option<crate::storage_cipher::BlobCipher>,
 }
 
 impl LocalFsStore {
     pub async fn new(root: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let root = root.into();
         tokio::fs::create_dir_all(&root).await?;
-        Ok(Self { root })
+        let cipher = crate::storage_cipher::BlobCipher::configured()?;
+        let marker = root.join(KEY_CHECK);
+        match (cipher.as_ref(), marker.try_exists()?) {
+            (Some(key), true) => {
+                if !key
+                    .open(KEY_CHECK, tokio::fs::read(marker).await?)?
+                    .is_empty()
+                {
+                    return Err(std::io::Error::other("加密对象目录校验失败").into());
+                }
+            }
+            (Some(key), false) => {
+                if tokio::fs::read_dir(&root)
+                    .await?
+                    .next_entry()
+                    .await?
+                    .is_some()
+                {
+                    return Err(std::io::Error::other("不能在已有明文对象目录上启用加密").into());
+                }
+                use tokio::io::AsyncWriteExt;
+                let mut file = tokio::fs::File::create_new(marker).await?;
+                file.write_all(&key.seal(KEY_CHECK, &[])?).await?;
+                file.sync_all().await?;
+            }
+            (None, true) => return Err(std::io::Error::other("加密对象目录需要密钥").into()),
+            (None, false) => {}
+        }
+        Ok(Self { root, cipher })
     }
 
     /// 把对象键解析成路径。
@@ -107,6 +138,7 @@ impl LocalFsStore {
     /// 读写存储目录之外的文件。
     fn path_for(&self, key: &str) -> Result<PathBuf, StoreError> {
         if key.is_empty()
+            || key.split('/').any(|part| part == KEY_CHECK)
             || key.contains("..")
             || key.starts_with('/')
             || key.contains('\\')
@@ -131,6 +163,13 @@ impl BlobStore for LocalFsStore {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
+        let encrypted;
+        let bytes = if let Some(cipher) = &self.cipher {
+            encrypted = cipher.seal(key, bytes)?;
+            encrypted.as_slice()
+        } else {
+            bytes
+        };
         // 写临时文件后在同一目录内 rename，避免进程崩溃留下被数据库指针引用的半文件。
         // 临时键不通过 path_for 解析，目标仍然已经过 key 校验且位于 store root 下。
         let temp_path = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
@@ -169,7 +208,10 @@ impl BlobStore for LocalFsStore {
     async fn get(&self, key: &str) -> Result<Vec<u8>, StoreError> {
         let path = self.path_for(key)?;
         match tokio::fs::read(&path).await {
-            Ok(bytes) => Ok(bytes),
+            Ok(bytes) => match &self.cipher {
+                Some(cipher) => Ok(cipher.open(key, bytes)?),
+                None => Ok(bytes),
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(StoreError::NotFound(key.to_string()))
             }
@@ -207,7 +249,7 @@ impl BlobStore for LocalFsStore {
                     .map_err(|error| StoreError::Io(std::io::Error::other(error)))?
                     .to_string_lossy()
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                if key.starts_with(prefix) {
+                if key != KEY_CHECK && key.starts_with(prefix) {
                     keys.push(key);
                 }
             }

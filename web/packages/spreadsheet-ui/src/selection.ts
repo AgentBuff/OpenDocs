@@ -9,9 +9,9 @@ export interface CellCoordinate {
 /** Renderer selection model. Row/column/all are distinct kinds so a header
  * click never has to fake a cell anchor to be highlighted. */
 export type CellSelection =
-  | { kind: "cells"; anchor: CellCoordinate; focus: CellCoordinate }
+  | { kind: "cells"; anchor: CellCoordinate; focus: CellCoordinate; active?: CellCoordinate }
   | { kind: "row"; row: number; endRow?: number }
-  | { kind: "column"; column: number }
+  | { kind: "column"; column: number; endColumn?: number }
   | { kind: "all" };
 
 export interface GridBounds {
@@ -36,7 +36,7 @@ function rawSelectionRange(
     case "row":
       return { startRow: Math.min(selection.row, selection.endRow ?? selection.row), endRow: Math.max(selection.row, selection.endRow ?? selection.row), startColumn: 0, endColumn: bounds.columns - 1 };
     case "column":
-      return { startRow: 0, endRow: bounds.rows - 1, startColumn: selection.column, endColumn: selection.column };
+      return { startRow: 0, endRow: bounds.rows - 1, startColumn: Math.min(selection.column, selection.endColumn ?? selection.column), endColumn: Math.max(selection.column, selection.endColumn ?? selection.column) };
     case "all":
       return { startRow: 0, endRow: bounds.rows - 1, startColumn: 0, endColumn: bounds.columns - 1 };
   }
@@ -71,10 +71,12 @@ export function mergedAnchor(point: CellCoordinate, merges: readonly GridRange[]
 }
 
 /** One render coordinate per visible cell/merged rectangle, even when its anchor is offscreen. */
-export function visibleGridCells(window: GridRange, merges: readonly GridRange[]): CellCoordinate[] {
+export function visibleGridCells(window: GridRange, merges: readonly GridRange[], skip?: (row: number) => number): CellCoordinate[] {
   const intersecting = merges.filter((range) => range.startRow <= window.endRow && range.endRow >= window.startRow && range.startColumn <= window.endColumn && range.endColumn >= window.startColumn);
   const cells = new Map<string, CellCoordinate>();
   for (let row = window.startRow; row <= window.endRow; row++) {
+    if (skip) row = skip(row);
+    if (row > window.endRow) break;
     for (let column = window.startColumn; column <= window.endColumn; column++) {
       const anchor = mergedAnchor({ row, column }, intersecting);
       cells.set(`${anchor.row}:${anchor.column}`, anchor);
@@ -86,7 +88,7 @@ export function visibleGridCells(window: GridRange, merges: readonly GridRange[]
 /** The focused cell for the formula bar / navigation. Row/column/all selections
  * have no single focus, so the caller keeps a `lastAnchor` for keyboard travel. */
 export function activeCell(selection: CellSelection | null): CellCoordinate | null {
-  if (selection && selection.kind === "cells") return selection.anchor;
+  if (selection && selection.kind === "cells") return selection.active ?? selection.anchor;
   return null;
 }
 
@@ -213,22 +215,29 @@ export function serializeSpreadsheetClipboard(projection: SpreadsheetClipboardPr
 /** Parses external TSV or CSV without assigning it a source coordinate.
  * Consequently formulas from external apps are stored exactly as supplied;
  * only formulas copied inside this workbook receive relative translation. */
-export function parseSpreadsheetClipboard(text: string): SpreadsheetClipboardProjection | null {
+export function parseSpreadsheetClipboard(text: string, options?: {
+  // In a multi-select field a comma joins choices. Only tabs separate columns.
+  tabDelimited?: boolean;
+  // Defer type inference until each destination and its validation rules are known.
+  asText?: boolean;
+  onRaw?: (row: number, column: number, value: string) => void;
+}): SpreadsheetClipboardProjection | null {
   const normalized = text.replace(/\r\n?/g, "\n");
   if (!normalized) return null;
-  const delimiter = normalized.includes("\t") ? "\t" : ",";
-  const matrix = parseDelimitedMatrix(normalized, delimiter);
+  const delimiter = options?.tabDelimited || normalized.includes("\t") ? "\t" : ",";
+  const matrix = parseDelimitedMatrix(normalized, delimiter, false, true);
   if (matrix.length > 1 && matrix.at(-1)?.length === 1 && matrix.at(-1)?.[0] === "") matrix.pop();
   if (matrix.length === 0) return null;
-  const columnCount = Math.max(...matrix.map((row) => row.length));
+  const columnCount = matrix.reduce((width, row) => Math.max(width, row.length), 0);
   if (columnCount === 0) return null;
   const cells: SpreadsheetClipboardCellProjection[] = [];
   matrix.forEach((row, rowOffset) => row.forEach((raw, columnOffset) => {
     if (raw === "") return;
+    options?.onRaw?.(rowOffset, columnOffset, raw);
     cells.push({
       rowOffset,
       columnOffset,
-      ...(raw.startsWith("=") ? { formula: raw } : { value: clipboardTextValue(raw) }),
+      ...(options?.asText ? { value: raw } : raw.startsWith("=") ? { formula: raw } : { value: spreadsheetLiteral(raw) }),
       attrs: {},
       style: null,
     });
@@ -243,8 +252,17 @@ function clipboardValueText(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function clipboardTextValue(raw: string): unknown {
-  if (/^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) return Number(raw);
+/** Plain input from the editor or system clipboard. Avoid rounding long identifiers
+ * before a caller can decide whether a destination requires a number or text. */
+export function spreadsheetLiteral(raw: string, numeric = false): number | boolean | string {
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)) {
+    const mantissa = raw.split(/[eE]/, 1)[0];
+    const digits = mantissa.replace(/\D/g, "").replace(/^0+/, "");
+    const n = Number(raw);
+    if ((!numeric && /^[+-]?0\d/.test(raw)) || digits.length > 15 || !Number.isFinite(n) ||
+        (n === 0 && digits.length)) return raw;
+    return n;
+  }
   if (/^(true|false)$/i.test(raw)) return raw.toLowerCase() === "true";
   return raw;
 }
@@ -254,16 +272,35 @@ function quoteClipboardField(value: string, delimiter: string): string {
 }
 
 // Typed tables must decide how to interpret each raw string from its destination field.
-export function parseDelimitedMatrix(text: string, delimiter: string, strict = false): string[][] {
+export function parseDelimitedMatrix(text: string, delimiter: string, strict = false, spreadsheet = false): string[][] {
   const rows: string[][] = [[""]];
   let quoted = false;
   for (let index = 0; index < text.length; index += 1) {
     const character = text[index];
-    if (quoted) {
+    // Unquoted formulas often arrive directly from an editor. A comma in
+    // SUM(1,2) or a quoted sheet name belongs to that cell, not the next one.
+    // CSV-quoted fields still use the normal escaping rules below.
+    if (spreadsheet && !quoted && character === "=" && (index === 0 || text[index - 1] === delimiter || text[index - 1] === "\n")) {
+      const start = index;
+      let depth = 0, quote = "";
+      for (; index < text.length; index++) {
+        const ch = text[index];
+        if (ch === "\n" || ch === "\t") break;
+        if (quote) {
+          if (ch === quote && text[index + 1] === quote) index++;
+          else if (ch === quote) quote = "";
+        } else if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        else if (ch === delimiter && !depth) break;
+      }
+      rows.at(-1)![rows.at(-1)!.length - 1] = text.slice(start, index);
+      index--;
+    } else if (quoted) {
       if (character === '"' && text[index + 1] === '"') { rows.at(-1)![rows.at(-1)!.length - 1] += '"'; index += 1; }
       else if (character === '"') quoted = false;
       else rows.at(-1)![rows.at(-1)!.length - 1] += character;
-    } else if (character === '"' && (!strict || rows.at(-1)!.at(-1) === "")) quoted = true;
+    } else if (character === '"' && ((!strict && !spreadsheet) || rows.at(-1)!.at(-1) === "")) quoted = true;
     else if (character === delimiter) rows.at(-1)!.push("");
     else if (character === "\n") rows.push([""]);
     else rows.at(-1)![rows.at(-1)!.length - 1] += character;
@@ -329,32 +366,37 @@ export function pasteTargets(clipboard: ClipboardGrid, origin: CellCoordinate, b
   return targets;
 }
 
-/** Preserve each area's source origin so the engine translates its formulas
- * independently. Same-row selections pack horizontally, others stack by row.
- * Never read or materialize the gaps between disconnected selections. */
+/** Pack a rectangular lattice of visible bands without the hidden gaps.
+ * Keep each source origin for formula translation. Unrelated selections
+ * still stack vertically, in reading order, without unused padding. */
 export function spreadsheetClipboardLayout(parts: readonly SpreadsheetClipboardProjection[]) {
-  const first = parts[0];
-  const horizontal = first?.sourceOrigin && parts.every(part =>
-    part.sourceOrigin?.row === first.sourceOrigin?.row && part.rowCount === first.rowCount);
-  let row = 0, column = 0;
-  return parts.map(source => {
-    const placement = { row, column, source };
-    if (horizontal) column += source.columnCount;
-    else row += source.rowCount;
+  const first=parts[0]?.sourceOrigin;
+  const nextRow=parts.findIndex(p=>p.sourceOrigin?.row!==first?.row);
+  const across=nextRow===-1 ? parts.length : nextRow;
+  const aligned=first && across>1 && parts.length%across===0 && parts.every((p,i)=>{
+    const left=parts[i-i%across], top=parts[i%across];
+    return p.sourceOrigin && p.sourceOrigin.row===left.sourceOrigin?.row && p.rowCount===left.rowCount &&
+      p.sourceOrigin.column===top.sourceOrigin?.column && p.columnCount===top.columnCount;
+  });
+  let row=0,column=0;
+  return parts.map((source,i)=>{
+    const placement={row,column,source};
+    if (!aligned || (i+1)%across===0) {row+=source.rowCount;column=0;}
+    else column+=source.columnCount;
     return placement;
   });
 }
 
-export function serializeSpreadsheetAreas(parts: readonly SpreadsheetClipboardProjection[]): string {
-  if (parts.length <= 1 || spreadsheetClipboardLayout(parts)[1].row > 0)
-    return parts.map(serializeSpreadsheetClipboard).join("\n");
+export function serializeSpreadsheetAreas(parts: readonly SpreadsheetClipboardProjection[]):string {
+  const layout=spreadsheetClipboardLayout(parts);
+  if (parts.length<=1 || layout[1].row>0) return parts.map(serializeSpreadsheetClipboard).join("\n");
   // Serialize once so embedded quoted line breaks stay in the correct field.
-  const layout = spreadsheetClipboardLayout(parts);
+  const last=layout[layout.length-1];
   return serializeSpreadsheetClipboard({
-    rowCount: parts[0].rowCount,
-    columnCount: parts.reduce((sum, part) => sum + part.columnCount, 0),
-    cells: layout.flatMap(({ column, source }) => source.cells.map(cell =>
-      ({ ...cell, columnOffset: column + cell.columnOffset }))),
+    rowCount:last.row+last.source.rowCount,
+    columnCount:last.column+last.source.columnCount,
+    cells:layout.flatMap(({row,column,source})=>source.cells.map(cell=>
+      ({...cell,rowOffset:row+cell.rowOffset,columnOffset:column+cell.columnOffset}))),
   });
 }
 
@@ -371,32 +413,51 @@ export function spreadsheetReadingOrder(areas: readonly GridRange[]) {
 export function planSpreadsheetPaste(
   sources: readonly SpreadsheetClipboardProjection[], targets: readonly GridRange[],
   focus: CellCoordinate, bounds: { rows: number; columns: number },
+  repeatSelection = false,
 ) {
   if (!sources.length || (targets.length > 1 && sources.length !== 1 && sources.length !== targets.length))
     throw new Error("粘贴时请选择一个目标，或与复制区域数量相同的目标。");
   const multi = targets.length > 1 || sources.length > 1;
-  const placements = targets.length > 1
-    ? spreadsheetReadingOrder(targets).map((area, i) => ({
+  const selected = repeatSelection && sources.length === 1 ? spreadsheetReadingOrder(targets) : [];
+  const placements = targets.length > 1 || selected.length
+    ? (selected.length ? selected : spreadsheetReadingOrder(targets)).map((area, i) => ({
         row: area.startRow, column: area.startColumn, source: sources.length === 1 ? sources[0] : sources[i],
       }))
     : spreadsheetClipboardLayout(sources).map(({row,column,source}) =>
         ({row:focus.row+row, column:focus.column+column, source}));
   let total = 0;
-  const plans = placements.map(({row, column, source}) => {
-    const rowCount = Math.min(source.rowCount, bounds.rows - row);
-    const columnCount = Math.min(source.columnCount, bounds.columns - column);
-    if (rowCount <= 0 || columnCount <= 0 ||
-        (multi && (rowCount !== source.rowCount || columnCount !== source.columnCount)))
+  const plans = placements.map(({row, column, source},i) => {
+    let { rowCount, columnCount } = source;
+    const target = selected[i];
+    if (target && (target.endRow !== row || target.endColumn !== column)) {
+      const height = target.endRow-row+1, width = target.endColumn-column+1;
+      if (height % rowCount !== 0 || width % columnCount !== 0)
+        throw new Error("目标行列数须为复制区域的整数倍。也可以只选粘贴起点。");
+      rowCount = height;
+      columnCount = width;
+    }
+    if (row < 0 || column < 0 || rowCount <= 0 || columnCount <= 0 ||
+        row + rowCount > bounds.rows || column + columnCount > bounds.columns)
       throw new Error("粘贴超出工作表范围，未修改任何内容。");
     total += rowCount * columnCount;
-    if (multi && total > 100_000) throw new Error("多区域粘贴合计最多支持 100,000 个单元格。");
+    if (total > 100_000) throw new Error(multi ? "多区域粘贴合计最多支持 100,000 个单元格。" : "单次粘贴最多支持 100,000 个单元格。");
     const area = { startRow:row, startColumn:column, endRow:row+rowCount-1, endColumn:column+columnCount-1 };
-    const clipped = rowCount === source.rowCount && columnCount === source.columnCount ? source : {
-      ...source, rowCount, columnCount,
-      cells: source.cells.filter(cell => cell.rowOffset < rowCount && cell.columnOffset < columnCount),
-    };
-    return { area, source: clipped };
+    return { area, source };
   });
   if (spreadsheetAreasOverlap(plans.map(plan => plan.area))) throw new Error("粘贴目标重叠，未修改任何内容。");
   return plans;
+}
+
+/** Transpose the full sparse rectangle before planning bounds and permissions.
+ * Preserve the original top-left coordinate. The engine inverts the swapped
+ * offsets within each tile before translating mixed and relative references. */
+export function transposeSpreadsheetClipboard(source: SpreadsheetClipboardProjection): SpreadsheetClipboardProjection {
+  return {
+    rowCount: source.columnCount,
+    columnCount: source.rowCount,
+    ...(source.sourceOrigin ? {sourceOrigin:source.sourceOrigin} : {}),
+    cells: source.cells.map(({ rowOffset, columnOffset, ...cell }) =>
+      ({ ...cell, rowOffset: columnOffset, columnOffset: rowOffset }))
+      .sort((a, b) => a.rowOffset - b.rowOffset || a.columnOffset - b.columnOffset),
+  };
 }

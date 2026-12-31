@@ -223,7 +223,7 @@ async fn capabilities_expose_only_implemented_document_commands() {
             "stable",
             "preview",
             "preview",
-            "planned",
+            "preview",
         ),
         (
             "presentation",
@@ -1067,14 +1067,20 @@ async fn capability_catalog_locks_the_engine_command_surface() {
         "spreadsheet.setAutoFilter",
         "spreadsheet.upsertFilterColumn",
         "spreadsheet.clearFilter",
+        "spreadsheet.editNamedRange",
         "spreadsheet.setCalculationMode",
         "spreadsheet.setRowDimensions",
         "spreadsheet.setRowLayout",
+        "spreadsheet.setColumnLayout",
         "spreadsheet.setColumnDimensions",
         "spreadsheet.upsertConditionalFormat",
         "spreadsheet.deleteConditionalFormat",
         "spreadsheet.upsertDataValidation",
         "spreadsheet.deleteDataValidation",
+        "spreadsheet.groupAxis",
+        "spreadsheet.ungroupAxis",
+        "spreadsheet.setAxisGroupCollapsed",
+        "spreadsheet.setOutlineLevel",
         "spreadsheet.history",
         "spreadsheet.setCell",
         "spreadsheet.setCellStyle",
@@ -3223,7 +3229,9 @@ async fn spreadsheet_grid_projection_is_bounded_and_windowed() {
         .await;
     assert_eq!(status, StatusCode::OK, "结构投影:{structure}");
     let structure_sheets = structure["data"]["sheets"].as_array().unwrap();
-    assert!(structure_sheets.iter().any(|sheet| sheet["id"] == "s1"));
+    let sparse = structure_sheets.iter().find(|sheet| sheet["id"] == "s1").unwrap();
+    assert_eq!(sparse["metadata"]["rowCount"], 201);
+    assert_eq!(sparse["metadata"]["columnCount"], 301);
     assert!(structure_sheets
         .iter()
         .all(|sheet| sheet["cells"].as_array().unwrap().is_empty()));
@@ -3366,7 +3374,7 @@ async fn spreadsheet_merge_sort_and_projection_semantics() {
                 }],
                 "autoFilter": {
                     "range": {"startRow": 0, "startColumn": 0, "endRow": 2, "endColumn": 0},
-                    "columns": [{"column": 0, "predicate": {"type": "greaterThan", "value": 15}}]
+                    "columns": [{"column": 0, "predicate": {"type": "greaterThan", "value": 25}}]
                 },
                 "dataValidations": [], "mergedRanges": [], "media": []
              }}}
@@ -3396,7 +3404,8 @@ async fn spreadsheet_merge_sort_and_projection_semantics() {
         "10 不命中：{conditional:?}"
     );
     let filtered = proj["data"]["filteredOutRows"].as_array().unwrap();
-    assert_eq!(filtered, &[0], "值为 10 的第 0 行被筛选排除");
+    // Header row 0 stays visible for condition filters; row 1 (value 20 <= 25) is filtered out.
+    assert_eq!(filtered, &[1], "表头第 0 行保留，值为 20 的第 1 行被筛选排除");
 }
 
 #[tokio::test]
@@ -4053,7 +4062,7 @@ async fn spreadsheet_export_and_extended_formulas() {
     assert_eq!(html_status, StatusCode::OK);
     let html = String::from_utf8(html_bytes.to_vec()).unwrap();
     assert!(html.contains("<title>销售统计表</title>"), "{html}");
-    assert!(html.contains("<td>300</td>"), "{html}");
+    assert!(html.contains(r#"<td style="text-align:right">300</td>"#), "{html}");
 
     let (xlsx_status, xlsx_bytes) = app
         .send(get(&format!("/api/artifacts/{id}/export/xlsx")))
@@ -4750,8 +4759,14 @@ mod scene_reviews;
 #[path = "api/presentation_locks.rs"]
 mod presentation_locks;
 
+#[path = "api/spreadsheet_cell_history.rs"]
+mod spreadsheet_cell_history;
 #[path = "api/spreadsheet_privacy.rs"]
 mod spreadsheet_privacy;
+#[path = "api/spreadsheet_mentions.rs"]
+mod spreadsheet_mentions;
+#[path = "api/spreadsheet_filter_views.rs"]
+mod spreadsheet_filter_views;
 
 #[path = "api/collection_form.rs"]
 mod collection_form;
@@ -4761,3 +4776,6 @@ mod smart_automation;
 
 #[path = "api/cloud_files.rs"]
 mod cloud_files;
+
+#[path = "api/spreadsheet_presence.rs"]
+mod spreadsheet_presence;

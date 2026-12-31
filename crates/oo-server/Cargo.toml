@@ -6,7 +6,11 @@ license.workspace = true
 description = "open-office API 服务"
 default-run = "oo-server"
 
+[features]
+encrypted-storage = ["dep:libsqlite3-sys"]
+
 [dependencies]
+libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher"], optional = true }
 lopdf.workspace = true
 url = "2"
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
@@ -48,3 +52,8 @@ uuid = { version = "1", features = ["v4"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 zip.workspace = true
+
+[[bin]]
+name = "encrypt-office-copy"
+path = "src/bin/encrypt-office-copy.rs"
+required-features = ["encrypted-storage"]

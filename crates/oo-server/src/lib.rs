@@ -20,6 +20,8 @@ pub mod doc_import;
 mod document_protection;
 #[path = "routes.rs"]
 pub mod document_support;
+#[cfg(feature = "encrypted-storage")]
+pub mod encrypted_copy;
 pub mod error;
 pub mod events;
 pub mod mindmap_support;
@@ -37,9 +39,12 @@ mod revision_copy;
 mod revision_restore;
 mod smart_automation;
 mod smart_reference;
+mod spreadsheet_cell_history;
+mod spreadsheet_filter_views;
 mod spreadsheet_imports;
 mod spreadsheet_protection;
 pub mod spreadsheet_support;
+mod storage_cipher;
 pub mod store;
 pub mod transaction_kernel;
 pub mod translate;
@@ -147,7 +152,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/artifacts/{id}/presence/{session_id}",
-            axum::routing::put(presence::put),
+            axum::routing::put(presence::put).delete(presence::leave),
         )
         .route(
             "/api/artifacts/{id}/reviews",
@@ -266,6 +271,32 @@ pub fn build_router(state: AppState) -> Router {
             "/api/artifacts/collections/{form_id}",
             get(collection::view)
                 .post(collection::answer)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/{id}/spreadsheet-cell-history",
+            get(spreadsheet_cell_history::get)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/{id}/spreadsheet-filter-views",
+            get(spreadsheet_filter_views::get)
+                .post(spreadsheet_filter_views::change)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/{id}/spreadsheet-mention-candidates",
+            post(review::spreadsheet_mentions::candidates)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/{id}/spreadsheet-mentions",
+            post(spreadsheet_support::mention_transaction)
+                .layer(axum::middleware::map_response(collection::private_response)),
+        )
+        .route(
+            "/api/artifacts/{id}/spreadsheet-privacy-preview",
+            post(spreadsheet_protection::preview)
                 .layer(axum::middleware::map_response(collection::private_response)),
         )
         .route(

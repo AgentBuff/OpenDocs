@@ -44,9 +44,9 @@ export function useSpreadsheetInputDraft(id: string, owner: string, model: Sprea
     catch { setWarning("输入草稿无法保存到本机，请保持页面打开并完成保存。"); }
     ref.current = next; setDraft(next);
   }, [key, enabled]);
-  const update = useCallback((kind: SpreadsheetInputDraft["kind"], sheetId: string, cell: CellCoordinate, value: string) => {
+  const update = useCallback((kind: SpreadsheetInputDraft["kind"], sheetId: string, cell: CellCoordinate, value: string, initialBaseline?: string) => {
     const current = ref.current;
-    const baseline = current && sameTarget(current, sheetId, cell) ? current.baseline : spreadsheetCellText(model, sheetId, cell);
+    const baseline = current && sameTarget(current, sheetId, cell) ? current.baseline : initialBaseline ?? spreadsheetCellText(model, sheetId, cell);
     save({ kind, sheetId, cell: { ...cell }, value, baseline });
   }, [model, save]);
   const clear = useCallback(() => {

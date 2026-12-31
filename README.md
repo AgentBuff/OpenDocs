@@ -33,6 +33,8 @@ Open <http://127.0.0.1:5174>. The web command builds WASM and proxies API reques
 See [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture and
 contribution conventions.
 
+See [encrypted storage](crates/oo-server/ENCRYPTED-STORAGE.md) for an opt-in SQLCipher and encrypted blob deployment with a fresh data directory.
+
 ## Online documents
 
 Owners can grant viewer or editor access by user ID from the Share panel, then copy the document link. The server checks the recipient's current identity when the link opens. Recipients must sign in to the corresponding tenant.

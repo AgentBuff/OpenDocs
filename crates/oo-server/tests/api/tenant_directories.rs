@@ -348,3 +348,80 @@ async fn upgrading_old_directories_retains_rows_without_guessing_tenants() {
         assert_eq!(errors, 0);
     }
 }
+
+#[tokio::test]
+async fn sharing_contacts_are_private_to_the_current_tenant() {
+    let app = TestApp::new().await;
+    for (tenant, contact) in [("a", "bob"), ("b", "carol")] {
+        let doc = call(
+            &app,
+            tenant,
+            "alice",
+            "POST",
+            "/api/artifacts",
+            json!({"kind":"document"}),
+            201,
+        )
+        .await;
+        let path = format!("/api/artifacts/{}", doc["id"].as_str().unwrap());
+        call(
+            &app,
+            tenant,
+            "alice",
+            "PUT",
+            &format!("{path}/collaborators/{contact}"),
+            json!({"role":"viewer"}),
+            204,
+        )
+        .await;
+        let members = call(
+            &app,
+            tenant,
+            "alice",
+            "GET",
+            &format!("{path}/organization"),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(members["members"].as_array().unwrap().len(), 1);
+        assert_eq!(members["members"][0]["userId"], contact);
+    }
+}
+
+#[tokio::test]
+async fn collection_transfer_candidates_filter_the_same_owner_by_tenant() {
+    let app = TestApp::new().await;
+    for (tenant, form) in [("a", "internal"), ("b", "other")] {
+        let book = call(
+            &app,
+            tenant,
+            "alice",
+            "POST",
+            "/api/artifacts",
+            json!({"kind":"spreadsheet","title":form}),
+            201,
+        )
+        .await;
+        sqlx::query("INSERT INTO spreadsheet_collections(id,artifact_id,sheet_id,version,access_json) VALUES (?,?,'sheet1',1,'{}')")
+            .bind(form).bind(book["id"].as_str().unwrap()).execute(&app.pool).await.unwrap();
+    }
+    let target = call(
+        &app,
+        "a",
+        "alice",
+        "POST",
+        "/api/artifacts",
+        json!({"kind":"spreadsheet"}),
+        201,
+    )
+    .await;
+    let path = format!(
+        "/api/artifacts/{}/collection",
+        target["id"].as_str().unwrap()
+    );
+    let results = call(&app, "a", "alice", "GET", &path, Value::Null, 200).await;
+    let sources = results["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["id"], "internal");
+}

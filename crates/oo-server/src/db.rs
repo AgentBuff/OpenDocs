@@ -270,7 +270,17 @@ pub async fn connect_online(url: &str, journal: &str) -> Result<SqlitePool, sqlx
 }
 
 async fn connect_pool(options: SqliteConnectOptions) -> Result<SqlitePool, sqlx::Error> {
+    use sqlx::ConnectOptions;
     let options = options.create_if_missing(true).foreign_keys(true);
+    let key = crate::storage_cipher::database_key()?;
+    let encrypted = key.is_some();
+    let options = match key {
+        Some(key) => options
+            .disable_statement_logging()
+            .pragma("key", key)
+            .pragma("temp_store", "MEMORY"),
+        None => options,
+    };
 
     let pool = SqlitePoolOptions::new()
         // 内存库在连接关闭时就消失了，池子必须至少保住一条连接。
@@ -279,6 +289,15 @@ async fn connect_pool(options: SqliteConnectOptions) -> Result<SqlitePool, sqlx:
         .connect_with(options)
         .await?;
 
+    if encrypted {
+        // SQLite silently ignores unknown PRAGMAs. Verify the engine before migration.
+        let version = sqlx::query_scalar::<_, String>("PRAGMA cipher_version")
+            .fetch_optional(&pool)
+            .await?;
+        if version.as_deref().unwrap_or_default().is_empty() {
+            return Err(sqlx::Error::Configuration("SQLCipher 不可用".into()));
+        }
+    }
     migrate(&pool).await?;
     Ok(pool)
 }
@@ -1044,6 +1063,23 @@ pub async fn list_artifact_snapshots(
     .await
 }
 
+/// Descending window with one overlap revision for adjacent comparisons.
+pub(crate) async fn snapshot_window(
+    pool: &SqlitePool,
+    id: &str,
+    through: i64,
+    count: i64,
+) -> Result<Vec<ArtifactSnapshot>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{SNAPSHOT_SELECT} AND s.version <= ? ORDER BY s.version DESC LIMIT ?"
+    )))
+    .bind(id)
+    .bind(through)
+    .bind(count)
+    .fetch_all(pool)
+    .await
+}
+
 /// 通过文档 id 和版本定位不可变 snapshot；不存在时不泄露存储路径。
 pub async fn get_artifact_snapshot(
     pool: &SqlitePool,
@@ -1512,6 +1548,7 @@ impl SheetSchedule {
     }
 }
 pub(crate) struct SheetUpdate {
+    pub notice: Option<crate::review::spreadsheet_mentions::Notice>,
     pub metadata: Option<SheetMetadataUpdate>,
     pub schedule: SheetSchedule,
 }
@@ -1559,6 +1596,11 @@ pub(crate) async fn commit_artifact_transaction_internal(
         {
             transaction.rollback().await?;
             return Ok(None);
+        }
+        if let Some(notice) = update.notice {
+            notice
+                .commit(&mut transaction, commit.id, commit.author_id)
+                .await?;
         }
         update.metadata
     } else {

@@ -4,6 +4,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { checkedControl, checkedGuard } from "./support/toolbarChecks.js";
 
+import { sheetHeaders, sheetSession } from "./support/sheetIdentity.js";
+
 const api = "http://127.0.0.1:8788/api/artifacts";
 const sheetId = "sheet-1";
 const root = (id: string) => api + "/" + id;
@@ -157,16 +159,16 @@ test("跨文件引用选择区域、展开数值、自动更新、断网失效�
 });
 
 test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与循环引用", async ({ request, browser, page }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要本地多账号测试环境");
+  test.skip(!process.env.SHEET_TEST_KEY && process.env.OO_TRUST_USER_HEADER !== "1", "需要本地多账号测试环境");
   test.setTimeout(90000);
   const source = await create(request, "成本");
   const middle = await create(request, "中间表");
   const dest = await create(request, "跨文件权限");
   const d = root(dest),
     s = root(source);
-  const headers = { "x-oo-user": "range-viewer" };
+  const headers = process.env.SHEET_TEST_KEY ? sheetHeaders("range-window-viewer") : { "x-oo-user": "range-window-viewer" };
   const grant = async (id: string) =>
-    expect((await request.put(root(id) + "/collaborators/range-viewer", { data: { role: "viewer" } })).ok()).toBe(
+    expect((await request.put(root(id) + "/collaborators/range-window-viewer", { data: { role: "viewer" } })).ok()).toBe(
       true,
     );
   const get = async (id: string, peer = true) => {
@@ -187,11 +189,13 @@ test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与�
     formula(1, 0, '=SUM(IMPORTRANGE(CONCAT(A4,""),"A"&":A"))'),
     formula(0, 1, '=IMPORTRANGE("' + source + '","B1")'),
     formula(0, 2, "=IFERROR(A1+1,0)"),
+    formula(1, 4, '=IFERROR(FILTER(IMPORTRANGE(A4,"A1:B1"),IMPORTRANGE(A4,"A1:B1")>0),"不可读取")'),
+    formula(0, 4, '=XLOOKUP(B1,IMPORTRANGE(A4,"B1:B1"),IMPORTRANGE(A4,"A1:B1"),"缺失")'),
     formula(0, 3, '=IMPORTRANGE("' + middle + '","A1")'),
   ]);
   await grant(dest);
   await grant(middle);
-  const peer = await browser.newPage({ extraHTTPHeaders: headers });
+  const peer = await browser.newPage(process.env.SHEET_TEST_KEY ? sheetSession("range-window-viewer") : { extraHTTPHeaders: headers });
   try {
     await page.goto("/?doc=" + dest);
     await peer.goto("/?doc=" + dest + "&shared=1");
@@ -200,9 +204,12 @@ test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与�
     await expect(cell(peer, 0, 0)).toHaveText("#REF!");
     await expect(cell(peer, 0, 2)).toHaveText("0");
     await expect(cell(peer, 0, 3)).toHaveText("#REF!");
+    await expect(cell(peer, 1, 4)).toHaveText("不可读取");
     await grant(source);
+    await expect(cell(peer, 1, 5)).toHaveText("8612", { timeout: 14000 });
+    await expect(cell(peer, 1, 4)).toHaveText("7123");
     await expect(cell(peer, 1, 0)).toHaveText("7123", { timeout: 14000 });
-    for (const [i, t] of ["7123", "8612", "7124", "7123"].entries())
+    for (const [i, t] of ["7123", "8612", "7124", "7123", "7123", "8612"].entries())
       await expect(cell(peer, 0, i)).toHaveText(t, { timeout: 14000 });
     const protect = async (id: string, expectedVersion: number, hide: boolean) => {
       const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 };
@@ -222,14 +229,22 @@ test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与�
       expect(sheet.cells.every(c => !c.formula)).toBe(true);
       return sheet.cells.filter(c => c.row === 0).map(c => c.value);
     };
-    expect(await peerValues()).toEqual([7123, 8612, 7124, 7123]);
+    expect(await peerValues()).toEqual([7123, 8612, 7124, 7123, 7123, 8612]);
     await protect(source, 0, true);
     await expect(cell(peer, 1, 0)).toHaveText("#REF!", { timeout: 14000 });
-    expect(await peerValues()).toEqual(["#REF!", 8612, 0, "#REF!"]);
+    expect(await peerValues()).toEqual(["#REF!", 8612, 0, "#REF!", "#REF!"]);
     await expect(cell(peer, 0, 0)).toHaveText("#REF!", { timeout: 14000 });
     await expect(cell(peer, 0, 1)).toHaveText("8612");
     await expect(cell(peer, 0, 3)).toHaveText("#REF!");
+    await expect(cell(peer, 0, 4)).toHaveText("#REF!");
+    await expect(cell(peer, 0, 5)).toHaveText("");
+    await expect(cell(page, 0, 5)).toHaveText("8612");
     const masked = await get(dest);
+    expect(masked["0:5"]).toBeUndefined();
+    expect(masked["1:5"]).toBeUndefined();
+    await expect(cell(peer, 1, 4)).toHaveText("不可读取");
+    await expect(cell(peer, 1, 5)).toHaveText("");
+    await expect(cell(page, 1, 5)).toHaveText("8612");
     expect(JSON.stringify(masked)).not.toContain("7123");
     expect(masked["0:1"].value).toBe(8612);
     await protect(source, 1, false);
@@ -237,15 +252,20 @@ test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与�
     expect((await request.put(s + "/security", { data: { ...security, allowCopy: false } })).ok()).toBe(true);
     expect((await get(dest))["0:1"].value.code).toBe("invalidReference");
     expect((await get(dest, false))["0:1"].value).toBe(8612);
-    expect(await peerValues()).toEqual(["#REF!", "#REF!", 0, "#REF!"]);
+    expect(await peerValues()).toEqual(["#REF!", "#REF!", 0, "#REF!", "#REF!"]);
     const settings = await (await request.get(s + "/security")).json();
     expect((await request.put(s + "/security", { data: { ...settings, allowCopy: true } })).ok()).toBe(true);
     await expect(cell(peer, 0, 0)).toHaveText("7123", { timeout: 14000 });
-    expect((await request.delete(s + "/collaborators/range-viewer")).ok()).toBe(true);
+    await expect(cell(peer, 0, 5)).toHaveText("8612", { timeout: 14000 });
+    await expect(cell(peer, 1, 5)).toHaveText("8612", { timeout: 14000 });
+    expect((await request.delete(s + "/collaborators/range-window-viewer")).ok()).toBe(true);
     await expect(cell(peer, 0, 0)).toHaveText("#REF!", { timeout: 14000 });
     await expect(cell(peer, 0, 3)).toHaveText("#REF!");
     await expect(cell(page, 0, 0)).toHaveText("7123");
-    expect(await peerValues()).toEqual(["#REF!", "#REF!", 0, "#REF!"]);
+    await expect(cell(peer, 0, 5)).toHaveText("");
+    expect(await peerValues()).toEqual(["#REF!", "#REF!", 0, "#REF!", "#REF!"]);
+    await expect(cell(peer, 1, 4)).toHaveText("不可读取");
+    await expect(cell(peer, 1, 5)).toHaveText("");
     for (const fmt of ["csv", "tsv", "html"]) {
       const res = await request.get(d + "/export/" + fmt, { headers });
       expect(res.ok()).toBe(true);
@@ -298,10 +318,10 @@ test("跨文件引用扩展滚动范围，查找、索引和维度函数直接�
   expect((await (await request.get(d + "/snapshot")).json()).artifact.payload.data.sheets[0].cells).toHaveLength(
     6,
   );
-  if (process.env.OO_TRUST_USER_HEADER === "1") {
-    expect((await request.put(d + "/collaborators/range-bounds", { data: { role: "viewer" } })).ok()).toBeTruthy();
+  if (process.env.OO_TRUST_USER_HEADER === "1" || process.env.SHEET_TEST_KEY) {
+    expect((await request.put(d + "/collaborators/range-window-viewer", { data: { role: "viewer" } })).ok()).toBeTruthy();
     expect(
-      (await request.put(root(source) + "/collaborators/range-bounds", { data: { role: "viewer" } })).ok(),
+      (await request.put(root(source) + "/collaborators/range-window-viewer", { data: { role: "viewer" } })).ok(),
     ).toBeTruthy();
     const hidden = { startRow: 1499, endRow: 1499, startColumn: 0, endColumn: 0 };
     const p = await request.put(d + "/spreadsheet-protections", {
@@ -312,7 +332,7 @@ test("跨文件引用扩展滚动范围，查找、索引和维度函数直接�
       },
     });
     expect(p.ok(), await p.text()).toBe(true);
-    const projected = await request.get(d + windowPath, { headers: { "x-oo-user": "range-bounds" } });
+    const projected = await request.get(d + windowPath, { headers: process.env.SHEET_TEST_KEY ? sheetHeaders("range-window-viewer") : { "x-oo-user": "range-window-viewer" } });
     const restricted = (await projected.json()).data;
     expect(restricted.spillExtent).toBeUndefined();
     expect(restricted.values["0:0"].value.code).toBe("invalidReference");
@@ -370,4 +390,118 @@ test("跨表公式跟随中文工作表改名、导出、删除与撤销", async
   }
   await page.reload();
   await expect(cell(page, 0, 0)).toHaveText("43");
+});
+
+test("单元格动态切换来源与命名区域、整行引用，撤销来源授权后清除展开和导出", async ({ page, request, browser }) => {
+  test.skip(!process.env.SHEET_TEST_KEY, "需要独立测试账号");
+  test.setTimeout(90000);
+  const east = await create(request, "东部业绩");
+  const west = await create(request, "西部业绩");
+  const dest = await create(request, "分区取数");
+  const region = { name: "业绩", scopeSheetId: null, sheetId,
+    range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 } };
+  for (const [id, amount] of [[east, 8914], [west, 5327]] as const) {
+    await save(request, id, 1, [
+      value(0, 0, amount), value(0, 1, 10), value(0, 2, amount + 3),
+      { type: "editNamedRange", before: null, after: region },
+    ]);
+  }
+  await save(request, dest, 1, [
+    value(0, 7, east), value(1, 7, "业绩"),
+    formula(0, 0, '=IMPORTRANGE(CONCAT("?doc=",H1),H2)'),
+    formula(2, 0, '=SUM(IMPORTRANGE(H1,H2))'),
+  ]);
+  const user = "range-window-viewer";
+  for (const id of [east, west, dest]) {
+    expect((await request.put(root(id) + "/collaborators/" + user, { data: { role: "viewer" } })).ok()).toBeTruthy();
+  }
+  const peer = await browser.newPage(sheetSession(user));
+  const read = async (valuesOnly: boolean) => {
+    const res = await request.get(root(dest) + "/export/xlsx" + (valuesOnly ? "?valuesOnly=true" : ""),
+      { headers: sheetHeaders(user) });
+    expect(res.ok()).toBeTruthy();
+    const [sheet] = await readXlsxSheets(request, await res.body());
+    return sheet.cells.filter(c => c.column < 7);
+  };
+  const update = async (row: number, text: string) => {
+    await cell(page, row, 7).dblclick();
+    const editor = page.locator("input.ss-grid__editor");
+    await editor.fill(text);
+    const tx = page.waitForResponse(r => r.url().endsWith("/" + dest + "/transactions"));
+    await editor.press("Enter");
+    expect((await tx).ok()).toBeTruthy();
+  };
+  try {
+    await page.goto("/?doc=" + dest);
+    await peer.goto("/?doc=" + dest + "&shared=1");
+    await expect(cell(peer, 2, 0)).toHaveText("8924");
+    await update(0, west);
+    await expect(cell(peer, 0, 0)).toHaveText("5327", { timeout: 15000 });
+    await expect(cell(peer, 2, 0)).toHaveText("5337");
+    await update(1, "1:1");
+    await expect(cell(peer, 0, 2)).toHaveText("5330", { timeout: 15000 });
+    await expect(cell(peer, 2, 0)).toHaveText("10667");
+    expect((await read(true)).map(c => c.value)).toEqual([5327, 10, 5330, 10667]);
+    const raw = await read(false);
+    expect(raw).toHaveLength(2);
+    expect(raw.every(c => c.formula?.includes("IMPORTRANGE") && c.value == null)).toBeTruthy();
+    await update(1, "业绩");
+    await expect(cell(peer, 0, 2)).toHaveText("", { timeout: 15000 });
+    await expect(cell(peer, 2, 0)).toHaveText("5337");
+    expect((await request.delete(root(west) + "/collaborators/" + user)).ok()).toBeTruthy();
+    await expect(cell(peer, 0, 0)).toHaveText("#REF!", { timeout: 15000 });
+    await expect(cell(peer, 0, 1)).toHaveText("");
+    await expect(cell(peer, 2, 0)).toHaveText("#REF!");
+    expect((await read(true)).map(c => c.value)).toEqual(["#REF!", "#REF!"]);
+    await expect(cell(page, 0, 0)).toHaveText("5327");
+    await update(0, east);
+    await expect(cell(peer, 2, 0)).toHaveText("8924", { timeout: 15000 });
+  } finally { await peer.close(); }
+});
+
+test("整行授权覆盖未使用的末列，名称隐藏时仍能单独读取获准的地址", async ({ request }) => {
+  test.skip(!process.env.SHEET_TEST_KEY, "需要独立测试账号");
+  const source = await create(request, "权限来源");
+  const dest = await create(request, "范围检查");
+  await save(request, source, 1, [
+    value(0, 0, 4801), value(0, 1, 1637),
+    { type: "editNamedRange", before: null, after: {
+      name: "指标", scopeSheetId: null, sheetId, range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 },
+    } },
+  ]);
+  await save(request, dest, 1, [
+    formula(0, 0, '=IMPORTRANGE("' + source + '","1:1")'),
+    formula(1, 0, '=IMPORTRANGE("' + source + '","指标")'),
+    formula(2, 0, '=IMPORTRANGE("' + source + '","A1")'),
+  ]);
+  const viewer = "range-window-viewer";
+  for (const id of [source, dest]) {
+    expect((await request.put(root(id) + "/collaborators/" + viewer, { data: { role: "viewer" } })).ok()).toBeTruthy();
+  }
+  const get = async (asViewer: boolean) => {
+    const res = await request.get(root(dest) + windowPath, asViewer ? { headers: sheetHeaders(viewer) } : {});
+    expect(res.ok()).toBeTruthy();
+    return (await res.json()).data.values;
+  };
+  const full = await get(true);
+  expect(full["0:1"].value).toBe(1637);
+  expect(full["1:1"].value).toBe(1637);
+  const restrict = async (version: number, hidden: boolean) => {
+    const res = await request.put(root(source) + "/spreadsheet-protections", { data: {
+      expectedRevision: 2, expectedVersion: version, rules: hidden ? [
+        { sheetId, range: { startRow: 0, endRow: 0, startColumn: 16383, endColumn: 16383 }, defaultAccess: "hidden", members: {} },
+      ] : [],
+    } });
+    expect(res.ok(), await res.text()).toBeTruthy();
+  };
+  await restrict(0, true);
+  const limited = await get(true);
+  for (const row of [0, 1]) {
+    expect(limited[row + ":0"].value.code).toBe("invalidReference");
+    expect(limited[row + ":1"]).toBeUndefined();
+  }
+  expect(limited["2:0"].value).toBe(4801);
+  expect(await get(false)).toEqual(full);
+  await restrict(1, false);
+  expect(await get(true)).toEqual(full);
 });

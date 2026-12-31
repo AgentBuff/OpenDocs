@@ -321,8 +321,16 @@ pub async fn change(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(change): Json<Change>,
 ) -> Result<StatusCode, AppError> {
+    // Removal must still work for departed or disabled recipients.
+    if let Action::SetMember { user_id, .. } | Action::Transfer { user_id } = &change.action {
+        state
+            .oidc
+            .require_recipient(&headers, &user, user_id)
+            .await?;
+    }
     let _guard = state.write_lock.lock().await;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let space = access(&mut tx, &id, &user).await?;

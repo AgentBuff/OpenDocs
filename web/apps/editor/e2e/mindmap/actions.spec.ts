@@ -460,9 +460,17 @@ test("导出 SVG、PNG、两种 PDF、网页、大纲与完整数据，打印仅
   await add(page, map, "子主题");
   const before = await map.snapshot();
   const download = async (label: string, ext: string, mode?: string) => {
-    const [fileObject] = await Promise.all([page.waitForEvent("download"), file(map, label)]);
+    // Authenticated downloads use a blob URL. Check the actual PDF request.
+    const [fileObject, response] = await Promise.all([
+      page.waitForEvent("download"),
+      mode ? page.waitForResponse(r => new URL(r.url()).pathname === new URL(api).pathname + "/" + map.id + "/export/pdf") : undefined,
+      file(map, label),
+    ]);
     expect(fileObject.suggestedFilename()).toMatch(new RegExp("\\." + ext + "$"));
-    if (mode) expect(new URL(fileObject.url()).searchParams.get("mode")).toBe(mode);
+    if (mode) {
+      expect(response?.ok()).toBe(true);
+      expect(new URL(response!.url()).searchParams.get("mode")).toBe(mode);
+    }
     return readFile(await fileObject.path());
   };
   const svgLabel = "导出矢量图 (.svg)";

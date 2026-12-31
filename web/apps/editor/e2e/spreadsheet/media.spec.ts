@@ -1,3 +1,4 @@
+import { sheetHeaders, sheetSession } from "../support/sheetIdentity.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { mediaPng } from "../support/mediaFixture.js";
@@ -21,7 +22,7 @@ async function saved(request: APIRequestContext, revision: number) {
 async function send(request: APIRequestContext, revision: number, command: Record<string, unknown>, user?: string) {
   const transactionId = crypto.randomUUID();
   return request.post(base + "/" + id + "/transactions", {
-    headers: { "if-match": '"' + revision + '"', "x-transaction-id": transactionId, ...(user ? { "x-oo-user": user } : {}) },
+    headers: { "if-match": '"' + revision + '"', "x-transaction-id": transactionId, ...(user ? sheetHeaders(user) : {}) },
     data: { protocolVersion: 1, baseRevision: revision, transactionId, artifactId: id, origin: "local", actorId: "media",
       intentId: crypto.randomUUID(), commands: [{ typeId: "spreadsheet." + command.type, commandId: crypto.randomUUID(),
         payload: { sheetId: "sheet-1", ...command } }] },
@@ -231,7 +232,7 @@ test("浮动图片拖动、缩放、键盘移动、刷新、工作表复制和�
 
 test("空白格和已链接单元格右键插入，附件与图片对读者只读，隐藏区域阻止资产访问", async ({ browser, page, request }) => {
   test.setTimeout(60000);
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要多账号测试服务器");
+  test.skip(!process.env.SHEET_TEST_KEY, "需要多账号测试服务器");
   for (let row = 0; row < 3; row++) {
     const res = await send(request, row + 1, { type: "setCell", row, column: 0, value: "资料", attrs: { hyperlink: "https://example.org/" } });
     expect(res.ok()).toBeTruthy();
@@ -248,11 +249,11 @@ test("空白格和已链接单元格右键插入，附件与图片对读者只�
   const [image, attachment] = await saved(request, 8);
   const path = base + "/" + id;
   const user = "media-reader";
-  const headers = { "x-oo-user": user };
+  const headers = sheetHeaders(user);
   const resource = path + "/assets/" + attachment.target;
   expect([403, 404]).toContain((await request.get(resource, { headers })).status());
   expect((await request.put(path + "/collaborators/" + user, { data: { role: "viewer" } })).ok()).toBeTruthy();
-  const reader = await browser.newPage({ extraHTTPHeaders: headers });
+  const reader = await browser.newPage(sheetSession(user));
   try {
     await reader.goto(page.url() + "&shared=1");
     await expect(reader.getByLabel("只读表格")).toBeVisible();
@@ -399,10 +400,9 @@ test("开始和数据两处排序让仅含图片或附件的列跟随相应记�
     const ribbon = page.getByRole("toolbar", { name: area, exact: true });
     for (const direction of ["升序", "降序"]) {
       await cell(page, 0, 0).click();
-      if (area === "开始") {
-        await ribbon.getByRole("button", { name: "排序", exact: true }).click();
-        await page.getByRole("menuitem", { name: direction, exact: true }).click();
-      } else await ribbon.getByRole("button", { name: direction, exact: true }).click();
+      await ribbon.getByRole("button", { name: "排序", exact: true }).click();
+      const menuLabel = area === "开始" ? direction : (direction === "升序" ? "升序排列 (A → Z)" : "降序排列 (Z → A)");
+      await page.getByRole("menuitem", { name: menuLabel, exact: true }).click();
       const [attachment, image] = await saved(request, ++revision);
       const first = direction === "升序" ? 1 : 2;
       expect(image.anchor.startRow).toBe(first - 1);
@@ -410,8 +410,8 @@ test("开始和数据两处排序让仅含图片或附件的列跟随相应记�
       await expect(cell(page, 0, 0)).toHaveText(String(first));
       await expect(button(page, "查看单元格图片 B" + first)).toBeVisible();
       await expect(button(page, "查看附件 B" + (3 - first))).toContainText(file.name);
-      checked(area === "开始" ? "开始 · 排序" : area, direction);
-      if (area === "开始") checked("开始", "排序");
+      checked(area + " · 排序", menuLabel);
+      checked(area, "排序");
     }
   }
   await button(page, "撤销").click();

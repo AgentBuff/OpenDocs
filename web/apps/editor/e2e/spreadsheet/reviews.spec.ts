@@ -1,9 +1,10 @@
+import { sheetHeaders, sheetSession } from "../support/sheetIdentity.js";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { checkedControl, checkedGuard } from "../support/toolbarChecks.js";
 
 const root = "http://127.0.0.1:8788/api/artifacts";
-const as = (user: string) => ({ "x-oo-user": user });
+const as = sheetHeaders;
 const anchor = { version: 1, revision: 1, sheetId: "sheet-1", row: 0, column: 0 };
 const create = (body: string, cell = anchor) => ({ threadId: randomUUID(), messageId: randomUUID(), body, anchor: cell, mentions: [] });
 let id: string, url: string;
@@ -139,7 +140,7 @@ test.describe("批注请求重放", () => {
 });
 
 test("跨账号隐藏批注、只读与编辑授权，拒绝越权回复及过期状态", async ({ page, request, browser }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
+  test.skip(!process.env.SHEET_TEST_KEY, "需要独立的 Core 测试身份");
   const api = url + "/reviews";
   for (const [user, role] of [["writer", "editor"], ["reader", "viewer"]]) {
     expect((await request.put(url + "/collaborators/" + user, { data: { role } })).status()).toBe(204);
@@ -163,8 +164,8 @@ test("跨账号隐藏批注、只读与编辑授权，拒绝越权回复及过�
   }
   await page.goto("/?doc=" + id);
   const link = new URL("/?doc=" + id + "&shared=1", page.url()).href;
-  const editor = await browser.newPage({ extraHTTPHeaders: writer });
-  const viewer = await browser.newPage({ extraHTTPHeaders: as("reader") });
+  const editor = await browser.newPage(sheetSession("writer"));
+  const viewer = await browser.newPage(sheetSession("reader"));
   try {
     await editor.goto(link);
     await editor.getByLabel("查看批注 B1").click();
@@ -263,7 +264,7 @@ test("列表可跨工作表定位，删除工作表后不在同地址误显，�
 });
 
 test("合并区域只接受左上角锚点，覆盖其他格的保护也约束整条讨论", async ({ request, browser, baseURL }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
+  test.skip(!process.env.SHEET_TEST_KEY, "需要独立的 Core 测试身份");
   const transactionId = randomUUID();
   const range = { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 };
   const merge = await request.post(url + "/transactions", {
@@ -279,7 +280,7 @@ test("合并区域只接受左上角锚点，覆盖其他格的保护也约束�
   expect((await request.post(api, { data })).status()).toBe(201);
   const headers = as("writer");
   expect((await request.put(url + "/collaborators/writer", { data: { role: "editor" } })).status()).toBe(204);
-  const peer = await browser.newPage({ extraHTTPHeaders: headers });
+  const peer = await browser.newPage(sheetSession("writer"));
   try {
     await peer.goto(new URL("/?doc=" + id + "&shared=1", baseURL).href);
     const a1 = peer.locator('[data-cell="0:0"]');
@@ -369,8 +370,8 @@ test("批注快捷键绑定当前选区，输入中不触发，发送与刷新�
   expect(await (await request.get(url + "/snapshot")).json()).toEqual(before);
 });
 
-test("B3 批注提及只送达已授权成员，隐藏 B3 后通知摘要消失",async({page,request})=>{
-  const reader="user-"+randomUUID(), outsider="guest-"+randomUUID();
+test("B3 批注提及只送达已授权成员，隐藏 B3 后通知摘要消失",async({page,request,browser})=>{
+  const reader="review-reader", outsider="guest-"+randomUUID();
   expect((await request.put(url+"/collaborators/"+reader,{data:{role:"viewer"}})).status()).toBe(204);
   await page.goto("/?doc="+id);
   await page.locator('[data-cell="2:1"]').click({button:"right"});
@@ -384,13 +385,16 @@ test("B3 批注提及只送达已授权成员，隐藏 B3 后通知摘要消失"
   const inbox=async(user:string)=>(await (await request.get(root+"/notifications",{headers:as(user)})).json()).items;
   expect(await inbox(outsider)).toEqual([]);
   expect((await inbox(reader))[0]).toMatchObject({artifactId:id,preview:body,event:"mention"});
-  await page.setExtraHTTPHeaders(as(reader));
-  await page.goto("/");
-  await page.getByRole("button",{name:"协作通知",exact:true}).click();
-  await page.getByRole("dialog",{name:"协作通知"}).getByRole("link").filter({hasText:body}).click();
-  await expect(panel.getByRole("article")).toContainText(body);
-  await expect(panel.getByLabel("回复内容")).toHaveCount(0);
-  await expect(panel).toContainText("B3");
+  const peer = await browser.newPage(sheetSession(reader));
+  try {
+    const thread = peer.getByRole("complementary", {name:"表格批注"});
+    await peer.goto("/");
+    await peer.getByRole("button",{name:"协作通知",exact:true}).click();
+    await peer.getByRole("dialog",{name:"协作通知"}).getByRole("link").filter({hasText:body}).click();
+    await expect(thread.getByRole("article")).toContainText(body);
+    await expect(thread.getByLabel("回复内容")).toHaveCount(0);
+    await expect(thread).toContainText("B3");
+  } finally { await peer.close(); }
   const rule={sheetId:"sheet-1",range:{startRow:2,endRow:2,startColumn:1,endColumn:1},defaultAccess:"hidden",members:{}};
   expect((await request.put(url+"/spreadsheet-protections",{data:{expectedVersion:0,expectedRevision:1,rules:[rule]}})).status()).toBe(200);
   expect(await inbox(reader)).toEqual([expect.objectContaining({event:"share",preview:null})]);
@@ -573,7 +577,7 @@ test("所有者可导出含批注的 Excel，重导入只恢复未解决的文�
   const {readFile}=await import("node:fs/promises");
   const {unzipSync,strFromU8}=await import("fflate");
   const api=url+"/reviews";
-  const editor="peer-"+randomUUID();
+  const editor="review-editor";
   const endpoint=url+"/export/xlsx?includeComments=true";
   const note=create("核对 <预算> & 设计 @未授权人员",{...anchor,row:2,column:1});
   const done=create("已关闭的讨论");

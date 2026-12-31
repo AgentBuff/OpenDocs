@@ -1,3 +1,4 @@
+import { sheetHeaders, sheetSession } from "../support/sheetIdentity.js";
 import { readFile } from "node:fs/promises";
 import type { CellModel } from "@open-office/schema/artifact";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
@@ -29,7 +30,7 @@ async function write(request: APIRequestContext, id: string, revision: number, p
     headers: {
       "if-match": `"${revision}"`,
       "x-transaction-id": transactionId,
-      ...(user ? { "x-oo-user": user } : {}),
+      ...(user ? sheetHeaders(user) : {}),
     },
     data: {
       protocolVersion: 1,
@@ -238,8 +239,8 @@ test("文档选择器按权限列出目标，链接不授予访问权限", async
     checked("右键插入（已链接）", "批注");
     await expect.poll(() => snapshot(request, id)).toMatchObject({ revision: 3 });
     expect(JSON.stringify(await snapshot(request, id))).not.toContain(title);
-    if (process.env.OO_TRUST_USER_HEADER === "1") {
-      const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "sheet-link-reader" } });
+    if (process.env.SHEET_TEST_KEY) {
+      const reader = await browser.newPage(sheetSession("sheet-link-reader"));
       const grant = async (file: string) =>
         expect(
           (
@@ -291,7 +292,7 @@ test("服务端校验、保护区域与编辑期间的远端修改", async ({ pa
   await expect(dialog(page).getByRole("alert")).toContainText("单元格已发生变化");
   await page.keyboard.press("Escape");
   await expect(cell(page).getByRole("link")).toHaveAttribute("href", edited);
-  if (process.env.OO_TRUST_USER_HEADER === "1") {
+  if (process.env.SHEET_TEST_KEY) {
     const user = "sheet-link-editor";
     await request.put(base + "/" + id + "/collaborators/" + user, { data: { role: "editor" } });
     const rule = {
@@ -308,7 +309,7 @@ test("服务端校验、保护区域与编辑期间的远端修改", async ({ pa
       ).ok()
     ).toBeTruthy();
     expect((await write(request, id, 2, { href: url }, user)).status()).toBe(403);
-    const hidden = await request.get(base + "/" + id + "/snapshot", { headers: { "x-oo-user": user } });
+    const hidden = await request.get(base + "/" + id + "/snapshot", { headers: sheetHeaders(user) });
     expect(hidden.ok()).toBeTruthy();
     expect(await hidden.text()).not.toContain(edited);
   }
@@ -331,6 +332,10 @@ test("直接改字、切换下拉选项和复制工作表保留单元格链接",
   await a1.click();
   await page.getByRole("tab", { name: "插入", exact: true }).click();
   await bar(page).getByRole("button", { name: "下拉选项", exact: true }).click();
+  const dropdownDialog = page.getByRole("dialog", { name: "数据验证", exact: true });
+  await expect(dropdownDialog).toBeVisible();
+  await dropdownDialog.getByLabel("下拉选项", { exact: true }).fill("未开始\n进行中\n已完成\n已延期");
+  await dropdownDialog.getByRole("button", { name: "应用验证", exact: true }).click();
   await expect(page.getByText("已同步 · revision 6", { exact: true })).toBeVisible();
   await expect(a1.getByRole("link")).toHaveAttribute("href", url);
   await page.getByRole("button", { name: "展开 A1 下拉选项" }).click();
@@ -439,10 +444,10 @@ test("表内链接跨表选择区域，改名、只读访问、XLSX 往返、删
   checked("工作表操作", "重命名工作表");
   await jump(page).click();
   await expect(activeTab(page)).toContainText("收支明细");
-  if (process.env.OO_TRUST_USER_HEADER === "1") {
+  if (process.env.SHEET_TEST_KEY) {
     const user = "internal-reader";
     await request.put(base + "/" + id + "/collaborators/" + user, { data: { role: "viewer" } });
-    const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": user } });
+    const reader = await browser.newPage(sheetSession(user));
     try {
       await reader.goto(page.url() + "&shared=1");
       await expect(reader.getByRole("main", { name: "只读表格" })).toBeVisible();
@@ -535,7 +540,7 @@ test("表内链接拒绝无效工作表、混合链接和隐藏目标", async ({
     expect((await write(request, id, 1, invalid)).status()).toBe(400);
   }
   expect((await write(request, id, 1, payload)).ok()).toBeTruthy();
-  if (process.env.OO_TRUST_USER_HEADER !== "1") return;
+  if (!process.env.SHEET_TEST_KEY) return;
   const user = "internal-editor";
   await request.put(base + "/" + id + "/collaborators/" + user, { data: { role: "editor" } });
   const rule = { sheetId: "sheet-1", range: { ...range, startRow: 3, startColumn: 2 }, defaultAccess: "hidden", members: {} };
@@ -543,14 +548,14 @@ test("表内链接拒绝无效工作表、混合链接和隐藏目标", async ({
     data: { expectedRevision: 2, expectedVersion: 0, rules: [rule] },
   })).ok()).toBeTruthy();
   for (const patch of [payload, raw]) expect((await write(request, id, 2, { ...patch, row: 1 }, user)).status()).toBe(403);
-  const masked = await request.get(base + "/" + id + "/snapshot", { headers: { "x-oo-user": user } });
+  const masked = await request.get(base + "/" + id + "/snapshot", { headers: sheetHeaders(user) });
   expect((await masked.json()).artifact.payload.data.sheets[0].cells[0]).toMatchObject({ value: "目录", attrs: {} });
   expect(await masked.text()).not.toContain("internalLink");
   expect(await masked.text()).not.toContain("内部专用");
-  const html = await request.get(base + "/" + id + "/export/html", { headers: { "x-oo-user": user } });
+  const html = await request.get(base + "/" + id + "/export/html", { headers: sheetHeaders(user) });
   expect(html.ok()).toBeTruthy();
   expect(await html.text()).not.toContain("内部专用");
-  const editor = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": user } });
+  const editor = await browser.newPage(sheetSession(user));
   try {
     await editor.goto("/?doc=" + id + "&shared=1");
     await expect(cell(editor, "3:2")).toHaveAttribute("data-access", "hidden");
@@ -852,14 +857,14 @@ test("批量链接对合并格只写一次，选区包含复选框时禁用三�
 });
 
 test("受限编辑者选区含一个只读格时不允许部分写入链接", async ({ request, browser }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "Requires distinct editor sessions");
+  test.skip(!process.env.SHEET_TEST_KEY, "Requires distinct editor sessions");
   const user = "batch-link-editor";
   expect((await request.put(base + "/" + id + "/collaborators/" + user, { data: { role: "editor" } })).ok()).toBeTruthy();
   const rule = { sheetId: "sheet-1", range: { startRow: 0, endRow: 0, startColumn: 1, endColumn: 1 }, defaultAccess: "view", members: {} };
   expect((await request.put(base + "/" + id + "/spreadsheet-protections", {
     data: { expectedRevision: 1, expectedVersion: 0, rules: [rule] },
   })).ok()).toBeTruthy();
-  const page = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": user } });
+  const page = await browser.newPage(sheetSession(user));
   try {
     await page.goto("/?doc=" + id + "&shared=1");
     await expect(cell(page, "0:1")).toHaveAttribute("data-access", "view");
@@ -886,7 +891,7 @@ test("受限编辑者选区含一个只读格时不允许部分写入链接", as
     expect(result.payload.data.sheets[0].cells.map((c: CellModel) => c.column).sort()).toEqual([2, 3]);
     checked("插入", "链接");
     const title = "可访问原件-" + id.slice(0, 8);
-    const headers = { "x-oo-user": user };
+    const headers = sheetHeaders(user);
     const target = await request.post(base, { headers, data: { kind: "document", title } });
     expect(target.ok()).toBeTruthy();
     const targetId = (await target.json()).id;
@@ -912,7 +917,7 @@ const mimeXlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sh
 
 async function uploadBook(page: Page, buffer: Buffer, strict: boolean) {
   await page.goto("/");
-  await page.getByTitle("工作区设置与导入配置").filter({ visible: true }).first().click();
+  await page.getByRole("button", { name: /^(账号菜单，|工作区设置$)/ }).filter({ visible: true }).first().click();
   await page.getByLabel("导入策略").click();
   const mode = strict ? "有损内容直接拒绝" : "兼容导入并报告降级";
   await page.getByRole("option", { name: mode }).click();
@@ -1045,4 +1050,51 @@ test("从工作台导入带链接的公式，在公式栏改动上游数值，�
   } finally {
     for (const id of ids) await request.delete(base + "/" + id);
   }
+});
+
+test("同名工作簿和工作表区域可区分，批量链接跳转及严格 XLSX 往返", async ({ request, page }) => {
+  const { unzipSync, strFromU8, strToU8, zipSync } = await import("fflate");
+  expect((await write(request, id, 1, { type: "createSheet", id: "detail", name: "明细" })).ok()).toBeTruthy();
+  const archive = unzipSync(await (await request.get(base + "/" + id + "/export/xlsx")).body());
+  const part = "xl/workbook.xml";
+  archive[part] = strToU8(strFromU8(archive[part]).replace("</sheets>", `</sheets><definedNames>
+    <definedName name="Budget">'明细'!$B$3:$C$4</definedName>
+    <definedName name="Budget" localSheetId="0">'明细'!$E$6</definedName>
+    </definedNames>`));
+  const importFile = async (buffer: Buffer) => {
+    const result = await request.post(base + "/import", { multipart: { mode: "strict", file: {
+      name: "命名区域.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer,
+    } } });
+    expect(result.ok(), await result.text()).toBeTruthy();
+    return (await result.json()).id;
+  };
+  const source = await importFile(Buffer.from(zipSync(archive)));
+  try {
+    await page.goto("/?doc=" + source);
+    await page.locator(".ss__sheet-tab").first().click();
+    await selectAcross(page, "0:0", "0:1");
+    await page.keyboard.press("Control+k");
+    await mode(page).click();
+    const named = dialog(page).getByLabel("命名区域", { exact: true });
+    await named.selectOption({ label: "Budget（Sheet 1） · 明细!E6" });
+    await expect(dialog(page).getByLabel("单元格或区域")).toHaveValue("E6");
+    await named.selectOption({ label: "Budget（工作簿） · 明细!B3:C4" });
+    await expect(dialog(page).getByLabel("单元格或区域")).toHaveValue("B3:C4");
+    await save(page);
+    await expect(jump(page)).toBeVisible();
+    await expect.poll(() => snapshot(request, source)).toMatchObject({ revision: 2 });
+    await jump(page).click();
+    await expect(activeTab(page)).toContainText("明细");
+    await expect(cell(page, "3:2")).toHaveClass(/is-selected/);
+    const copy = await importFile(await (await request.get(base + "/" + source + "/export/xlsx")).body());
+    try {
+      const model = (await snapshot(request, copy)).payload.data;
+      expect(model.metadata.namedRanges).toHaveLength(2);
+      expect(model.sheets[0].cells).toHaveLength(2);
+      for (const sourceCell of model.sheets[0].cells)
+        expect(sourceCell.attrs.internalLink).toEqual({
+          sheetId: model.sheets[1].id, range, namedRange: { name: "Budget", scopeSheetId: null },
+        });
+    } finally { await request.delete(base + "/" + copy); }
+  } finally { await request.delete(base + "/" + source); }
 });

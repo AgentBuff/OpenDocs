@@ -1,3 +1,4 @@
+import { downloadAuthenticatedFile } from "../auth/index.js";
 import { useAssetSource } from "../hooks/useAssetSource.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import type { GridRange, SheetMedia } from "@open-office/schema/artifact";
@@ -133,7 +134,6 @@ function MediaContextMenu({ target, name, url, preview, save, copy, remove, cell
   cellMenu?: (row: number, column: number, position: { x: number; y: number }) => void;
   close(): void;
 }) {
-  const source = useAssetSource(url);
   const { item, trigger, x, y } = target;
   const { startRow: row, startColumn: column } = item.anchor;
   const attachment = item.relationship === "attachment";
@@ -165,10 +165,6 @@ function MediaContextMenu({ target, name, url, preview, save, copy, remove, cell
       return;
     }
     navigateMenu(event);
-    if (event.key === " " && event.target instanceof HTMLAnchorElement) {
-      event.preventDefault();
-      event.target.click();
-    }
   }
   return <>
     <div className="ss__ctxmenu-overlay" onPointerDown={dismiss} onContextMenu={event => event.preventDefault()} />
@@ -181,7 +177,10 @@ function MediaContextMenu({ target, name, url, preview, save, copy, remove, cell
           ...item, relationship: floating ? "cellImage" : "floatingImage", anchor: atCell({ row, column }, !floating),
         }))}>转为{floating ? "单元格图片" : "浮动图片"}</button>
       </>}
-      {canDownload && <a role="menuitem" download={name ?? ""} href={source || undefined} onClick={dismiss}>下载原文件</a>}
+      {canDownload && <button type="button" role="menuitem" disabled={busy} onClick={() => void change(async () => {
+        await downloadAuthenticatedFile(url, name ?? (attachment ? "附件" : "图片"));
+        return true;
+      })}>下载原文件</button>}
       {!floating && cellMenu && <button type="button" role="menuitem" onClick={() => {
         dismiss();
         cellMenu(row, column, { x, y });
@@ -255,7 +254,7 @@ function MediaDialog({ item, asset, url, save, remove, close, canDownload }: {
   save?: (item: SheetMedia) => Promise<boolean>; remove?: () => Promise<boolean>; close(): void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const source = useAssetSource(url);
+  const source = useAssetSource(item.relationship === "attachment" ? "" : url);
   const [dest, setDest] = useState(address(item));
   const [error, setError] = useState("");
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -286,7 +285,11 @@ function MediaDialog({ item, asset, url, save, remove, close, canDownload }: {
     {error && <p role="alert">{error}</p>}
     <footer>
       {remove && <button onClick={async () => { if (await remove()) close(); else setError("删除失败，请重试"); }}>删除{attachment ? "附件" : "图片"}</button>}
-      {canDownload && <a download={name} href={source || undefined}>下载原文件</a>}
+      {canDownload && <a download={name} href={url} onClick={event => {
+        event.preventDefault();
+        setError("");
+        void downloadAuthenticatedFile(url, name).catch(reason => setError(reason instanceof Error ? reason.message : "下载失败，请重试"));
+      }}>下载原文件</a>}
     </footer>
   </dialog>;
 }

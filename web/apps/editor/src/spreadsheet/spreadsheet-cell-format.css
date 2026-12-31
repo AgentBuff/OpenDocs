@@ -1,0 +1,49 @@
+.ss-cell-format {
+  color:var(--oo-color-text); background:var(--oo-color-surface);
+  font-size:13px; width:min(488px, calc(100vw - 24px)); padding:0; margin:auto;
+  border:1px solid var(--oo-color-border); border-radius:12px;
+  box-shadow:0 18px 58px #11182724; max-height:calc(100dvh - 24px); overflow:auto;
+}
+.ss-cell-format::backdrop { background:rgb(16 23 36 / 26%); }
+.ss-cell-format form { padding:16px 22px 18px; }
+.ss-cell-format :where(header,footer,.ss-cell-format__tabs,.ss-cell-format__wide,label) {
+  display:flex; gap:8px; align-items:center;
+}
+.ss-cell-format header { justify-content:space-between; }
+.ss-cell-format h2 { font-size:16px; margin:0; }
+.ss-cell-format :is(button,select,input:not([type=checkbox])) {
+  font:inherit; color:inherit; background:var(--oo-color-surface); padding:0 10px; height:32px;
+  border:1px solid var(--oo-color-border); border-radius:6px; min-width:0; box-sizing:border-box;
+}
+.ss-cell-format :is(select,input:not([type=checkbox])) { flex:1; }
+.ss-cell-format input[type=color] { padding:2px 4px; cursor:pointer; }
+.ss-cell-format input[type=checkbox] { margin:0; accent-color:var(--oo-color-accent); }
+.ss-cell-format button { cursor:pointer; }
+.ss-cell-format :disabled { opacity:.5; cursor:default; }
+.ss-cell-format button:hover:not(:disabled) { background:var(--oo-color-surface-hover); }
+.ss-cell-format :focus-visible { outline:2px solid var(--oo-color-accent); outline-offset:1px; }
+.ss-cell-format header button { border:none; font-size:21px; width:32px; padding:0; }
+.ss-cell-format__tabs { margin-top:12px; gap:4px; background:var(--oo-color-canvas); padding:3px; border-radius:8px; }
+.ss-cell-format__tabs button { border:none; flex:1; padding:0; background:transparent; }
+.ss-cell-format__tabs button[aria-pressed=true] { background:var(--oo-color-surface); box-shadow:0 1px 4px #12162b1c; font-weight:600; }
+.ss-cell-format__scope, .ss-cell-format p { font-size:12px; color:var(--oo-color-text-secondary,#71717a); line-height:1.6; }
+.ss-cell-format__scope { margin:16px 0 6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ss-cell-format__sample {
+  height:68px; display:flex; flex-direction:column; justify-content:center; overflow:auto; white-space:nowrap;
+  padding:6px 12px; box-sizing:border-box; outline:1px solid var(--oo-color-border); font-size:15px;
+}
+.ss-cell-format fieldset {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 18px; align-items:center;
+  min-height:156px; border:none; padding:20px 0; margin:0; min-width:0; align-content:start;
+}
+.ss-cell-format fieldset > button { justify-self:start; }
+.ss-cell-format__wide, .ss-cell-format p { grid-column:1/-1; flex-wrap:wrap; margin:0; gap:12px; }
+.ss-cell-format__wide button { width:32px; }
+.ss-cell-format footer { justify-content:flex-end; border-top:1px solid var(--oo-color-border); padding-top:14px; }
+.ss-cell-format footer button { padding:0 20px; }
+.ss-cell-format footer button[type=submit] { background:var(--oo-color-text); color:var(--oo-color-surface); border:none; }
+.ss-cell-format footer button[type=submit]:hover:not(:disabled) { background:var(--oo-color-text); opacity:.85; }
+@media (max-width:500px) {
+  .ss-cell-format form { padding:12px 14px; }
+  .ss-cell-format fieldset { grid-template-columns:minmax(0,1fr); min-height:auto; }
+}

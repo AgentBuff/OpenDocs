@@ -28,7 +28,7 @@ test.describe("Spreadsheet range formatting", () => {
     await deleteFixture(request, { artifactId, revision: 1 });
   });
 
-  test("editing formatted numbers and formulas uses their original input", async ({ page }) => {
+  test("editing a percent shows the exact percentage and preserves the underlying number and formula", async ({ page, request }) => {
     await page.goto(`/?doc=${artifactId}`);
     const a1 = page.locator("[data-cell='0:0']");
     await a1.dblclick();
@@ -41,7 +41,9 @@ test.describe("Spreadsheet range formatting", () => {
     await expect(a1).toHaveText("10.00%");
     await a1.dblclick();
     editor = page.locator("input.ss-grid__editor");
-    await expect(editor).toHaveValue("0.1");
+    await expect(editor).toHaveValue("10%");
+    const snapshot=async()=> (await (await request.get("http://127.0.0.1:8788/api/artifacts/"+artifactId+"/snapshot")).json()).artifact;
+    await expect.poll(async()=> (await snapshot()).payload.data.sheets[0].cells[0]?.value).toBe(0.1);
     await editor.fill("=SUM(1,2)");
     await editor.press("Enter");
     await expect(a1).toHaveText("300.00%");

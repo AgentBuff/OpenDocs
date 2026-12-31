@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use oo_schema::{ArtifactPayload, BlockData, DocumentModel, RichText};
 
-use crate::artifact_routes::load_artifact;
+use crate::artifact_routes::{authorize, effective_role, load_canonical_artifact, Role};
 use crate::auth::CurrentUser;
 use crate::db::ArtifactKind;
 use crate::error::AppError;
+use crate::spreadsheet_protection::restrictions;
 use crate::AppState;
 
 const PRESENCE_TTL: Duration = Duration::from_secs(30);
@@ -28,6 +29,7 @@ const MAX_IDENTIFIER_BYTES: usize = 128;
 pub struct PresenceStore {
     pub(crate) slide_locks: crate::presentation_locks::SlideLocks,
     entries: HashMap<String, HashMap<String, PresenceEntry>>,
+    last_sweep: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +50,30 @@ pub struct ArtifactPresenceUpdate {
     pub cursor: Option<PresentationPresenceCursor>,
     pub block_id: Option<String>,
     pub selection: Option<DocumentPresenceSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<SpreadsheetPresenceSelection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpreadsheetPresenceSelection {
+    pub sheet_id: String,
+    pub start_row: u32,
+    pub start_column: u32,
+    pub end_row: u32,
+    pub end_column: u32,
+    pub editing: bool,
+}
+
+impl SpreadsheetPresenceSelection {
+    fn range(&self) -> oo_schema::GridRange {
+        oo_schema::GridRange {
+            start_row: self.start_row,
+            start_column: self.start_column,
+            end_row: self.end_row,
+            end_column: self.end_column,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -80,6 +106,8 @@ pub struct PresentationPresenceCursor {
 #[serde(rename_all = "camelCase")]
 pub struct ArtifactPresenceParticipant {
     pub session_id: String,
+    #[serde(skip)]
+    scope: Option<(i64, Role)>,
     pub actor_id: String,
     pub display_name: String,
     pub slide_id: Option<String>,
@@ -91,6 +119,8 @@ pub struct ArtifactPresenceParticipant {
     pub block_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<DocumentPresenceSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<SpreadsheetPresenceSelection>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,26 +128,49 @@ pub struct ArtifactPresenceParticipant {
 pub struct ArtifactPresencePage {
     pub artifact_id: String,
     pub participants: Vec<ArtifactPresenceParticipant>,
+    #[serde(skip)]
+    pub(crate) restricted: bool,
+    #[serde(skip)]
+    pub(crate) spreadsheet_access: Option<(i64, i64, Role)>,
     pub ttl_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slide_locks: Option<Vec<crate::presentation_locks::LockView>>,
 }
 
 /// `PUT /api/artifacts/{id}/presence/{sessionId}` updates one in-memory
-/// participant projection.  It intentionally does not accept revision or a
-/// transaction id because it never writes an Artifact.
+/// participant projection. Revisions guard coordinates and never advance here.
 pub async fn put(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((id, session_id)): Path<(String, String)>,
     Json(update): Json<ArtifactPresenceUpdate>,
 ) -> Result<StatusCode, AppError> {
-    let (_, artifact) = load_presence_artifact(&state, &user, &id).await?;
     validate_session_id(&session_id)?;
+    let (meta, artifact) = load_presence_artifact(&state, &user, &id).await?;
     validate_update(&artifact, &update)?;
+    let scope = if let ArtifactPayload::Spreadsheet(model) = &artifact.payload {
+        let policy = restrictions(&state, &user, &meta)
+            .await?
+            .include_merges(model);
+        let role = effective_role(&state, &user, &meta).await?;
+        if let Some(grid) = &update.grid {
+            if !policy.can_view_range(&grid.sheet_id, grid.range())
+                || grid.editing
+                    && (role == Role::Viewer
+                        || !policy.can_edit_range(&grid.sheet_id, grid.range()))
+            {
+                return Err(AppError::Forbidden);
+            }
+        }
+        Some((policy.version(), role))
+    } else {
+        None
+    };
 
     let participant = ArtifactPresenceParticipant {
         session_id: session_id.clone(),
+        scope,
+        grid: update.grid,
         actor_id: user.id,
         display_name: user.display_name,
         slide_id: update.slide_id,
@@ -129,7 +182,14 @@ pub async fn put(
     };
     let mut store = state.presence.lock().await;
     purge_artifact(&mut store, &id);
-    store.entries.entry(id).or_default().insert(
+    let sessions = store.entries.entry(id).or_default();
+    if sessions
+        .get(&session_id)
+        .is_some_and(|old| old.participant.actor_id != participant.actor_id)
+    {
+        return Err(AppError::Forbidden);
+    }
+    sessions.insert(
         session_id,
         PresenceEntry {
             participant,
@@ -139,13 +199,38 @@ pub async fn put(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Explicit departure. An interrupted tab still expires by TTL.
+pub async fn leave(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((id, session_id)): Path<(String, String)>,
+) -> Result<StatusCode, AppError> {
+    validate_session_id(&session_id)?;
+    authorize(&state, &user, &id, Role::Viewer).await?;
+    let mut store = state.presence.lock().await;
+    if let Some(sessions) = store.entries.get_mut(&id) {
+        if sessions
+            .get(&session_id)
+            .is_some_and(|entry| entry.participant.actor_id != user.id)
+        {
+            return Err(AppError::Forbidden);
+        }
+        sessions.remove(&session_id);
+    }
+    purge_artifact(&mut store, &id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `GET /api/artifacts/{id}/presence` returns only live in-memory projections.
 pub async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
-) -> Result<Json<ArtifactPresencePage>, AppError> {
-    Ok(Json(page(&state, &user, &id).await?))
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(page(&state, &user, &id).await?),
+    ))
 }
 
 pub(crate) async fn page(
@@ -172,7 +257,13 @@ pub(crate) async fn current_page(
     let mut store = state.presence.lock().await;
     purge_artifact(&mut store, id);
     if let Some(entries) = store.entries.get_mut(id) {
-        entries.retain(|_, entry| participant_is_live(artifact, &entry.participant));
+        entries.retain(|_, entry| {
+            entry
+                .participant
+                .revision
+                .is_some_and(|r| r > artifact.revision)
+                || participant_is_live(artifact, &entry.participant)
+        });
     }
     let mut participants = store
         .entries
@@ -180,12 +271,64 @@ pub(crate) async fn current_page(
         .map(|entries| {
             entries
                 .values()
+                .filter(|entry| {
+                    entry
+                        .participant
+                        .revision
+                        .is_none_or(|r| r <= artifact.revision)
+                })
                 .map(|entry| entry.participant.clone())
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    drop(store);
+    let mut restricted = false;
+    let mut spreadsheet_access = None;
+    if let ArtifactPayload::Spreadsheet(model) = &artifact.payload {
+        // SSE can outlive a grant, a protection change or a transfer. Resolve
+        // authorization on every delivery, even at the same workbook revision.
+        let policy = restrictions(state, user, meta).await?.include_merges(model);
+        restricted = policy.hidden();
+        spreadsheet_access = policy.access_scope();
+        participants.retain(|p| {
+            // A private workbook must not advertise the identities of other respondents.
+            (user.id == meta.owner_id || !policy.has_private() || p.actor_id == user.id)
+                && p.scope
+                    .is_some_and(|(version, _)| version == policy.version())
+                && p.grid
+                    .as_ref()
+                    .is_none_or(|g| policy.can_view_range(&g.sheet_id, g.range()))
+        });
+        let peers: HashSet<_> = participants
+            .iter()
+            .map(|p| &p.actor_id)
+            .filter(|actor| **actor != meta.owner_id)
+            .collect();
+        let roles: HashMap<String, String> = if peers.is_empty() {
+            HashMap::new()
+        } else {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT user_id,role FROM artifact_effective_collaborators WHERE artifact_id=? AND user_id IN (SELECT value FROM json_each(?))"
+            ).bind(id).bind(serde_json::json!(peers).to_string()).fetch_all(&state.pool).await?
+             .into_iter().collect()
+        };
+        participants.retain(|p| {
+            let role = if p.actor_id == meta.owner_id {
+                Role::Owner
+            } else {
+                match roles.get(&p.actor_id).map(String::as_str) {
+                    Some("editor") => Role::Editor,
+                    Some("viewer") => Role::Viewer,
+                    _ => return false,
+                }
+            };
+            p.scope == Some((policy.version(), role))
+        });
+    }
     participants.sort_by(|left, right| left.session_id.cmp(&right.session_id));
     Ok(ArtifactPresencePage {
+        restricted,
+        spreadsheet_access,
         slide_locks,
         artifact_id: id.to_string(),
         participants,
@@ -194,6 +337,19 @@ pub(crate) async fn current_page(
 }
 
 fn purge_artifact(store: &mut PresenceStore, artifact_id: &str) {
+    // Abandoned documents may never be polled again. Sweep those as well,
+    // amortized across all requests, without a separate background task.
+    if store
+        .last_sweep
+        .is_none_or(|last| last.elapsed() >= PRESENCE_TTL)
+    {
+        store.last_sweep = Some(Instant::now());
+        store.entries.retain(|_, entries| {
+            entries.retain(|_, entry| entry.updated_at.elapsed() < PRESENCE_TTL);
+            !entries.is_empty()
+        });
+        return;
+    }
     let Some(entries) = store.entries.get_mut(artifact_id) else {
         return;
     };
@@ -208,11 +364,16 @@ async fn load_presence_artifact(
     user: &CurrentUser,
     id: &str,
 ) -> Result<(crate::db::ArtifactMeta, oo_schema::ArtifactEnvelope), AppError> {
-    let loaded = load_artifact(state, user, id).await?;
+    // Authorization runs before reading. Keep the full merge geometry for
+    // range checks, never serialize the workbook as part of presence.
+    let loaded = load_canonical_artifact(state, user, id).await?;
     let meta = &loaded.0;
     if !matches!(
         meta.kind,
-        ArtifactKind::Document | ArtifactKind::Presentation | ArtifactKind::Mindmap
+        ArtifactKind::Document
+            | ArtifactKind::Presentation
+            | ArtifactKind::Mindmap
+            | ArtifactKind::Spreadsheet
     ) {
         return Err(AppError::UnsupportedArtifact(meta.kind));
     }
@@ -268,7 +429,33 @@ fn validate_update(
             ));
         }
     }
+    if update.grid.is_some() && !matches!(artifact.payload, ArtifactPayload::Spreadsheet(_)) {
+        return Err(AppError::BadRequest("仅电子表格支持网格选区".into()));
+    }
     match &artifact.payload {
+        ArtifactPayload::Spreadsheet(model) => {
+            if update.revision != Some(artifact.revision) {
+                return Err(AppError::VersionConflict);
+            }
+            if update.slide_id.is_some()
+                || !update.selected_node_ids.is_empty()
+                || update.cursor.is_some()
+                || update.block_id.is_some()
+                || update.selection.is_some()
+            {
+                return Err(AppError::BadRequest("电子表格仅支持网格选区".into()));
+            }
+            if let Some(g) = &update.grid {
+                if g.start_row > g.end_row
+                    || g.start_column > g.end_column
+                    || g.end_row >= 1_048_576
+                    || g.end_column >= 16_384
+                    || !model.sheets.iter().any(|sheet| sheet.id == g.sheet_id)
+                {
+                    return Err(AppError::BadRequest("工作表或选区无效".into()));
+                }
+            }
+        }
         ArtifactPayload::Document(document) => {
             if update.slide_id.is_some()
                 || !update.selected_node_ids.is_empty()
@@ -321,6 +508,7 @@ fn participant_is_live(
                         && validate_document_point(document, &selection.focus).is_ok()
                 })
         }
+        ArtifactPayload::Spreadsheet(_) => participant.revision == Some(artifact.revision),
         _ => true,
     }
 }
@@ -380,8 +568,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn presence_expires_even_when_the_original_document_is_abandoned() {
+        let mut store = PresenceStore::default();
+        let mut entry = PresenceEntry {
+            participant: ArtifactPresenceParticipant {
+                session_id: "tab".into(),
+                scope: None,
+                actor_id: "alice".into(),
+                display_name: "Alice".into(),
+                slide_id: None,
+                selected_node_ids: vec![],
+                cursor: None,
+                revision: Some(1),
+                block_id: None,
+                selection: None,
+                grid: None,
+            },
+            updated_at: Instant::now(),
+        };
+        store
+            .entries
+            .entry("active".into())
+            .or_default()
+            .insert("tab".into(), entry.clone());
+        entry.updated_at -= PRESENCE_TTL;
+        store
+            .entries
+            .entry("closed".into())
+            .or_default()
+            .insert("tab".into(), entry);
+        purge_artifact(&mut store, "active");
+        assert!(store.entries.contains_key("active"));
+        assert!(!store.entries.contains_key("closed"));
+    }
+
+    #[test]
     fn rejects_duplicate_selection() {
         let update = ArtifactPresenceUpdate {
+            grid: None,
             revision: None,
             slide_id: Some("slide-1".into()),
             selected_node_ids: vec!["node-1".into(), "node-1".into()],
@@ -403,6 +627,7 @@ mod tests {
             ArtifactPayload::Document(DocumentModel::empty()),
         );
         let update = ArtifactPresenceUpdate {
+            grid: None,
             revision: Some(0),
             slide_id: None,
             selected_node_ids: Vec::new(),

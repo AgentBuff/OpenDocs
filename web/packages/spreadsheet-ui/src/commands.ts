@@ -3,14 +3,19 @@ import type { SemanticCommandInput } from "@open-office/sdk";
 import type {
   CellStyle,
   GridRange,
+  OutlineAxis,
+  OutlineAxisTarget,
   SheetMetadata,
+  SheetColumnLayout,
+  CellLinkTarget,
   SheetLink,
   SheetMedia,
   PivotFields,
   SpreadsheetChart,
+  SpreadsheetNamedRange,
   SortDirection,
 } from "@open-office/schema/artifact";
-import type { CellShift, SpreadsheetSemanticCommand } from "./types";
+import type { CellShift, SortCriterion, SpreadsheetSemanticCommand } from "./types";
 import type { SpreadsheetClipboardProjection } from "./selection";
 
 /**
@@ -56,7 +61,7 @@ export function setCellLinkCommand(
 }
 
 export function setCellInternalLinkCommand(
-  sheetId: string, row: number, column: number, target: SheetLink, text?: string, tooltip?: string,
+  sheetId: string, row: number, column: number, target: CellLinkTarget, text?: string, tooltip?: string,
 ): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.setCellInternalLink" }> {
   return { typeId: "spreadsheet.setCellInternalLink", payload: { type: "setCellInternalLink", sheetId, row, column, target,
     ...(text === undefined ? {} : { text }), ...(tooltip === undefined ? {} : { tooltip }) } };
@@ -151,16 +156,17 @@ export function unmergeCellsCommand(sheetId: string, range: GridRange): Semantic
 }
 
 /**
- * Reorders the rows that carry cells inside `range`. The engine refuses to
- * sort a region that contains formula cells (moving a formula silently
- * changes its meaning), so callers should surface that typed error.
+ * Each optional criterion corresponds to one key. Omit them for the
+ * original value-only command. The engine evaluates and moves formulas.
  */
 export function sortRangeCommand(
   sheetId: string,
   range: GridRange,
   keys: Array<{ column: number; direction: SortDirection }>,
+  criteria?: SortCriterion[],
 ): SemanticCommandInput {
-  return { typeId: "spreadsheet.sortRange", payload: { type: "sortRange", sheetId, range, keys } };
+  const options = criteria?.some(c => c.type !== "values") ? { criteria } : {};
+  return { typeId: "spreadsheet.sortRange", payload: { type: "sortRange", sheetId, range, keys, ...options } };
 }
 
 /**
@@ -256,6 +262,7 @@ export function pasteRangeCommand(
   projection: SpreadsheetClipboardProjection,
   mode: import("./types").SpreadsheetPasteMode = "all",
   cutId?: string,
+  options?: import("./types").SpreadsheetPasteOptions,
 ): SemanticCommandInput {
   return {
     typeId: "spreadsheet.pasteRange",
@@ -270,6 +277,7 @@ export function pasteRangeCommand(
       mode,
       ...(cutId ? {cutId} : {}),
       ...(projection.sourceOrigin ? { sourceOrigin: projection.sourceOrigin } : {}),
+      ...(options && (options.skipBlanks || options.operation || options.sourcePeriod || options.sourceTransposed) ? {options} : {}),
     },
   };
 }
@@ -280,10 +288,11 @@ export function fillRangeCommand(
   destinationSheetId: string,
   destinationRange: GridRange,
   mode: import("./types").SpreadsheetPasteMode = "all",
+  pattern?: import("./types").SpreadsheetFillRangePayload["pattern"],
 ): SemanticCommandInput {
   return {
     typeId: "spreadsheet.fillRange",
-    payload: { type: "fillRange", sourceSheetId, sourceRange, destinationSheetId, destinationRange, mode },
+    payload: { type: "fillRange", sourceSheetId, sourceRange, destinationSheetId, destinationRange, mode, ...(pattern ? {pattern} : {}) },
   };
 }
 
@@ -308,6 +317,10 @@ export function clearFilterColumnCommand(sheetId: string, column: number | null)
   return { typeId: "spreadsheet.clearFilter", payload: { type: "clearFilterColumn", sheetId, column } };
 }
 
+export function editNamedRangeCommand(before: SpreadsheetNamedRange | null, after: SpreadsheetNamedRange | null): SemanticCommandInput {
+  return { typeId: "spreadsheet.editNamedRange", payload: { type: "editNamedRange", before, after } };
+}
+
 /** M2-S：计算模式是 workbook 级窄命令。 */
 export function setCalculationModeCommand(
   calculationMode: "automatic" | "manual",
@@ -327,8 +340,9 @@ export function setColumnDimensionsCommand(sheetId: string, columns: number | nu
 export function upsertConditionalFormatCommand(
   sheetId: string,
   rule: import("@open-office/schema/artifact").ConditionalFormatRule,
+  position?: number,
 ): SemanticCommandInput {
-  return { typeId: "spreadsheet.upsertConditionalFormat", payload: { type: "upsertConditionalFormat", sheetId, rule } };
+  return { typeId: "spreadsheet.upsertConditionalFormat", payload: { type: "upsertConditionalFormat", sheetId, rule, ...(position === undefined ? {} : { position }) } };
 }
 
 export function deleteConditionalFormatCommand(sheetId: string, ruleId: string): SemanticCommandInput {
@@ -344,6 +358,42 @@ export function upsertDataValidationCommand(
 
 export function deleteDataValidationCommand(sheetId: string, ruleId: string): SemanticCommandInput {
   return { typeId: "spreadsheet.deleteDataValidation", payload: { type: "deleteDataValidation", sheetId, ruleId } };
+}
+
+export function groupAxisCommand(
+  sheetId: string,
+  axis: OutlineAxis,
+  start: number,
+  end: number,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.groupAxis" }> {
+  return { typeId: "spreadsheet.groupAxis", payload: { type: "groupAxis", sheetId, axis, start, end } };
+}
+
+export function ungroupAxisCommand(
+  sheetId: string,
+  axis: OutlineAxis,
+  start: number,
+  end: number,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.ungroupAxis" }> {
+  return { typeId: "spreadsheet.ungroupAxis", payload: { type: "ungroupAxis", sheetId, axis, start, end } };
+}
+
+export function setAxisGroupCollapsedCommand(
+  sheetId: string,
+  axis: OutlineAxis,
+  start: number,
+  end: number,
+  collapsed: boolean,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.setAxisGroupCollapsed" }> {
+  return { typeId: "spreadsheet.setAxisGroupCollapsed", payload: { type: "setAxisGroupCollapsed", sheetId, axis, start, end, collapsed } };
+}
+
+export function setOutlineLevelCommand(
+  sheetId: string,
+  axis: OutlineAxisTarget,
+  maxExpandedLevel: number,
+): Extract<SpreadsheetSemanticCommand, { typeId: "spreadsheet.setOutlineLevel" }> {
+  return { typeId: "spreadsheet.setOutlineLevel", payload: { type: "setOutlineLevel", sheetId, axis, maxExpandedLevel } };
 }
 
 /** Narrows a produced command to the typed union (compile-time drift guard). */
@@ -389,8 +439,8 @@ export function mergeFill(base: CellStyle["fill"], patch: Partial<NonNullable<Ce
 
 export function mergeAlignment(base: CellStyle["alignment"], patch: Partial<NonNullable<CellStyle["alignment"]>>): NonNullable<CellStyle["alignment"]> {
   return {
-    horizontal: patch.horizontal ?? base?.horizontal ?? null,
-    vertical: patch.vertical ?? base?.vertical ?? null,
+    horizontal: patch.horizontal === undefined ? base?.horizontal ?? null : patch.horizontal,
+    vertical: patch.vertical === undefined ? base?.vertical ?? null : patch.vertical,
     wrap: patch.wrap ?? base?.wrap ?? false,
   };
 }
@@ -405,6 +455,10 @@ export function cellDisplayValue(value: unknown): string {
 }
 
 /** Row height/visibility is canonical worksheet state; adapters only send intent. */
+export function setColumnLayoutCommand(sheetId: string, columns: SheetColumnLayout[]): SemanticCommandInput {
+  return { typeId: "spreadsheet.setColumnLayout", payload: { type: "setColumnLayout", sheetId, columns } };
+}
+
 export function setRowLayoutCommand(sheetId: string, startRow: number, endRow: number, patch: { height?: number; resetHeight?: boolean; hidden?: boolean }): SemanticCommandInput {
   return { typeId: "spreadsheet.setRowLayout", payload: { type: "setRowLayout", sheetId, startRow, endRow, ...patch } };
 }

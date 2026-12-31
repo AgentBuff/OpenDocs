@@ -19,7 +19,7 @@ pub(crate) async fn linked_grid(
     model: &SpreadsheetModel,
 ) -> Result<Option<LinkedGrid>, AppError> {
     let plan = ImportPlan::scan(model);
-    if plan.sources().is_empty() {
+    if !plan.has_arrays() && plan.sources().is_empty() {
         return Ok(None);
     }
     let policy = spreadsheet_protection::restrictions(state, user, meta)

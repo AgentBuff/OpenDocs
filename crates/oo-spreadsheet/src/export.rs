@@ -41,6 +41,24 @@ pub(crate) fn static_value(value: CalculatedValue) -> Option<Value> {
     })
 }
 
+/// Half-open row intervals for editable XLSX exports. Use the same shared
+/// filter as SUBTOTAL and never persist user-specific import visibility.
+pub fn filtered_rows(model: &SpreadsheetModel) -> BTreeMap<String, Vec<[u32; 2]>> {
+    let active = |sheet: &&SheetModel| {
+        sheet.metadata.auto_filter.as_ref().is_some_and(|f| !f.columns.is_empty())
+    };
+    let mut sheets = model.sheets.iter().filter(active).peekable();
+    if sheets.peek().is_none() || crate::imports::ImportPlan::scan(model).has_imports() {
+        return BTreeMap::new();
+    }
+    let context = crate::calculation::spill::local(model);
+    let Ok(mut calc) = crate::calculation::Calculator::new(model) else {
+        return BTreeMap::new();
+    };
+    calc.context = context.as_ref();
+    sheets.map(|s| (s.id.clone(), calc.filtered_rows_for_sheet(&s.id))).collect()
+}
+
 /// Refresh local formula caches for readers that never run a calculation
 /// engine. Do not embed request-specific results in an editable file. A local
 /// formula can depend on an implicit spill position, so omit *all* caches in
@@ -158,6 +176,14 @@ fn export_delimited(
     delimiter: char,
     include_bom: bool,
 ) -> String {
+    if crate::calculation::spill::has_candidates(model) {
+        if let Ok(text) = crate::imports::ImportPlan::default()
+            .finish(model.clone(), |_, _| true)
+            .export_text(if include_bom { "csv" } else { "tsv" }, sheet_id, "")
+        {
+            return text;
+        }
+    }
     let Some(sheet) = sheet_by_id_or_first(model, sheet_id) else {
         return String::new();
     };
@@ -224,6 +250,14 @@ fn escape_html(text: &str) -> String {
 
 /// Export the entire workbook as a clean self-contained HTML document.
 pub fn export_html(model: &SpreadsheetModel, title: &str) -> String {
+    if crate::calculation::spill::has_candidates(model) {
+        if let Ok(text) = crate::imports::ImportPlan::default()
+            .finish(model.clone(), |_, _| true)
+            .export_text("html", None, title)
+        {
+            return text;
+        }
+    }
     let computed: BTreeMap<CellAddress, CalculatedValue> = calculate_with_errors(model)
         .map(|res| res.values)
         .unwrap_or_default();
@@ -351,12 +385,17 @@ pub fn export_html(model: &SpreadsheetModel, title: &str) -> String {
                                     style_parts.push(format!("color:{}", escape_html(color)));
                                 }
                             }
-                            if let Some(align) = style
-                                .alignment
-                                .as_ref()
-                                .and_then(|a| a.horizontal.as_deref())
-                            {
-                                style_parts.push(format!("text-align:{}", escape_html(align)));
+                            if let Some(align) = style.alignment.as_ref() {
+                                match align.vertical.as_deref() {
+                                    Some("top") => style_parts.push("vertical-align:top".into()),
+                                    Some("bottom") => {
+                                        style_parts.push("vertical-align:bottom".into())
+                                    }
+                                    Some("middle" | "center") => {
+                                        style_parts.push("vertical-align:middle".into())
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                         let addr = CellAddress {
@@ -364,11 +403,50 @@ pub fn export_html(model: &SpreadsheetModel, title: &str) -> String {
                             row,
                             column: col,
                         };
-                        calculated_cell_text(
-                            cell.value.as_ref(),
-                            cell.formula.is_some(),
-                            computed.get(&addr),
-                        )
+                        let calc = computed.get(&addr);
+                        let number = match calc {
+                            Some(CalculatedValue::Number(n)) => Some(*n),
+                            None if cell.formula.is_none() => {
+                                cell.value.as_ref().and_then(Value::as_f64)
+                            }
+                            _ => None,
+                        };
+                        let center = matches!(
+                            calc,
+                            Some(CalculatedValue::Bool(_) | CalculatedValue::Error { .. })
+                        ) || (cell.formula.is_none()
+                            && matches!(cell.value, Some(Value::Bool(_))));
+                        let style = cell.style.as_ref();
+                        let align = match style
+                            .and_then(|s| s.alignment.as_ref())
+                            .and_then(|a| a.horizontal.as_deref())
+                        {
+                            Some("left") => Some("left"),
+                            Some("right") => Some("right"),
+                            Some("center" | "centerContinuous") => Some("center"),
+                            Some("justify" | "distributed") => Some("justify"),
+                            _ if number.is_some() => Some("right"),
+                            _ if center => Some("center"),
+                            _ => None,
+                        };
+                        if let Some(align) = align {
+                            style_parts.push(format!("text-align:{align}"));
+                        }
+                        number
+                            .and_then(|n| {
+                                crate::calculation::display_number(
+                                    n,
+                                    style?.number_format.as_deref()?,
+                                    model.metadata.date_system,
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                calculated_cell_text(
+                                    cell.value.as_ref(),
+                                    cell.formula.is_some(),
+                                    calc,
+                                )
+                            })
                     } else {
                         String::new()
                     };
@@ -492,6 +570,6 @@ mod tests {
         let html = export_html(&model, "2026 预算");
         assert!(html.contains("<title>2026 预算</title>"));
         assert!(html.contains("<h2>季度报表</h2>"));
-        assert!(html.contains("<td>240</td>"));
+        assert!(html.contains(r#"<td style="text-align:right">240</td>"#));
     }
 }

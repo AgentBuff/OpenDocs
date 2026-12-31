@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { columnToLetters } from "@open-office/spreadsheet-ui";
 
 export type ColumnMenuAction =
+  | "validation"
   | "privacy"
   | "cut"
   | "copy"
@@ -11,6 +12,11 @@ export type ColumnMenuAction =
   | "insertLeft"
   | "insertRight"
   | "delete"
+  | "groupColumns"
+  | "ungroupColumns"
+  | "hide"
+  | "unhide"
+  | "resetWidth"
   | "width"
   | "autoWidth"
   | "sortAsc"
@@ -21,17 +27,21 @@ export type ColumnMenuAction =
 export function SpreadsheetColumnMenu({
   x,
   y,
-  column,
+  spans, canLayout, canUnhide,
   busy,
-  canPaste, canManage, protectedWorkbook, privacyEnabled,
+  canValidate, canPaste, canManage, protectedWorkbook, canSort, canGroupColumns, canUngroupColumns,
   onAction,
   onClose,
 }: {
   x: number;
   y: number;
   column: number;
+  spans: {start:number;end:number}[];
+  canLayout: boolean;
+  canUnhide: boolean;
   busy: boolean;
-  canPaste: boolean; canManage: boolean; protectedWorkbook: boolean; privacyEnabled: boolean;
+  canValidate?: boolean; canPaste: boolean; canManage: boolean; protectedWorkbook: boolean; canSort: boolean;
+  canGroupColumns?: boolean; canUngroupColumns?: boolean;
   onAction: (action: ColumnMenuAction, count?: number) => void;
   onClose: () => void;
 }) {
@@ -61,14 +71,15 @@ export function SpreadsheetColumnMenu({
     };
   }, [x, y]);
 
-  const colLabel = columnToLetters(column);
+  const colLabel = spans.map(span => span.start === span.end ? columnToLetters(span.start)
+    : columnToLetters(span.start)+"–"+columnToLetters(span.end)).join("、");
   const item = (action: ColumnMenuAction, label: string, shortcut?: string, disabled = false) => (
     <button
       type="button"
       role="menuitem"
       aria-label={label}
-      disabled={busy || disabled || (protectedWorkbook && ["insertLeft", "insertRight", "delete"].includes(action))
-        || (privacyEnabled && ["sortAsc", "sortDesc"].includes(action))}
+      disabled={busy || disabled || (protectedWorkbook && ["insertLeft", "insertRight", "delete", "groupColumns", "ungroupColumns"].includes(action))
+        || (!canSort && ["sortAsc", "sortDesc"].includes(action))}
       onClick={() => onAction(action, Number(count))}
     >
       <span>{label}</span>
@@ -88,7 +99,7 @@ export function SpreadsheetColumnMenu({
       />
       <div
         ref={ref}
-        className="ss__ctxmenu ss__rowmenu"
+        className="ss__ctxmenu ss__rowmenu ss__columnmenu"
         role="menu"
         aria-label="列操作"
         style={position}
@@ -101,7 +112,8 @@ export function SpreadsheetColumnMenu({
           }
         }}
       >
-        <div className="ss__rowmenu-caption">第 {colLabel} 列</div>
+        <div className="ss__rowmenu-caption" style={{overflowWrap:"anywhere"}}>第 {colLabel} 列</div>
+        {canValidate && item("validation", "单选 / 多选")}
         {item("privacy", "隐私填写", undefined, !canManage)}
         {item("cut", "剪切", "⌘/Ctrl X")}
         {item("copy", "复制", "⌘/Ctrl C")}
@@ -127,9 +139,20 @@ export function SpreadsheetColumnMenu({
         {item("insertLeft", "在左侧插入列", undefined, !valid)}
         {item("insertRight", "在右侧插入列", undefined, !valid)}
         {item("delete", "删除所在列")}
+        {canGroupColumns !== undefined && (
+          <>
+            <hr />
+            {item("groupColumns", "创建列分组", undefined, !canGroupColumns)}
+            {item("ungroupColumns", "取消列分组", undefined, !canUngroupColumns)}
+          </>
+        )}
         <hr />
-        {item("width", "设置列宽…")}
-        {item("autoWidth", "自适应列宽")}
+        <div className="ss__rowmenu-caption">限制他人查看请用「隐私填写」</div>
+        {item("hide", "隐藏列", undefined, !canLayout)}
+        {item("unhide", "取消隐藏列", undefined, !canLayout || !canUnhide)}
+        {item("width", "设置列宽…", undefined, !canLayout)}
+        {item("autoWidth", "自适应列宽", undefined, !canLayout)}
+        {item("resetWidth", "恢复默认列宽", undefined, !canLayout)}
         <hr />
         {item("sortAsc", "按此列升序排序")}
         {item("sortDesc", "按此列降序排序")}

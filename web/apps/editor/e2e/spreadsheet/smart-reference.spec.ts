@@ -1,3 +1,4 @@
+import { sheetHeaders } from "../support/sheetIdentity.js";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
@@ -14,7 +15,7 @@ async function create(request: APIRequestContext, title: string) {
     const transactionId = randomUUID();
     return request.post(url + "/transactions", {
       headers: { "If-Match": '"' + baseRevision + '"', "x-transaction-id": transactionId,
-        ...(user ? { "x-oo-user": user } : {}) },
+        ...(user ? sheetHeaders(user) : {}) },
       data: { protocolVersion: 1, transactionId, artifactId: id, intentId: randomUUID(), origin: "local",
         actorId: "smart-reference", baseRevision, commands: commands.map(payload => ({
           commandId: randomUUID(), typeId: "spreadsheet." + payload.type, payload: { sheetId, ...payload },
@@ -52,7 +53,7 @@ test("关联记录拒绝未授权、禁复制、隐藏、已撤权和过期来�
     expect(init.ok(), await init.text()).toBeTruthy();
     const member = cell(1, 0, peer);
     expect((await target.send(2, [member])).status()).toBe(400);
-    expect((await request.get(target.url + "/snapshot", { headers: { "x-oo-user": peer } })).ok()).toBeFalsy();
+    expect((await request.get(target.url + "/snapshot", { headers: sheetHeaders(peer) })).ok()).toBeFalsy();
     await target.grant("editor");
     const link = cell(1, 1, source.id + "@2:0:1");
     const submit = () => target.send(2, [member, link], peer);

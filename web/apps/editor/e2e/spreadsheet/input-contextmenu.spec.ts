@@ -114,6 +114,28 @@ test.describe("Spreadsheet cell input and context menu", () => {
     await expect(cell(page, "0:2")).toHaveText("6");
   }
 
+  test("连续右键排序在第一笔保存期间保留菜单，确认后再允许反向排序",async({page,request})=>{
+    await seed(request,page);
+    await cell(page,"0:0").click();
+    await cell(page,"2:1").click({modifiers:["Shift"]});
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    await page.route("**/transactions",async route=>{await gate; await route.continue();},{times:1});
+    const started=page.waitForRequest(r=>r.url().endsWith("/transactions") && r.method()==="POST");
+    const reverse=page.getByRole("menuitem",{name:"降序排序",exact:true});
+    try {
+      await menu(page,"1:0","升序排序");
+      await started;
+      await cell(page,"1:0").click({button:"right"});
+      await expect(reverse).toBeDisabled({timeout:3000});
+    } finally { release(); }
+    await expect(reverse).toBeEnabled();
+    await reverse.click();
+    await expect(cell(page,"0:1")).toHaveText("丙");
+    await expect(cell(page,"2:1")).toHaveText("甲");
+    await expect.poll(async()=> (await (await request.get("http://127.0.0.1:8788/api/artifacts/"+artifactId+"/snapshot")).json()).artifact.revision).toBe(4);
+  });
+
   test("right click keeps the selected rectangle for sorting, merging, widgets and charts", async ({ page, request }) => {
     await seed(request, page);
     await cell(page, "0:0").click();
@@ -155,6 +177,29 @@ test.describe("Spreadsheet cell input and context menu", () => {
     await page.reload();
     await expect(page.locator(".ss-grid-chart")).toHaveCount(1);
     checked("创建图表");
+  });
+
+  test("行插入还在保存时禁止再次插删，保存完成后原菜单可以继续删除", async ({page, request}) => {
+    await seed(request, page);
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/transactions", async route => { await gate; await route.continue(); }, { times: 1 });
+    const started = page.waitForRequest(r => r.url().endsWith("/transactions") && r.method() === "POST");
+    const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+    try {
+      await menu(page, "0:0", "在上方插入行");
+      await started;
+      await cell(page, "0:0").click({button:"right"});
+      for (const name of ["在上方插入行","在下方插入行","删除行","在左侧插入列","在右侧插入列","删除列"])
+        await expect(item(name)).toBeDisabled({timeout:3000});
+    } finally { resume(); }
+    await expect(item("删除行")).toBeEnabled();
+    await expect(cell(page, "1:0")).toHaveText("3");
+    await item("删除行").click();
+    await expect(cell(page, "0:0")).toHaveText("3");
+    await expect.poll(async () => (await (await request.get("http://127.0.0.1:8788/api/artifacts/"+artifactId+"/snapshot")).json()).artifact.revision).toBe(4);
+    await page.reload();
+    await expect(cell(page,"0:2")).toHaveText("6");
   });
 
   test("insert and delete rows and columns on both sides of the cell", async ({ page, request }) => {

@@ -388,7 +388,7 @@ test("未接入组织的所有者只看到自己授权过的成员", async ({pag
     await page.goto("/?doc="+second);
     const share=await openShare(page,"文档");
     await button(share,"选择成员").click();
-    await expect(share.getByText("最近授权")).toBeVisible();
+    await expect(share.getByText("成员目录")).toBeVisible();
     await expect(share.getByRole("combobox",{name:"按范围授权"})).toHaveCount(0);
     await button(share,"选择成员 "+guest).click();
     await button(share,"保存权限").click();

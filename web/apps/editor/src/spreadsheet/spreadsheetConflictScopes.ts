@@ -53,7 +53,8 @@ export function spreadsheetCommandScopes(snapshot: SnapshotEnvelope, commands: r
     const sheet = model.sheets.find(item => item.id === payload.sheetId);
     if (["setCell", "setCellFormula", "setCellLink", "setCellInternalLink", "clearCell"].includes(type)) {
       if (type === "setCellInternalLink") {
-        const target = payload.target as { sheetId?: unknown; range?: unknown };
+        const target = payload.target as { sheetId?: unknown; range?: unknown; namedRange?: unknown };
+        if (target?.namedRange) scopes["命名区域"] = model.metadata.namedRanges;
         if (!witnessRange(target?.sheetId, rangeOf(target?.range))) scopes["工作簿"] = model;
       }
       const cell = (payload.cell ?? payload) as { row?: number; column?: number };
@@ -79,7 +80,7 @@ export function spreadsheetCommandScopes(snapshot: SnapshotEnvelope, commands: r
     } else if ((type === "upsertChart" || type === "deleteChart") && sheet) {
       const chartId = type === "deleteChart" ? payload.chartId : (payload.chart as { id?: string } | undefined)?.id;
       scopes[`表格:${sheet.id}:图表:${chartId}`] = sheet.metadata.charts?.find(chart => chart.id === chartId) ?? null;
-    } else if (["setFreezePane", "setRowLayout", "renameSheet"].includes(type) && sheet) {
+    } else if (["setFreezePane", "setRowLayout", "setColumnLayout", "renameSheet"].includes(type) && sheet) {
       scopes[`表格:${sheet.id}:设置`] = { name: sheet.name, metadata: gridSettings(sheet) };
     } else scopes["工作簿"] = model;
   }

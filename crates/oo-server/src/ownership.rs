@@ -150,8 +150,13 @@ pub async fn get(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Query(target): Query<Target>,
 ) -> Result<Response, AppError> {
+    state
+        .oidc
+        .require_recipient(&headers, &user, &target.user_id)
+        .await?;
     let mut tx = state.pool.begin().await?;
     let plan = checked_plan(&mut tx, &id, &user.id, &target.user_id).await?;
     tx.commit().await?;
@@ -178,6 +183,10 @@ pub async fn put(
     if plan.owner_id != user.id {
         return Err(AppError::Forbidden);
     }
+    state
+        .oidc
+        .require_recipient(&headers, &user, &plan.user_id)
+        .await?;
     let _guard = state.write_lock.lock().await;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     // An acknowledged transfer removes the caller's ownership. Check exact
@@ -334,8 +343,13 @@ pub async fn request(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(plan): Json<Preview>,
 ) -> Result<StatusCode, AppError> {
+    state
+        .oidc
+        .require_recipient(&headers, &user, &plan.user_id)
+        .await?;
     let _guard = state.write_lock.lock().await;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     if plan.external.is_none() || plan.owner_id != user.id {

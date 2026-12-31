@@ -11,15 +11,40 @@ function itemsOf(f: PivotFields, axis: Axis): Item[] {
   return f.columnField == null ? [] : [{ field: f.columnField, sort: f.columnSort, label: f.columnLabel }, ...f.columnLevels ?? []];
 }
 
+type GroupAxis = Exclude<Axis, "valueField">;
+
+function visibleParents(f: PivotFields, axis: GroupAxis): boolean[] {
+  const row = axis === "rowField";
+  const enabled = row ? f.rowSubtotals : f.columnSubtotals;
+  const hidden = row ? f.hiddenRowSubtotals : f.hiddenColumnSubtotals;
+  return itemsOf(f, axis).slice(0, -1).map((_, depth) => !!enabled && !hidden?.includes(depth));
+}
+
+function withSubtotals(f: PivotFields, axis: GroupAxis, visible: boolean[]): PivotFields {
+  const enabled = visible.some(Boolean);
+  const hidden = enabled ? visible.flatMap((show, depth) => show ? [] : [depth]) : [];
+  return axis === "rowField"
+    ? { ...f, rowSubtotals: enabled, hiddenRowSubtotals: hidden }
+    : { ...f, columnSubtotals: enabled, hiddenColumnSubtotals: hidden };
+}
+
 function withItems(f: PivotFields, axis: Axis, items: Item[]): PivotFields {
   if (axis === "valueField") {
     const [first, ...additionalValues] = items as PivotMeasure[];
     return { ...f, valueField: first.field, valueLabel: first.label, aggregation: first.aggregation, additionalValues };
   }
   const [first, ...rest] = items as PivotLevel[];
-  return axis === "rowField"
-    ? { ...f, rowField: first.field, rowLabel: first.label, rowSort: first.sort, rowLevels: rest, rowSubtotals: !!rest.length && f.rowSubtotals }
-    : { ...f, columnField: first.field, columnLabel: first.label, columnSort: first.sort, columnLevels: rest, columnSubtotals: !!rest.length && f.columnSubtotals };
+  const previous = itemsOf(f, axis);
+  const visible = visibleParents(f, axis);
+  // A moved parent keeps its checkbox. A new parent inherits the axis switch.
+  const next = items.slice(0, -1).map((item, depth) => {
+    const old = previous.findIndex(p => p.field === item.field);
+    return visible[old < 0 ? depth : old] ?? visible.some(Boolean);
+  });
+  return withSubtotals(axis === "rowField"
+    ? { ...f, rowField: first.field, rowLabel: first.label, rowSort: first.sort, rowLevels: rest }
+    : { ...f, columnField: first.field, columnLabel: first.label, columnSort: first.sort, columnLevels: rest },
+    axis, next);
 }
 
 function nextItem(fields: PivotFields, axis: Axis, items: Item[], columns: number[]): Item | undefined {
@@ -45,7 +70,27 @@ export function PivotExtraFields({ fields, axis, headers, offset, onChange }: {
   const items = itemsOf(fields, axis);
   const next = nextItem(fields, axis, items, headers.map((_, i) => i + offset));
   const update = (list: Item[]) => onChange(withItems(fields, axis, list));
+  const parents = axis === "valueField" ? [] : visibleParents(fields, axis);
+  const title = axis === "rowField" ? "行小计" : "列小计";
   return <>
+    {axis !== "valueField" && parents.length > 0 && <div>
+      <label className="ss-pivot__subtotal">
+        <input type="checkbox" aria-label={"显示" + title} checked={parents.every(Boolean)}
+          ref={node => { if (node) node.indeterminate = parents.some(Boolean) && !parents.every(Boolean); }}
+          onChange={e => onChange(withSubtotals(fields, axis, parents.map(() => e.target.checked)))} />
+        显示{title}
+      </label>
+      {parents.length > 1 && <div className="ss-pivot__subtotal-levels">
+        {parents.map((checked, i) => {
+          const name = items[i].label || headers[items[i].field - offset];
+          return <label key={i} className="ss-pivot__subtotal">
+            <input type="checkbox" aria-label={title + " " + (i + 1) + " " + name} checked={checked}
+              onChange={e => onChange(withSubtotals(fields, axis, parents.map((v, j) => i === j ? e.target.checked : v)))} />
+            <span>{name}</span>
+          </label>;
+        })}
+      </div>}
+    </div>}
     {items.map((item, index) => {
       if (!index) return null;
       const name = axes[axis] + " " + (index + 1);

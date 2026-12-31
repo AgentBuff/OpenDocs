@@ -197,6 +197,14 @@ describe("disconnected clipboard areas", () => {
   const a = part(4,2,"a\nb");
   const b = part(4,9,"=C1");
   const c = part(8,9,"see");
+  it("packs a two-axis visible grid without transposing formulas or touching gaps",()=>{
+    const parts=[a,b,part(8,2,"third"),c];
+    expect(serializeSpreadsheetAreas(parts)).toBe('"a\nb"\t=C1\nthird\tsee');
+    const plans=planSpreadsheetPaste(parts,[],focus,bounds);
+    expect(plans.map(p=>p.area)).toEqual([target(2,4),target(2,5),target(3,4),target(3,5)]);
+    expect(plans[3].source.sourceOrigin).toEqual({row:8,column:9});
+    expect(serializeSpreadsheetAreas([a,b,c])).toBe('"a\nb"\n=C1\nsee');
+  });
   it("packs aligned columns and stacks rows without copying gaps or losing origins", () => {
     expect(serializeSpreadsheetAreas([a,b])).toBe('"a\nb"\t=C1');
     expect(serializeSpreadsheetAreas([b,c])).toBe('=C1\nsee');
@@ -208,10 +216,33 @@ describe("disconnected clipboard areas", () => {
     expect(planSpreadsheetPaste([a],[target(5,5),target(0,0)],focus,bounds)[1].source).toEqual(a);
   });
   it("rejects the entire multi-area plan on overflow, overlap or shape mismatch", () => {
+    expect(() => planSpreadsheetPaste([{...a,columnCount:2}],[],{row:0,column:29},bounds)).toThrow(/超出/);
+    expect(() => planSpreadsheetPaste([{...a,rowCount:2}],[],{row:bounds.rows-1,column:0},bounds)).toThrow(/超出/);
     expect(() => planSpreadsheetPaste([a,b],[],{row:0,column:29},bounds)).toThrow(/超出/);
     const targets = [target(0,0),target(0,1)];
     expect(() => planSpreadsheetPaste([{...a,columnCount:2}],targets,focus,bounds)).toThrow(/重叠/);
     expect(() => planSpreadsheetPaste([a,b,c],targets,focus,bounds)).toThrow(/数量/);
     expect(() => planSpreadsheetPaste([{...a,columnCount:50001}], [target(0,0),target(1,0)], focus, {rows:3,columns:60000})).toThrow(/100,000/);
+  });
+});
+
+describe("从外部编辑器和表格粘贴", () => {
+  it("公式中的嵌套、字符串和表名不触发分列，保留 CSV 的外层转义", () => {
+    const fx = '=IF(SUM(1,2)=3,"a,""b""","c")';
+    const quoted = '"' + fx.replaceAll('"','""') + '"';
+    const name = "='A,''B'!A1";
+    const src = parseSpreadsheetClipboard(fx + "," + name + ",0\n" + quoted + ",=SUM(1,2),1")!;
+    expect([src.rowCount,src.columnCount]).toEqual([2,3]);
+    expect(src.cells.map(c=>c.formula ?? c.value)).toEqual([fx,name,0,fx,"=SUM(1,2)",1]);
+    expect(parseSpreadsheetClipboard(fx + "\t" + name)!.cells.map(c=>c.formula)).toEqual([fx,name]);
+    expect(parseSpreadsheetClipboard('="a,b"')!.cells[0].formula).toBe('="a,b"');
+  });
+  it("避免尾数舍入或溢出，保留原始数值文本直到确定粘贴目的地", () => {
+    const raw = ["000123","123456789012345678","+86","0.45","TRUE","1E9999","1E-9999","=1+2"];
+    const parsed = parseSpreadsheetClipboard(raw.join("\t"))!;
+    expect(parsed.cells.map(c=>c.formula ?? c.value)).toEqual([raw[0],raw[1],86,0.45,true,raw[5],raw[6],raw[7]]);
+    const asText = parseSpreadsheetClipboard(raw.join("\t"),{asText:true})!;
+    expect(asText.cells.map(c=>c.value)).toEqual(raw);
+    expect(asText.cells.every(c=>!c.formula)).toBe(true);
   });
 });
