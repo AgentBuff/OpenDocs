@@ -848,7 +848,7 @@ button.editor__status:disabled {
   align-items: center;
   gap: 2px;
   padding: 4px 6px;
-  border-radius: 12px 10px 14px 8px;
+  border-radius: var(--ab-radius-lg, 12px);
   border: 1px solid var(--oo-color-border);
   background: var(--oo-color-surface-raised);
   box-shadow: var(--oo-shadow-3);
@@ -1501,7 +1501,7 @@ button.editor__status:disabled {
   width: min(980px, 100%);
   min-height: min(560px, 74vh);
   padding: 48px 56px;
-  border-radius: 24px 12px 26px 14px;
+  border-radius: var(--ab-radius-xl, 16px);
   background: var(--present-slide);
   color: var(--present-text);
   border: 1px solid var(--present-border);

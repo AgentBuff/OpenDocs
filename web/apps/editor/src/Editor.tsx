@@ -7,7 +7,12 @@ import {PdfOfficeDialog} from "./pdf/PdfOfficeDialog.js";
 import type {OfficeFormat} from "./pdf/officeLayout.js";
 import { DocumentImageBatch } from "./chrome/DocumentImageBatch.js";
 import type { ImageMode } from "./chrome/batchImages.js";
-import { authFetch, EditorAccountBadge } from "./auth/index.js";
+import { AskAgentButton } from "@agentbuff/shell";
+import { authFetch, EditorAccountBadge, useOptionalAuth } from "./auth/index.js";
+import { AgentProposalBanner } from "./chrome/AgentProposalBanner.js";
+import { buildOfficeAgentContext, useOfficeAgentProposals } from "./runtime/agentContext.js";
+import { StudioBar } from "./StudioBar.js";
+import type { StudioConnection } from "./studioBridge.js";
 import type { DocumentPageAppearance } from "@open-office/schema/artifact";
 import { effectiveOutlineLevel, cachedTocItems, currentToc, readTocSettings, tocData, TocItemsContext } from "./runtime/tocSettings.js";
 import { DocumentTocDialog } from "./chrome/DocumentTocDialog.js";
@@ -119,7 +124,7 @@ import type { DirectReviewRouter } from "./interaction/directReviewRouter.js";
 import type { ReviewMode } from "./interaction/reviewProjection.js";
 import { commitComposition, InlineReviewContext, type InlineReview } from "./blocks/useTextSurface.js";
 import { DocumentReviewPanel } from "./chrome/DocumentReviewPanel.js";
-import { reviewAnchorContext, reviewAnchorForRange } from "./interaction/documentReviewAnchor.js";
+import { reviewAnchorContext, reviewAnchorForRange, reviewQuotedText } from "./interaction/documentReviewAnchor.js";
 import { ParagraphSettingsDialog, type ParagraphSettingsValue } from "./chrome/ParagraphSettingsDialog.js";
 import { DocumentReferenceView, resolveDocumentReference } from "./interaction/documentReferences.js";
 import { DocumentReferencesPanel } from "./chrome/DocumentReferencesPanel.js";
@@ -157,6 +162,7 @@ import { isOfflineTransportError } from "./runtime/offlineArtifactSession.js";
 
 interface Props {
   pendingDocument?: { current: boolean };
+  studio?: StudioConnection;
   role?: "owner" | "editor";
   importWarnings?: string[];
   id: string;
@@ -186,7 +192,8 @@ function readStoredPref<T extends string>(key: string, allowed: readonly T[], fa
   return fallback;
 }
 
-export function Editor({ pendingDocument, id, title, onBack, onOpenArtifact, role = "owner", importWarnings }: Props) {
+export function Editor({ pendingDocument, studio, id, title, onBack, onOpenArtifact, role = "owner", importWarnings }: Props) {
+  const auth = useOptionalAuth();
   const { theme, setTheme, toggleTheme } = useThemeRuntime();
   const [readOnlyGuard, setReadOnlyGuard] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -217,7 +224,7 @@ export function Editor({ pendingDocument, id, title, onBack, onOpenArtifact, rol
   const session = useBlockSession(id, preventDirectEdits || restoring,
     !restoring && !readOnlyGuard && !trackChangesMode && policy?.mode === "controlsOnly",
     !restoring && !readOnlyGuard && !trackChangesMode && !protection.offline && policy?.mode === "readOnly" ? policy.editableBlocks : undefined);
-  useArtifactVisit(id, !!session.snapshot && !session.state.loading && !session.state.offline);
+  useArtifactVisit(id, !studio && !!session.snapshot && !session.state.loading && !session.state.offline);
   const interaction = useMemo(() => new InteractionStore(), [id]);
   const editorSelection = useEditorSelection(interaction);
   const clipboardPending = useRef(false);
@@ -2180,6 +2187,36 @@ export function Editor({ pendingDocument, id, title, onBack, onOpenArtifact, rol
     : session.state.saving || titleSaving ? "正在保存…"
     : session.state.dirty || titleDirty ? "有未保存的更改" : "所有更改已保存";
 
+  const agentProposals = useOfficeAgentProposals(id, "doc", () => {
+    setWatchReviews(true);
+    openRightPanel("review");
+  });
+
+  const buildDocAgentContext = useCallback(() => {
+    const model = session.readDocumentModel();
+    const anchor = captureReviewSelection();
+    const context = model && anchor ? reviewAnchorContext(model, anchor) : null;
+    const quoted = anchor && context ? reviewQuotedText(anchor, context).trim() : "";
+    const firstBlockId = anchor?.ranges[0]?.blockId ?? session.state.activeBlockId ?? model?.root[0] ?? null;
+    const rootIndex = model && firstBlockId ? model.root.indexOf(firstBlockId) : -1;
+    const paraAnchor = rootIndex >= 0 ? `para-${rootIndex + 1}` : firstBlockId ? `para-${firstBlockId}` : "para-1";
+    const selectionText = quoted || window.getSelection()?.toString().trim() || undefined;
+    return buildOfficeAgentContext({
+      tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
+      format: "doc",
+      artifactId: id,
+      anchor: paraAnchor,
+      title: docTitle || "未命名文档",
+      selectionText,
+      prompt: selectionText ? "请协助审阅或改写以下选中段落：" : `请结合当前文档「${docTitle || "未命名文档"}」协助优化内容：`,
+      metadata: {
+        blockId: firstBlockId,
+        revision: session.state.revision,
+        paragraphIndex: rootIndex >= 0 ? rootIndex + 1 : undefined,
+      },
+    });
+  }, [auth?.actor?.tenantCode, auth?.actor?.tenantId, captureReviewSelection, docTitle, id, session]);
+
   return (
     <DocumentReferenceView model={referenceModel}><div ref={editorRoot} className={`editor${focusMode ? " editor--focus-mode" : ""}`} onKeyDownCapture={handleShortcut}
       onMouseUpCapture={event => directReview.current?.dragEnd(event.nativeEvent)}
@@ -2253,6 +2290,19 @@ export function Editor({ pendingDocument, id, title, onBack, onOpenArtifact, rol
       onFocusCapture={(event) => {
         if ((event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) && interaction.getSnapshot().kind === "document") interaction.clear();
       }}>
+      {studio ? (
+        <StudioBar
+          studio={studio}
+          session={session}
+          capture={captureReviewSelection}
+          review={(threadId) => {
+            if (threadId) setReviewTargetId(threadId);
+            setWatchReviews(true);
+            openRightPanel("review");
+          }}
+          status={statusText}
+        />
+      ) : (
       <header className="editor__topbar editor__topbar--document">
         <button className="editor__topbar-icon-btn" type="button" onClick={onBack} aria-label="返回文档列表" title="返回文档列表"><HomeIcon /></button>
         <button className="editor__topbar-icon-btn" type="button" disabled={session.state.loading} onClick={() => void createNewDocument()} aria-label="新建空白文档" title="新建空白文档"><PlusIcon /></button>
@@ -2337,6 +2387,12 @@ export function Editor({ pendingDocument, id, title, onBack, onOpenArtifact, rol
           >
             <ReviewIcon />
           </button>
+          <AskAgentButton
+            size="sm"
+            variant="subtle"
+            label="问 Studio"
+            context={buildDocAgentContext}
+          />
           <ThemeSwitcher compact />
           <button
             className={`editor__share-btn${shareOpen ? " is-active" : ""}`}
@@ -2350,6 +2406,12 @@ export function Editor({ pendingDocument, id, title, onBack, onOpenArtifact, rol
           <EditorAccountBadge />
         </div>
       </header>
+      )}
+      <AgentProposalBanner
+        proposals={agentProposals.proposals}
+        onAccept={agentProposals.accept}
+        onReject={agentProposals.reject}
+      />
 
       {shareOpen && <DocumentSharePanel id={id}
           revision={session.state.dirty || session.state.saving || session.state.offline || session.state.conflicts || titleDirty || titleSaving || restoring ? null : session.state.revision} role={role} onClose={closeShare} />}

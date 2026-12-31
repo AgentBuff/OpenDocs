@@ -7,7 +7,7 @@
   height: 30px;
   padding: 0 11px;
   border: 1px solid var(--oo-color-border);
-  border-radius: 9px 7px 9px 7px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: var(--oo-color-surface-soft);
   color: var(--oo-color-text);
   font-size: 12.5px;
@@ -81,7 +81,7 @@
   overflow-y: auto;
   background: var(--oo-color-surface-raised, var(--oo-color-surface));
   border: 1px solid var(--oo-color-border);
-  border-radius: 12px 8px 12px 8px;
+  border-radius: var(--ab-radius-md, 10px);
   box-shadow: var(--oo-shadow-popover);
   padding: 4px;
 }
@@ -369,7 +369,7 @@
   padding: 10px;
   background: var(--oo-color-surface-raised, var(--oo-color-surface));
   border: 1px solid var(--oo-color-border);
-  border-radius: 12px 8px 12px 8px;
+  border-radius: var(--ab-radius-md, 10px);
   box-shadow: var(--oo-shadow-popover);
   color: var(--oo-color-text);
   display: flex;
@@ -503,7 +503,7 @@
 .ss-chart-panel__canvas {
   flex: none;
   border: 1px solid var(--oo-color-border);
-  border-radius: 12px 8px 12px 8px;
+  border-radius: var(--ab-radius-md, 10px);
   overflow: hidden;
   background: var(--oo-color-surface-soft);
 }
@@ -588,7 +588,7 @@
   background: var(--oo-color-surface-raised, var(--oo-color-surface));
   color: var(--oo-color-text);
   border: 1px solid var(--oo-color-border);
-  border-radius: 18px 10px 18px 10px;
+  border-radius: var(--ab-radius-xl, 16px);
   box-shadow: var(--oo-shadow-popover);
   overflow: hidden;
 }
@@ -735,7 +735,7 @@
   gap: 6px;
   padding: 16px;
   border: 1px solid var(--oo-color-border);
-  border-radius: 14px 8px 14px 8px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-soft);
   color: var(--oo-color-text);
   text-align: left;

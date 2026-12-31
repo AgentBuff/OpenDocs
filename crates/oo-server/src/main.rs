@@ -39,7 +39,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let oidc_config = OidcPublicConfig::from_env()?;
     let jwks_ttl = jwks_ttl_from_env()?;
-    let oidc = Arc::new(CoreOidcVerifier::new_remote(oidc_config.clone(), jwks_ttl)?);
+    let studio_secret = oo_server::studio::secret_from_env()?;
+    let studio_enabled = studio_secret.is_some();
+    let oidc = Arc::new(
+        CoreOidcVerifier::new_remote(oidc_config.clone(), jwks_ttl)?
+            .with_studio_secret(studio_secret)?,
+    );
 
     let enforce_watermark = match std::env::var("OO_ENFORCE_WATERMARK") {
         Ok(value) if value == "1" => true,
@@ -155,6 +160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         %data_dir,
         issuer = %oidc_config.issuer,
         client_id = %oidc_config.client_id,
+        studio_gateway = studio_enabled,
         "open-office API 已启动（Core OIDC RS256 JWKS）"
     );
 

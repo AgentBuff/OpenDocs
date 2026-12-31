@@ -41,35 +41,35 @@
   --oo-space-16: 32px;
   --oo-space-20: 40px;
 
-  /* Primitive: standard & sculpted asymmetric radii */
-  --oo-radius-none: 0px;
-  --oo-radius-sm: 6px;
-  --oo-radius-md: 8px;
-  --oo-radius-lg: 12px;
-  --oo-radius-xl: 16px;
-  --oo-radius-round: 999px;
+  /* Primitive: Quiet symmetric radius ladder (8 / 10 / 12 / 16px) */
+  --oo-radius-none: var(--ab-radius-none, 0px);
+  --oo-radius-sm: var(--ab-radius-sm, 8px);
+  --oo-radius-md: var(--ab-radius-md, 10px);
+  --oo-radius-lg: var(--ab-radius-lg, 12px);
+  --oo-radius-xl: var(--ab-radius-xl, 16px);
+  --oo-radius-round: var(--ab-radius-pill, 9999px);
 
-  /* Sculpted architectural asymmetric contours */
-  --oo-radius-stage: 22px 14px 16px 22px;
-  --oo-radius-stage-top: 22px 14px 20px 14px;
-  --oo-radius-card: 18px 10px 20px 10px;
-  --oo-radius-kpi: 16px 8px 18px 8px;
-  --oo-radius-island-left: 14px 6px 14px 8px;
-  --oo-radius-island-mid: 8px 18px 10px 16px;
-  --oo-radius-island-right: 13px 8px 13px 8px;
-  --oo-radius-pill-asym: 10px 16px 10px 16px;
-  --oo-radius-btn: 9px 10px 9px 7px;
-  --oo-radius-badge: 9px 11px 9px 6px;
-  --oo-radius-dialog: 24px 10px 26px 12px;
-  --oo-radius-drawer-rtl: 26px 10px 12px 26px;
-  --oo-radius-popover: 20px 8px 22px 10px;
-  --oo-radius-nav-wing: 7px 18px 18px 5px;
-  --oo-radius-nav-hero: 11px 18px 11px 6px;
+  /* Unified symmetric contours (zero asymmetric corners) */
+  --oo-radius-stage: var(--ab-radius-xl, 16px);
+  --oo-radius-stage-top: var(--ab-radius-xl, 16px);
+  --oo-radius-card: var(--ab-radius-xl, 16px);
+  --oo-radius-kpi: var(--ab-radius-lg, 12px);
+  --oo-radius-island-left: var(--ab-radius-md, 10px);
+  --oo-radius-island-mid: var(--ab-radius-md, 10px);
+  --oo-radius-island-right: var(--ab-radius-md, 10px);
+  --oo-radius-pill-asym: var(--ab-radius-pill, 9999px);
+  --oo-radius-btn: var(--ab-radius-md, 10px);
+  --oo-radius-badge: var(--ab-radius-pill, 9999px);
+  --oo-radius-dialog: var(--ab-radius-xl, 16px);
+  --oo-radius-drawer-rtl: var(--ab-radius-xl, 16px);
+  --oo-radius-popover: var(--ab-radius-lg, 12px);
+  --oo-radius-nav-wing: var(--ab-radius-sm, 8px);
+  --oo-radius-nav-hero: var(--ab-radius-md, 10px);
 
   /* Motion & layering */
-  --oo-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.05);
-  --oo-shadow-2: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.06);
-  --oo-shadow-3: 0 16px 48px rgba(0, 0, 0, 0.12), 0 4px 14px rgba(0, 0, 0, 0.06);
+  --oo-shadow-1: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.04));
+  --oo-shadow-2: var(--ab-shadow-toast, 0 4px 12px rgba(0, 0, 0, 0.06));
+  --oo-shadow-3: var(--ab-shadow-dialog, 0 16px 48px rgba(0, 0, 0, 0.12));
   --oo-motion-fast: 140ms;
   --oo-motion-normal: 180ms;
   --oo-motion-slow: 240ms;
@@ -169,10 +169,10 @@
 
   /* Elevation & chrome */
   --oo-shadow-color: rgba(0, 0, 0, 0.08);
-  --oo-stage-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 0 0 1px #e5e5ea;
-  --oo-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --oo-shadow-card-hover: 0 6px 20px rgba(0, 0, 0, 0.08);
-  --oo-shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.12);
+  --oo-stage-shadow: var(--ab-shadow-plane, -1px 0 0 rgba(0, 0, 0, 0.05), -6px 0 24px rgba(0, 0, 0, 0.03));
+  --oo-shadow-card: var(--ab-shadow-frame, 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.03));
+  --oo-shadow-card-hover: var(--ab-shadow-toast, 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 6px 20px rgba(0, 0, 0, 0.07));
+  --oo-shadow-popover: var(--ab-shadow-popover, 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 12px 32px rgba(0, 0, 0, 0.1));
   --oo-island-bg: #f4f4f6;
   --oo-island-border: #e5e5ea;
   --oo-table-header-bg: #f7f7f8;
@@ -208,7 +208,7 @@
   --oo-toolbar-group-padding: var(--oo-space-2);
   --oo-toolbar-background: var(--oo-color-surface);
   --oo-toolbar-border: var(--oo-color-border-soft);
-  --oo-toolbar-item-radius: 7px 9px 7px 6px;
+  --oo-toolbar-item-radius: var(--ab-radius-sm, 8px);
   --oo-toolbar-item-padding-inline: 5px;
   --oo-toolbar-hover-background: var(--oo-color-surface-hover);
   --oo-toolbar-active-background: var(--oo-color-accent-soft);
@@ -287,10 +287,10 @@
 
   /* Elevation & chrome */
   --oo-shadow-color: rgba(0, 0, 0, 0.56);
-  --oo-stage-shadow: 0 1px 3px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --oo-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.32);
-  --oo-shadow-card-hover: 0 8px 24px rgba(0, 0, 0, 0.44);
-  --oo-shadow-popover: 0 20px 60px rgba(0, 0, 0, 0.65);
+  --oo-stage-shadow: var(--ab-shadow-plane, -1px 0 0 rgba(255, 255, 255, 0.06), -8px 0 28px rgba(0, 0, 0, 0.36));
+  --oo-shadow-card: var(--ab-shadow-frame, 0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 1px 3px rgba(0, 0, 0, 0.32));
+  --oo-shadow-card-hover: var(--ab-shadow-toast, 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.44));
+  --oo-shadow-popover: var(--ab-shadow-popover, 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 20px 60px rgba(0, 0, 0, 0.65));
   --oo-island-bg: #1c1c1f;
   --oo-island-border: rgba(255, 255, 255, 0.09);
   --oo-table-header-bg: #19191d;
@@ -373,10 +373,10 @@
 
   /* Elevation & chrome */
   --oo-shadow-color: rgba(45, 38, 28, 0.09);
-  --oo-stage-shadow: 0 1px 3px rgba(45, 38, 28, 0.05), 0 0 0 1px #e5dfd3;
-  --oo-shadow-card: 0 1px 2px rgba(45, 38, 28, 0.04);
-  --oo-shadow-card-hover: 0 6px 20px rgba(45, 38, 28, 0.09);
-  --oo-shadow-popover: 0 16px 48px rgba(45, 38, 28, 0.14);
+  --oo-stage-shadow: var(--ab-shadow-plane, -1px 0 0 rgba(45, 38, 28, 0.08), -6px 0 24px rgba(45, 38, 28, 0.04));
+  --oo-shadow-card: var(--ab-shadow-frame, 0 0 0 0.5px rgba(45, 38, 28, 0.1), 0 1px 2px rgba(45, 38, 28, 0.04));
+  --oo-shadow-card-hover: var(--ab-shadow-toast, 0 0 0 0.5px rgba(45, 38, 28, 0.14), 0 6px 20px rgba(45, 38, 28, 0.09));
+  --oo-shadow-popover: var(--ab-shadow-popover, 0 0 0 0.5px rgba(45, 38, 28, 0.12), 0 16px 48px rgba(45, 38, 28, 0.14));
   --oo-island-bg: #f4efe6;
   --oo-island-border: #e5dfd3;
   --oo-table-header-bg: #f4efe6;

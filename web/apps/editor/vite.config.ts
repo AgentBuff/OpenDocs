@@ -40,11 +40,13 @@ function offlineShell(): Plugin {
 const API_TARGET = process.env.OO_API ?? "http://127.0.0.1:8787";
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH || "/",
   plugins: [localWps(API_TARGET), react(), localOcrAssets(), localPdfAssets(), offlineShell()],
   server: {
     fs: {
       allow: [
         searchForWorkspaceRoot(process.cwd()),
+        fileURLToPath(new URL("../../../../packages", import.meta.url)),
         fileURLToPath(new URL("../../../shared/diagram-shapes.json", import.meta.url)),
         fileURLToPath(new URL("../../../shared/document-styles.json", import.meta.url)),
         fileURLToPath(new URL("../../../shared/document-shapes.json", import.meta.url)),

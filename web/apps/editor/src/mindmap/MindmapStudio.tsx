@@ -1,6 +1,11 @@
 import { openArtifactEvents } from "../runtime/fileAccessUpdates.js";
 import { AssetImage } from "../hooks/AssetImage.js";
-import { downloadAuthenticatedFile, EditorAccountBadge } from "../auth/index.js";
+import { AskAgentButton } from "@agentbuff/shell";
+import { downloadAuthenticatedFile, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
+import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { useStudioSession } from "../hooks/useStudioSession.js";
+import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import type { StudioConnection } from "../studioBridge.js";
 import { SceneReviewButton, SceneReviewPanel, useTopicReviews } from "../reviews/SceneReviews.js";
 import { DocumentSharePanel } from "../chrome/DocumentSharePanel.js";
 import { useArtifactVisit } from "../hooks/useArtifactVisit.js";
@@ -95,6 +100,7 @@ import {
 import "./mindmap.css";
 
 interface MindmapStudioProps {
+  studio?: StudioConnection;
   id: string;
   title: string;
   importWarnings?: string[];
@@ -119,7 +125,8 @@ const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200, 300] as const;
  * semantic commands and WASM layout projections; React holds only ephemeral
  * viewport camera, selection, mode toggles, and dialogs.
  */
-export function MindmapStudio({ id, title, role = "owner", importWarnings = [], onBack, onOpenArtifact, onAccessChange }: MindmapStudioProps) {
+export function MindmapStudio({ studio, id, title, role = "owner", importWarnings = [], onBack, onOpenArtifact, onAccessChange }: MindmapStudioProps) {
+  const auth = useOptionalAuth();
   const { theme: appTheme } = useThemeRuntime();
   const darkAppTheme = appTheme.includes("dark");
   const softAppTheme = appTheme === "office-soft";
@@ -1789,6 +1796,41 @@ export function MindmapStudio({ id, title, role = "owner", importWarnings = [], 
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
+  useStudioSession(studio, offlineSession, {
+    ready: Boolean(snapshot && !busy),
+    editing: Boolean(editingId || outlinePending),
+  });
+
+  const agentProposals = useOfficeAgentProposals(id, "mindmap", (proposal) => {
+    setNotice(`已采纳 Studio 建议：${proposal.title}`);
+  });
+
+  const buildMindmapAgentContext = useCallback(() => {
+    const targetNodeId = primaryId ?? selectedIds[0] ?? model?.root ?? "root";
+    const node = index.nodeById.get(targetNodeId);
+    const nodeText = node?.content?.text?.trim() ?? "";
+    const children = index.children.get(targetNodeId) ?? [];
+    const childTexts = children
+      .map((child) => child.content?.text?.trim())
+      .filter((t): t is string => Boolean(t));
+    const lines = [nodeText, ...childTexts.map((t) => `- ${t}`)].filter(Boolean);
+    const selectionText = lines.join("\n").slice(0, 1200) || undefined;
+    return buildOfficeAgentContext({
+      tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
+      format: "mindmap",
+      artifactId: id,
+      anchor: `node-${targetNodeId}`,
+      title: `${docTitle || "未命名思维导图"}${nodeText ? ` · ${nodeText}` : ""}`,
+      selectionText,
+      prompt: `请基于思维导图「${docTitle || "未命名思维导图"}」的选中节点拓展分支或完善结构：`,
+      metadata: {
+        nodeId: targetNodeId,
+        selectedCount: selectedIds.length,
+        revision,
+      },
+    });
+  }, [auth?.actor?.tenantCode, auth?.actor?.tenantId, docTitle, id, index.children, index.nodeById, model?.root, primaryId, revision, selectedIds]);
+
   if ((busy || offlineState.loading) && !snapshot) return <div className="mindmap-status">正在打开思维导图…</div>;
   if (!model || !projection) {
     return (
@@ -1939,21 +1981,36 @@ export function MindmapStudio({ id, title, role = "owner", importWarnings = [], 
                 <PresentIcon />
               </button>
 
+              {!studio && (
+                <AskAgentButton
+                  size="sm"
+                  variant="subtle"
+                  label="问 Studio"
+                  context={buildMindmapAgentContext}
+                />
+              )}
               <ThemeSwitcher compact />
               <SceneReviewButton reviews={reviews} />
 
-              <button
-                type="button"
-                className="editor__share-btn"
-                aria-expanded={sharing}
-                onClick={() => { setHistoryOpen(false); setSharing(value => !value); }}
-              >
-                分享
-              </button>
-              <EditorAccountBadge />
+              {!studio && (
+                <button
+                  type="button"
+                  className="editor__share-btn"
+                  aria-expanded={sharing}
+                  onClick={() => { setHistoryOpen(false); setSharing(value => !value); }}
+                >
+                  分享
+                </button>
+              )}
+              {!studio && <EditorAccountBadge />}
             </div>
           </header>
         )}
+        <AgentProposalBanner
+          proposals={agentProposals.proposals}
+          onAccept={agentProposals.accept}
+          onReject={agentProposals.reject}
+        />
 
         <FloatingNoticeStack>
           <OfflineSyncPanel allowDraft={role === "owner"} session={offlineSession} embedded />

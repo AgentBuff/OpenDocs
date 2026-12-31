@@ -1,16 +1,25 @@
 /**
- * 首页工作台：雕塑感不规则悬浮外壳 + 可切换纵向/横向导航 + 4 列 KPI 概览 + 卡片/表格双视图 + ⌘K 命令面板 + 悬浮工具箱抽屉。
+ * 首页工作台：Quiet 极简静谧侧栏 + 平面纯净内容舞台 + 4 列 KPI 概览 + 卡片/表格双视图 + 统一 ⌘K 命令面板 + 工具箱抽屉。
  *
  * 首页统一管理 Artifact；新建入口可以创建各领域资源，尚未接入专用编辑器的类型会明确提示，
  * 不伪装成可编辑的 Word 文档。
  */
 
+import {
+  GlobalCommandPalette,
+  ProductSwitcher,
+  TenantSwitcher,
+  ThemeSwitcher as ShellThemeSwitcher,
+  type CommandItem,
+  type ProductCode,
+  type TenantOption,
+} from "@agentbuff/shell";
 import {newPage} from "./whiteboard/diagram.js";
 import { renameSheetCommand } from "@open-office/spreadsheet-ui";
 import { smartCommands } from "./spreadsheet/smartTable.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { directoryExpired, subscribeDirectory } from "./runtime/directoryAccess.js";
-import { Select, THEME_OPTIONS, ThemeSwitcher, useDismissableLayer, useThemeRuntime } from "@open-office/ui";
+import { Select, THEME_OPTIONS, useDismissableLayer, useThemeRuntime } from "@open-office/ui";
 
 import { FolderDialog, FolderPanel, useDirectory, type FolderAction } from "./WorkspaceFolders.js";
 import { WorkspaceInbox } from "./WorkspaceInbox.js";
@@ -39,7 +48,6 @@ import {
 } from "./mindmap/mindmapTemplates.js";
 import {
   ArtifactIcon,
-  BrandMark,
   ChevronDownIcon,
   ClockIcon,
   CloseIcon,
@@ -195,15 +203,6 @@ interface Props {
   onOpen: (id: string, title: string, kind: ArtifactKind, warnings?: string[]) => void;
 }
 
-interface CommandEntry {
-  id: string;
-  label: string;
-  meta: string;
-  badge: string;
-  kind?: ArtifactKind;
-  run: () => void;
-}
-
 export function Home(props: Props) {
   const locked = useSyncExternalStore(subscribeDirectory, directoryExpired);
   if (locked) return null;
@@ -266,10 +265,7 @@ function WorkspaceContents({ onOpen }: Props) {
     readStorage("open-office.import-mode", "audit", ["audit", "strict"] as const),
   );
   const [commandOpen, setCommandOpen] = useState(false);
-  const [commandQuery, setCommandQuery] = useState("");
-  const [commandIndex, setCommandIndex] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
-  const commandInputRef = useRef<HTMLInputElement>(null);
   const updateImportMode = useCallback((mode: "audit" | "strict") => {
     setImportMode(mode);
     writeStorage("open-office.import-mode", mode);
@@ -292,14 +288,7 @@ function WorkspaceContents({ onOpen }: Props) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (searchOpen || folderAction || document.querySelector("dialog[open]")) return;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setCommandOpen((open) => !open);
-        setCommandQuery("");
-        setCommandIndex(0);
-      } else if (event.key === "Escape" && commandOpen) {
-        setCommandOpen(false);
-      } else if (event.key === "Escape" && accountMenuOpen) {
+      if (event.key === "Escape" && accountMenuOpen) {
         setAccountMenuOpen(false);
       } else if (event.key === "Escape" && toolboxOpen) {
         setToolboxOpen(false);
@@ -307,13 +296,7 @@ function WorkspaceContents({ onOpen }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [accountMenuOpen, commandOpen, searchOpen, folderAction, toolboxOpen]);
-
-  useEffect(() => {
-    if (commandOpen) {
-      window.setTimeout(() => commandInputRef.current?.focus(), 0);
-    }
-  }, [commandOpen]);
+  }, [accountMenuOpen, searchOpen, folderAction, toolboxOpen]);
 
   const createMenuRef = useRef<HTMLDivElement>(null);
   useDismissableLayer({
@@ -776,71 +759,79 @@ function WorkspaceContents({ onOpen }: Props) {
     return trail;
   }, [kindFilter, scope]);
 
-  const commandEntries = useMemo<CommandEntry[]>(() => {
-    const q = commandQuery.trim().toLowerCase();
-    const docHits: CommandEntry[] = documents
-      .filter((doc) => !q || `${doc.title} ${KIND_SEARCH[doc.kind]} ${doc.id}`.toLowerCase().includes(q))
-      .slice(0, 8)
-      .map((doc) => ({
-        id: `doc:${doc.id}`,
-        label: doc.title,
-        meta: `${KIND_LABEL[doc.kind]} · ${formatTime(doc.updatedAt)}`,
-        badge: KIND_SHORT[doc.kind],
-        kind: doc.kind,
-        run: () => {
-          setCommandOpen(false);
-          openArtifact(doc);
-        },
-      }));
+  const enabledProducts = useMemo<ProductCode[] | undefined>(() => {
+    const valid: readonly ProductCode[] = ["core", "studio", "frame", "office", "kiln", "rivet"];
+    const apps = actor?.apps?.filter((app): app is ProductCode => (valid as readonly string[]).includes(app));
+    return apps && apps.length > 0 ? apps : undefined;
+  }, [actor?.apps]);
 
-    const quickActions: CommandEntry[] = [
+  const tenantOptions = useMemo<TenantOption[]>(() => {
+    if (!actor) return [];
+    const id = actor.tenantId || actor.tenantCode || "default";
+    return [
+      {
+        id,
+        name: formatTenantLabel(actor),
+        slug: actor.tenantCode,
+        role: formatTenantTypeBadge(actor),
+      },
+    ];
+  }, [actor]);
+
+  const paletteItems = useMemo<CommandItem[]>(() => {
+    const docHits: CommandItem[] = documents.slice(0, 24).map((doc) => ({
+      id: `doc:${doc.id}`,
+      label: doc.title,
+      description: `${KIND_LABEL[doc.kind]} · ${formatTime(doc.updatedAt)}`,
+      group: "工作台文档",
+      keywords: [KIND_SEARCH[doc.kind], doc.id],
+      icon: <ArtifactIcon kind={doc.kind} />,
+      onSelect: () => openArtifact(doc),
+    }));
+
+    const createActions: CommandItem[] = [
       ...CREATE_OPTIONS.map((opt) => ({
         id: `create:${opt.kind}`,
         label: `新建${opt.label}`,
-        meta: opt.description,
-        badge: "新建",
-        kind: opt.kind,
-        run: () => {
-          setCommandOpen(false);
-          handleCreate(opt.kind);
-        },
+        description: opt.description,
+        group: "新建与导入",
+        keywords: [opt.kind, opt.shortLabel, "新建", "create"],
+        icon: <ArtifactIcon kind={opt.kind} />,
+        onSelect: () => handleCreate(opt.kind),
       })),
       {
         id: "action:upload",
         label: "上传导入本地文件",
-        meta: ".pdf / .doc / .docx / .xlsx / .pptx / .md / mindmap",
-        badge: "导入",
-        run: () => {
-          setCommandOpen(false);
-          fileInput.current?.click();
-        },
+        description: ".pdf / .doc / .docx / .xlsx / .pptx / .md / mindmap",
+        group: "新建与导入",
+        keywords: ["upload", "import", "导入", "pdf", "markdown"],
+        icon: <UploadIcon />,
+        onSelect: () => fileInput.current?.click(),
       },
+    ];
+
+    const prefActions: CommandItem[] = [
       {
         id: "action:layout",
         label: navLayout === "side" ? "切换为顶部横向导航" : "切换为左侧纵向导航",
-        meta: "导航布局",
-        badge: "布局",
-        run: () => {
-          setCommandOpen(false);
-          toggleNavLayout();
-        },
+        description: "导航布局",
+        group: "界面偏好",
+        icon: <LayoutSwitchIcon mode={navLayout} />,
+        onSelect: () => toggleNavLayout(),
       },
       ...THEME_OPTIONS.map((opt) => ({
         id: `action:theme:${opt.id}`,
         label: `切换至${opt.label}主题`,
-        meta: theme === opt.id ? "当前主题" : opt.description,
-        badge: "主题",
-        run: () => {
-          setCommandOpen(false);
-          setTheme(opt.id);
-        },
+        description: theme === opt.id ? "当前主题" : opt.description,
+        group: "界面偏好",
+        keywords: [opt.key, opt.label, "theme", "主题"],
+        icon: <SparkIcon />,
+        onSelect: () => setTheme(opt.id),
       })),
-    ].filter((entry) => !q || `${entry.label} ${entry.meta} ${entry.badge}`.toLowerCase().includes(q));
+    ];
 
-    return [...docHits, ...quickActions];
-  }, [commandQuery, documents, handleCreate, navLayout, openArtifact, setTheme, theme, toggleNavLayout]);
-
-  const safeCommandIndex = Math.min(commandIndex, Math.max(0, commandEntries.length - 1));
+    return [...docHits, ...createActions, ...prefActions];
+  }, [documents, handleCreate, navLayout, openArtifact, setTheme, theme, toggleNavLayout]);
 
   const visitFolder = (id: string | null) => {
     setScope("folders");
@@ -912,26 +903,17 @@ function WorkspaceContents({ onOpen }: Props) {
         }}
       />
 
-      {/* ==================== 左侧雕塑感不规则导航栏 ==================== */}
+      {/* ==================== 左侧 Quiet 静谧导航栏 ==================== */}
       {navLayout === "side" && (
         <aside className="sidebar" aria-label="主导航">
           <div className="sidebar__head">
             <div className="sidebar__brand-island">
-              <button
-                type="button"
-                className="sidebar__brand"
-                onClick={selectAllOverview}
-                title="回到工作台全部文件"
-              >
-                <BrandMark className="sidebar__logo-svg" />
-                {!sidebarCollapsed && (
-                  <span className="sidebar__wordmark">
-                    <span className="sidebar__name">
-                      AgentBuff <em>Office</em>
-                    </span>
-                  </span>
-                )}
-              </button>
+              <ProductSwitcher
+                currentProduct="office"
+                enabledProducts={enabledProducts}
+                tenantId={actor?.tenantId}
+                compact={sidebarCollapsed}
+              />
               {!sidebarCollapsed && (
                 <button
                   type="button"
@@ -1075,17 +1057,11 @@ function WorkspaceContents({ onOpen }: Props) {
           <header className={`stage-topbar${navLayout === "top" ? " is-top-nav" : ""}`}>
             <div className="topbar-left-group">
               {navLayout === "top" && (
-                <button
-                  type="button"
-                  className="topbar-island topbar-brand-island"
-                  onClick={selectAllOverview}
-                  title="回到全部文件"
-                >
-                  <BrandMark className="topbar-brand-svg" />
-                  <span className="sidebar__name">
-                    AgentBuff <em>Office</em>
-                  </span>
-                </button>
+                <ProductSwitcher
+                  currentProduct="office"
+                  enabledProducts={enabledProducts}
+                  tenantId={actor?.tenantId}
+                />
               )}
 
               <div className="topbar-island topbar-context-island">
@@ -1149,20 +1125,16 @@ function WorkspaceContents({ onOpen }: Props) {
               </nav>
             )}
 
-            {/* 右侧工具岛：⌘K 命令面板 + 刷新 / 主题 / 布局切换 / 工具箱 */}
+            {/* 右侧工具栏：⌘K 命令面板 + 刷新 / 主题 / 布局 / 工具箱 / 租户 / 账号 */}
             <div className="topbar-actions">
               <button
                 type="button"
                 className="command-trigger"
-                onClick={() => {
-                  setCommandOpen(true);
-                  setCommandQuery("");
-                  setCommandIndex(0);
-                }}
+                onClick={() => setCommandOpen(true)}
                 aria-label="打开命令搜索面板"
               >
                 <SearchIcon className="command-search-icon" />
-                <span className="command-placeholder">搜索或命令...</span>
+                <span className="command-placeholder">搜索文档或切换应用...</span>
                 <span className="command-kbd" aria-hidden="true">
                   <kbd>⌘</kbd>
                   <kbd>K</kbd>
@@ -1181,11 +1153,7 @@ function WorkspaceContents({ onOpen }: Props) {
                 >
                   <RefreshIcon />
                 </button>
-                <ThemeSwitcher
-                  className="home-theme-switcher"
-                  align="end"
-                  placement="bottom"
-                />
+                <ShellThemeSwitcher variant="popover" className="home-theme-switcher" />
                 <span className="pod-sep" aria-hidden="true" />
                 <button
                   type="button"
@@ -1208,18 +1176,14 @@ function WorkspaceContents({ onOpen }: Props) {
                 </button>
               </div>
 
-              {actor && auth && (
-                <a
-                  className="topbar-tenant-pill"
-                  href={auth.config.coreConsoleUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="打开 AgentBuff Core 控制台管理租户与账号"
-                >
-                  <span className="topbar-tenant-pill__dot" aria-hidden="true" />
-                  <span>{formatTenantLabel(actor)}</span>
-                  <span className="topbar-tenant-pill__tag">{formatTenantTypeBadge(actor)}</span>
-                </a>
+              {tenantOptions.length > 0 && auth && (
+                <TenantSwitcher
+                  tenants={tenantOptions}
+                  activeTenantId={tenantOptions[0].id}
+                  onManageTenants={() => {
+                    window.open(auth.config.coreConsoleUrl, "_blank", "noopener,noreferrer");
+                  }}
+                />
               )}
 
               <div className="topbar-account" ref={topAccountRef}>
@@ -2115,79 +2079,17 @@ function WorkspaceContents({ onOpen }: Props) {
         </>
       )}
 
-      {/* ==================== ⌘K 雕塑感命令面板 ==================== */}
-      {commandOpen && (
-        <div
-          className="command-backdrop"
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setCommandOpen(false);
-          }}
-        >
-          <section className="command-panel" role="dialog" aria-modal="true" aria-label="快捷命令搜索">
-            <div className="command-head">
-              <SearchIcon />
-              <input
-                ref={commandInputRef}
-                className="command-input"
-                type="text"
-                placeholder="输入文件名、新建类型或操作命令..."
-                value={commandQuery}
-                onChange={(e) => {
-                  setCommandQuery(e.target.value);
-                  setCommandIndex(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setCommandIndex((i) => Math.min(i + 1, Math.max(0, commandEntries.length - 1)));
-                  } else if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setCommandIndex((i) => Math.max(i - 1, 0));
-                  } else if (e.key === "Enter" && commandEntries[safeCommandIndex]) {
-                    e.preventDefault();
-                    commandEntries[safeCommandIndex].run();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setCommandOpen(false);
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="command-esc"
-                onClick={() => setCommandOpen(false)}
-              >
-                ESC
-              </button>
-            </div>
-
-            <div className="command-list">
-              {commandEntries.length === 0 ? (
-                <div className="command-empty">没有找到匹配的文件或快捷命令</div>
-              ) : (
-                commandEntries.map((entry, idx) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    className={`command-item${idx === safeCommandIndex ? " is-selected" : ""}`}
-                    onMouseEnter={() => setCommandIndex(idx)}
-                    onClick={entry.run}
-                  >
-                    <span
-                      className={`command-item-icon${entry.kind ? ` row__kind--${entry.kind}` : ""}`}
-                    >
-                      {entry.kind ? <ArtifactIcon kind={entry.kind} /> : <SparkIcon />}
-                    </span>
-                    <span className="command-item-label">{entry.label}</span>
-                    <span className="command-item-meta">{entry.meta}</span>
-                  </button>
-                ))
-              )}
-            </div>
-          </section>
-        </div>
-      )}
+      {/* ==================== 统一跨产品 ⌘K 命令面板 ==================== */}
+      <GlobalCommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        currentProduct="office"
+        items={paletteItems}
+        tenantId={actor?.tenantId}
+        enabledProducts={enabledProducts}
+        enableShortcut={!searchOpen && !folderAction}
+        placeholder="搜索文档、新建格式或切换 AgentBuff 应用..."
+      />
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import { isOfficeGatewaySubpath } from "../runtime/officeBase.js";
+
 /** Only cache readiness lives here; canonical sessions own document persistence and HTTP writes. */
 let registration: Promise<ServiceWorkerRegistration> | null = null;
 let pendingEngines = 0;
@@ -22,6 +24,12 @@ function cacheableResource(raw: string): boolean {
 }
 export async function registerOfflineShell(): Promise<void> {
   if (!("serviceWorker" in navigator) || !window.isSecureContext || registration) return;
+  // Never register a root-scoped Service Worker when mounted under `/office` on the unified
+  // gateway (`:8000`), otherwise it would intercept sibling products (`/core`, `/studio`, etc.).
+  if (isOfficeGatewaySubpath()) {
+    document.documentElement.dataset.offlineShell = "skipped-subpath";
+    return;
+  }
   document.documentElement.dataset.offlineShell = "preparing";
   try {
     registration = navigator.serviceWorker.register("/oo-offline-worker.js", { scope: "/", updateViaCache: "none" });

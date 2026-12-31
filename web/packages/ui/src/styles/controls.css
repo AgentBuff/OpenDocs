@@ -279,7 +279,7 @@
 
 /* ---------- editor color palette ---------- */
 .oo-color-palette { width: 256px; padding: var(--oo-space-4); color: var(--oo-color-text); }
-.oo-color-palette__default { width: 100%; height: 28px; border: 1px solid var(--oo-color-border); border-radius: 7px 9px 7px 6px; background: var(--oo-color-surface-soft); color: var(--oo-color-text-secondary); font: inherit; font-size: var(--oo-font-size-12); cursor: pointer; transition: border-color var(--oo-motion-fast) var(--oo-motion-ease), background var(--oo-motion-fast) var(--oo-motion-ease); }
+.oo-color-palette__default { width: 100%; height: 28px; border: 1px solid var(--oo-color-border); border-radius: var(--ab-radius-sm, 8px); background: var(--oo-color-surface-soft); color: var(--oo-color-text-secondary); font: inherit; font-size: var(--oo-font-size-12); cursor: pointer; transition: border-color var(--oo-motion-fast) var(--oo-motion-ease), background var(--oo-motion-fast) var(--oo-motion-ease); }
 .oo-color-palette__default:hover, .oo-color-palette__default[aria-checked="true"] { border-color: var(--oo-color-border-focus); background: var(--oo-color-accent-soft); color: var(--oo-color-accent); }
 .oo-color-palette__default:focus-visible, .oo-color-palette__swatch:focus-visible, .oo-color-palette__more:focus-visible { outline: none; box-shadow: var(--oo-focus-ring); }
 .oo-color-palette__title { margin-top: var(--oo-space-3); color: var(--oo-color-text-tertiary); font-size: 11px; font-weight: 600; line-height: 18px; }

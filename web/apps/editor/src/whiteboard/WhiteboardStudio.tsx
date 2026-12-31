@@ -1,5 +1,10 @@
 import { startFileDownload } from "../interaction/fileDownload.js";
-import { authFetch, EditorAccountBadge } from "../auth/index.js";
+import { AskAgentButton } from "@agentbuff/shell";
+import { authFetch, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
+import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { useStudioSession } from "../hooks/useStudioSession.js";
+import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import type { StudioConnection } from "../studioBridge.js";
 import {PdfReader} from "../pdf/PdfReader.js";
 import {diagramFrame} from "@open-office/schema/artifact";
 import {paperFirst} from "./diagram.js";
@@ -99,6 +104,7 @@ import {
 import "./whiteboard.css";
 
 interface WhiteboardStudioProps {
+  studio?: StudioConnection;
   role?: "owner" | "editor";
   previewKey?: string;
   onAccessChange?: () => void;
@@ -182,14 +188,15 @@ type DragGesture =
  * solely through `whiteboard.*` semantic commands; local React state holds only
  * ephemeral gesture previews, selection, and UI preferences.
  */
-export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "owner", onAccessChange, previewKey }: WhiteboardStudioProps) {
+export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, role = "owner", onAccessChange, previewKey }: WhiteboardStudioProps) {
+  const auth = useOptionalAuth();
   const { theme } = useThemeRuntime();
   const darkTheme = theme.includes("dark");
   const softTheme = theme === "office-soft";
   const { session, state } = useOfflineArtifactSession(id, "whiteboard", "whiteboard-web");
   const model = state.snapshot?.artifact.payload.kind === "whiteboard" ? state.snapshot.artifact.payload.data : null;
   const revision = state.snapshot?.artifact.revision ?? 0;
-  useArtifactVisit(id, !!model);
+  useArtifactVisit(id, !studio && !!model);
   const saving = state.saving;
   const [sharing, setSharing] = useState(false);
   const reviews = useWhiteboardReviews(id, true, onAccessChange);
@@ -1899,6 +1906,43 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
     return b ?? { minX: -400, minY: -300, maxX: 800, maxY: 600, width: 1200, height: 900 };
   }, [elements]);
 
+  useStudioSession(studio, session, {
+    ready: Boolean(model && !state.loading),
+    editing: Boolean(editingId),
+  });
+
+  const agentProposals = useOfficeAgentProposals(id, "whiteboard", (proposal) => {
+    setNotice(`已采纳 Studio 建议：${proposal.title}`);
+  });
+
+  const buildWhiteboardAgentContext = useCallback(() => {
+    const selectedElements = (model?.elements ?? []).filter((el) => selectedIds.includes(el.id));
+    const primary = selectedElements[0] ?? model?.elements[0] ?? null;
+    const anchor = primary ? `obj-${primary.id}` : undefined;
+    const summaryLines = (selectedElements.length > 0 ? selectedElements : (model?.elements ?? []).slice(0, 8))
+      .map((el) => {
+        const text = strAttr(el, el.typeId === "whiteboard.frame" ? "title" : "text", "").trim();
+        const kindName = el.typeId.replace(/^whiteboard\./, "");
+        return text ? `[${kindName}] ${text}` : `[${kindName}] ${el.id}`;
+      });
+    const selectionText = summaryLines.join("\n").slice(0, 1200) || undefined;
+    return buildOfficeAgentContext({
+      tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
+      format: "whiteboard",
+      artifactId: id,
+      anchor,
+      title: `${docTitle || "未命名白板"}${primary ? ` · ${primary.typeId.replace(/^whiteboard\./, "")}` : ""}`,
+      selectionText,
+      prompt: `请基于白板「${docTitle || "未命名白板"}」中选中的图形/便签协助整理或延展方案：`,
+      metadata: {
+        objectId: primary?.id,
+        selectedIds,
+        elementCount: model?.elements.length ?? 0,
+        revision,
+      },
+    });
+  }, [auth?.actor?.tenantCode, auth?.actor?.tenantId, docTitle, id, model?.elements, revision, selectedIds]);
+
   if (!model || !capabilitiesLoaded) return (
     <main className="wb-studio" aria-label="白板编辑器" aria-busy={state.loading || !capabilitiesLoaded}>
       <header className="wb-header">
@@ -2091,22 +2135,38 @@ export function WhiteboardStudio({ id, title, onBack, onOpenArtifact, role = "ow
               <PresentIcon />
             </button>
 
+            {!studio && (
+              <AskAgentButton
+                size="sm"
+                variant="subtle"
+                label="问 Studio"
+                context={buildWhiteboardAgentContext}
+              />
+            )}
+
             <ThemeSwitcher compact />
 
-            <button
-              type="button"
-              className="editor__share-btn"
-              aria-expanded={sharing}
-              onClick={() => {
-                reviews.show(null);
-                setSharing(value => !value);
-              }}
-            >
-              分享
-            </button>
-            <EditorAccountBadge />
+            {!studio && (
+              <button
+                type="button"
+                className="editor__share-btn"
+                aria-expanded={sharing}
+                onClick={() => {
+                  reviews.show(null);
+                  setSharing(value => !value);
+                }}
+              >
+                分享
+              </button>
+            )}
+            {!studio && <EditorAccountBadge />}
           </div>
         </header>
+        <AgentProposalBanner
+          proposals={agentProposals.proposals}
+          onAccept={agentProposals.accept}
+          onReject={agentProposals.reject}
+        />
 
       {sharing && <DocumentSharePanel id={id}
           revision={editingId || saving || state.offline || state.pendingCount || state.conflicts ? null : revision} role={role} kind="白板" onClose={() => setSharing(false)} />}

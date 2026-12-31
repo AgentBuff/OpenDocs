@@ -26,9 +26,9 @@
   margin: 10px 16px 0;
   padding: 12px 16px;
   border: 1px solid color-mix(in srgb, var(--oo-color-warning) 35%, var(--oo-color-border));
-  border-radius: 14px 8px 14px 8px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-raised);
-  box-shadow: var(--oo-shadow-card);
+  box-shadow: var(--ab-shadow-frame, var(--oo-shadow-card));
 }
 
 .editor__conflict pre {
@@ -548,7 +548,7 @@
   width: 244px;
   padding: 14px;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-popover, 20px 8px 22px 10px);
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-raised);
   box-shadow: var(--oo-shadow-popover);
   color: var(--oo-color-text);
@@ -1002,7 +1002,7 @@
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-dialog, 24px 10px 26px 12px);
+  border-radius: var(--ab-radius-xl, 16px);
   background: var(--oo-color-surface-raised);
   box-shadow: var(--oo-shadow-popover);
   color: var(--oo-color-text);
@@ -1045,7 +1045,7 @@
   height: 30px;
   padding: 0;
   border: 1px solid var(--oo-color-border-soft);
-  border-radius: 9px 6px 10px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: var(--oo-color-surface-soft);
   color: var(--oo-color-text-muted);
   cursor: pointer;
@@ -1054,8 +1054,8 @@
 .paragraph-settings__close:hover { background: var(--oo-color-surface-hover); color: var(--oo-color-text); }
 .paragraph-settings__close svg { width: 15px; height: 15px; }
 
-.paragraph-settings__tabs { display: inline-flex; align-self: center; gap: 4px; margin: 14px auto 0; padding: 3px; border-radius: 11px 7px 11px 7px; background: var(--oo-color-surface-soft); border: 1px solid var(--oo-color-border-soft); }
-.paragraph-settings__tabs button { padding: 6px 13px; border: 1px solid transparent; border-radius: 8px 5px 8px 5px; background: transparent; color: var(--oo-color-text-muted); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.paragraph-settings__tabs { display: inline-flex; align-self: center; gap: 4px; margin: 14px auto 0; padding: 3px; border-radius: var(--ab-radius-md, 10px); background: var(--oo-color-surface-soft); border: 1px solid var(--oo-color-border-soft); }
+.paragraph-settings__tabs button { padding: 6px 13px; border: 1px solid transparent; border-radius: var(--ab-radius-sm, 8px); background: transparent; color: var(--oo-color-text-muted); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; }
 .paragraph-settings__tabs button[aria-selected="true"] { background: var(--oo-color-surface-raised); border-color: color-mix(in srgb, var(--oo-color-accent) 26%, transparent); color: var(--oo-color-accent); font-weight: 600; box-shadow: var(--oo-shadow-1); }
 
 .paragraph-settings__body { display: grid; gap: 16px; padding: 18px 24px 20px; overflow: auto; flex: 1; min-height: 0; }
@@ -1089,7 +1089,7 @@
   height: 34px;
   padding: 0 14px;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-btn, 9px 10px 9px 7px);
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface);
   color: var(--oo-color-text-secondary);
   font-weight: 550;
@@ -1214,7 +1214,7 @@
 .document-review__threads > li {
   padding: 12px;
   border: 1px solid var(--oo-color-border);
-  border-radius: 14px 8px 14px 8px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-soft);
 }
 .document-review__thread-title span,
@@ -1237,7 +1237,7 @@
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--oo-color-border);
-  border-radius: 8px 10px 8px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: var(--oo-color-surface);
   color: var(--oo-color-text-secondary);
   font-size: 12px;
@@ -1259,7 +1259,7 @@
   top: 2px;
   transform: translateX(100%);
   padding: 2px 6px;
-  border-radius: 6px 8px 6px 4px;
+  border-radius: var(--ab-radius-xs, 6px);
   background: var(--oo-color-accent-fill, var(--oo-color-accent));
   color: var(--oo-color-text-inverse);
   font-size: 10px;
@@ -1332,4 +1332,111 @@
 }
 [data-character-grid] [data-snap-to-grid="false"] {
   letter-spacing: var(--doc-original-spacing, 0px) !important;
+}
+
+/* ---------- Studio Embedded Status & Quiet Agent Proposal Banner ---------- */
+.studio-doc-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ab-fg-muted, var(--oo-color-text-muted));
+}
+
+.oo-agent-proposal-banner {
+  position: fixed;
+  right: 20px;
+  bottom: 24px;
+  z-index: var(--ab-z-popover, 1100);
+  width: min(380px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: var(--ab-radius-lg, 12px);
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  color: var(--ab-fg, var(--oo-color-text));
+  box-shadow: var(--ab-shadow-popover, var(--oo-shadow-popover));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oo-agent-proposal-banner__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.oo-agent-proposal-banner__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--ab-radius-pill, 9999px);
+  background: var(--ab-bg-subtle, var(--oo-color-surface-soft));
+  color: var(--ab-fg-secondary, var(--oo-color-text-secondary));
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.oo-agent-proposal-banner__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.oo-agent-proposal-banner__count {
+  font-size: 11px;
+  color: var(--ab-fg-muted, var(--oo-color-text-muted));
+}
+
+.oo-agent-proposal-banner__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--ab-radius-sm, 8px);
+  background: transparent;
+  color: var(--ab-fg-muted, var(--oo-color-text-muted));
+  cursor: pointer;
+}
+
+.oo-agent-proposal-banner__close:hover {
+  background: var(--ab-bg-hover, var(--oo-color-surface-hover));
+  color: var(--ab-fg, var(--oo-color-text));
+}
+
+.oo-agent-proposal-banner__summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ab-fg-secondary, var(--oo-color-text-secondary));
+}
+
+.oo-agent-proposal-banner__diff {
+  margin: 0;
+  max-height: 120px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--ab-radius-sm, 8px);
+  background: var(--ab-bg-code, var(--oo-color-surface-soft));
+  font-family: var(--ab-font-mono, var(--oo-font-mono));
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.oo-agent-proposal-banner__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }

@@ -1,5 +1,10 @@
 import { useAssetSource } from "../hooks/useAssetSource.js";
-import { authFetch, downloadAuthenticatedFile, EditorAccountBadge } from "../auth/index.js";
+import { AskAgentButton } from "@agentbuff/shell";
+import { authFetch, downloadAuthenticatedFile, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
+import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { useStudioSession } from "../hooks/useStudioSession.js";
+import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import type { StudioConnection } from "../studioBridge.js";
 import { SceneReviewButton, SceneReviewPanel, useSlideReviews, slideAddress } from "../reviews/SceneReviews.js";
 import { DocumentSharePanel } from "../chrome/DocumentSharePanel.js";
 import { useArtifactVisit } from "../hooks/useArtifactVisit.js";
@@ -102,6 +107,7 @@ import { api, type ArtifactKind } from "../api.js";
 
 const sdk = new OpenOfficeSdk({ fetcher: authFetch });
 export interface PresentationStudioProps {
+  studio?: StudioConnection;
   id: string;
   title: string;
   role?: "owner" | "editor";
@@ -111,7 +117,8 @@ export interface PresentationStudioProps {
 }
 
 /** Projection-first shell: render state never becomes a second Deck model. */
-export function PresentationStudio({ id, title, role = "owner", onBack, onOpenArtifact, onAccessChange }: PresentationStudioProps) {
+export function PresentationStudio({ studio, id, title, role = "owner", onBack, onOpenArtifact, onAccessChange }: PresentationStudioProps) {
+  const auth = useOptionalAuth();
   const { theme, themeLabel, toggleTheme } = useThemeRuntime();
   const darkTheme = theme.includes("dark");
 
@@ -901,6 +908,41 @@ export function PresentationStudio({ id, title, role = "owner", onBack, onOpenAr
     ? nodesWithConnectorPreview(paintNodes, connectorPreview).map(node => ({ ...node, transform: effectiveTransform(node) }))
     : paintNodes, [mixed, paintNodes, connectorPreview, effectiveTransform]);
 
+  useStudioSession(studio, offlineSession, {
+    ready: Boolean(data && !offlineState.loading),
+    editing: Boolean(editingNodeId),
+  });
+
+  const agentProposals = useOfficeAgentProposals(id, "deck", (proposal) => {
+    setNotice(`已采纳 Studio 建议：${proposal.title}`);
+  });
+
+  const buildDeckAgentContext = useCallback(() => {
+    const slideNumber = activeSlideIndex >= 0 ? activeSlideIndex + 1 : 1;
+    const anchor = `slide-${slideNumber}`;
+    const nodeTexts = (slide?.nodes ?? [])
+      .map((node) => ("text" in node && typeof node.text === "string" ? node.text.trim() : ""))
+      .filter(Boolean);
+    const notes = typeof slide?.notes === "string" && slide.notes.trim() ? `\n[演讲者备注] ${slide.notes.trim()}` : "";
+    const selectionText = (nodeTexts.join("\n") + notes).trim().slice(0, 1400) || undefined;
+    return buildOfficeAgentContext({
+      tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
+      format: "deck",
+      artifactId: id,
+      anchor,
+      title: `${docTitle || "未命名演示文稿"} · 第 ${slideNumber} 页`,
+      selectionText,
+      prompt: `请协助优化演示文稿「${docTitle || "未命名演示文稿"}」第 ${slideNumber} 页的内容与结构：`,
+      metadata: {
+        slideId: slide?.slideId ?? activeSlideId,
+        slideNumber,
+        totalSlides: data?.slides.length ?? 0,
+        selectedNodeId,
+        revision: data?.revision,
+      },
+    });
+  }, [activeSlideId, activeSlideIndex, auth?.actor?.tenantCode, auth?.actor?.tenantId, data?.revision, data?.slides.length, docTitle, id, selectedNodeId, slide]);
+
   if (playback.launch) return <PresentationPlayback artifactId={id} title={docTitle} launch={playback.launch} onExit={playback.exit}
     local={playback.launch.mode === "single" && data ? {
       revision: data.revision, deck: data.deck, outline: data.slides, slides: data.thumbnailSlides,
@@ -995,19 +1037,34 @@ export function PresentationStudio({ id, title, role = "owner", onBack, onOpenAr
             <button type="button" className="editor__topbar-icon-btn" onClick={openHistoryDrawer} aria-label="历史" title="历史版本">
               <ClockIcon />
             </button>
+            {!studio && (
+              <AskAgentButton
+                size="sm"
+                variant="subtle"
+                label="问 Studio"
+                context={buildDeckAgentContext}
+              />
+            )}
             <ThemeSwitcher compact />
             <button type="button" className="editor__topbar-icon-btn" onClick={() => void refresh().catch((reason: unknown) => setError(message(reason)))} aria-label="刷新" title="刷新同步">
               <RefreshIcon />
             </button>
             <SceneReviewButton reviews={reviews} />
-            <button type="button" className="editor__share-btn" aria-expanded={sharing}
-              onClick={() => { setHistoryOpen(false); setSharing(value => !value); }}>分享</button>
+            {!studio && (
+              <button type="button" className="editor__share-btn" aria-expanded={sharing}
+                onClick={() => { setHistoryOpen(false); setSharing(value => !value); }}>分享</button>
+            )}
             <button type="button" className="editor__share-btn" disabled={!slide || saving} onClick={() => playback.startSingle(0)}>
               ▶ 放映
             </button>
-            <EditorAccountBadge />
+            {!studio && <EditorAccountBadge />}
           </div>
         </header>
+        <AgentProposalBanner
+          proposals={agentProposals.proposals}
+          onAccept={agentProposals.accept}
+          onReject={agentProposals.reject}
+        />
 
         <SceneReviewPanel reviews={reviews} target="幻灯片" current={reviewPoint} revision={data?.revision ?? 0}
           synced={!saving && !offlineState.offline && !offlineState.pendingCount && !offlineState.conflicts}

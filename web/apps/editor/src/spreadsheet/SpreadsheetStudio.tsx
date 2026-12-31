@@ -39,7 +39,12 @@ import { useGridNavigation } from "./useGridNavigation.js";
 import { useFormulaPointing } from "./useFormulaPointing.js";
 import { DEFAULT_ROWS, MAX_ROWS, MAX_COLUMNS } from "./sheetDimensions.js";
 import { startFileDownload } from "../interaction/fileDownload.js";
-import { authFetch, EditorAccountBadge } from "../auth/index.js";
+import { AskAgentButton } from "@agentbuff/shell";
+import { authFetch, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
+import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { useStudioSession } from "../hooks/useStudioSession.js";
+import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import type { StudioConnection } from "../studioBridge.js";
 import { SpreadsheetImportReport } from "./SpreadsheetImportReport.js";
 import { ImportRangeDialog } from "./ImportRangeDialog.js";
 import { useArtifactVisit } from "../hooks/useArtifactVisit.js";
@@ -210,6 +215,7 @@ import { useSpreadsheetSession } from "./useSpreadsheetSession.js";
 import "./spreadsheet.css";
 
 interface Props {
+  studio?: StudioConnection;
   rosterDraft?: { current: RosterDraft | null };
   policy?: SpreadsheetPolicy;
   id: string;
@@ -248,13 +254,14 @@ function inferUsedRange(cells: readonly CellModel[], media: SheetModel["metadata
   return { startRow: minR, endRow: maxR, startColumn: minC, endColumn: maxC };
 }
 
-export function SpreadsheetStudio({ id, title, importWarnings, onBack, onOpenArtifact, policy, rosterDraft }: Props) {
+export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, onOpenArtifact, policy, rosterDraft }: Props) {
+  const auth = useOptionalAuth();
   const [showImportReport, setShowImportReport] = useState(true);
   const warnings = policy ? undefined : importWarnings;
   const { theme, themeLabel, toggleTheme } = useThemeRuntime();
   const darkTheme = theme.includes("dark");
   const session = useSpreadsheetSession(id, Boolean(policy), JSON.stringify(policy ?? {}), policy?.version);
-  useArtifactVisit(id, !!session.model);
+  useArtifactVisit(id, !studio && !!session.model);
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
   const [panel, setPanel] = useState<"share" | "protect" | null>(null);
   const {
@@ -3272,6 +3279,57 @@ export function SpreadsheetStudio({ id, title, importWarnings, onBack, onOpenArt
       ? `${cellRef(range.startRow, range.startColumn)}:${cellRef(range.endRow, range.endColumn)}`
       : null;
 
+  useStudioSession(studio, session.offlineSession, {
+    ready: Boolean(model && !loading),
+    editing: Boolean(editing),
+  });
+
+  const agentProposals = useOfficeAgentProposals(id, "sheet", (proposal) => {
+    setMenuNotice(`已采纳 Studio 建议：${proposal.title}`);
+  });
+
+  const buildSheetAgentContext = useCallback(() => {
+    const activeRange: GridRange = range ?? {
+      startRow: focusedCell.row,
+      endRow: focusedCell.row,
+      startColumn: focusedCell.column,
+      endColumn: focusedCell.column,
+    };
+    const a1Range = namedRangeLabel(activeRange);
+    const cellLines: string[] = [];
+    const maxRows = Math.min(activeRange.endRow, activeRange.startRow + 15);
+    const maxCols = Math.min(activeRange.endColumn, activeRange.startColumn + 10);
+    const activeCells = sheet?.cells ?? [];
+    const byCoord = new Map(activeCells.map((c) => [`${c.row}:${c.column}`, c]));
+    for (let r = activeRange.startRow; r <= maxRows; r++) {
+      const rowValues: string[] = [];
+      let nonEmpty = false;
+      for (let c = activeRange.startColumn; c <= maxCols; c++) {
+        const cell = byCoord.get(`${r}:${c}`);
+        const text = cell?.formula ? `=${cell.formula}` : cell?.value != null ? String(cell.value) : "";
+        if (text) nonEmpty = true;
+        rowValues.push(text);
+      }
+      if (nonEmpty) cellLines.push(rowValues.join("\t"));
+    }
+    const selectionText = cellLines.join("\n").slice(0, 1200) || undefined;
+    return buildOfficeAgentContext({
+      tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
+      format: "sheet",
+      artifactId: id,
+      anchor: a1Range,
+      title: `${docTitle || "未命名表格"} · ${sheet?.name || "Sheet1"} (${a1Range})`,
+      selectionText,
+      prompt: `请分析或处理表格「${docTitle || "未命名表格"}」中 ${sheet?.name || "当前工作表"} 的选区 ${a1Range}：`,
+      metadata: {
+        sheetId: activeSheetId,
+        sheetName: sheet?.name,
+        range: a1Range,
+        revision,
+      },
+    });
+  }, [activeSheetId, auth?.actor?.tenantCode, auth?.actor?.tenantId, docTitle, focusedCell.column, focusedCell.row, id, range, revision, sheet]);
+
   if (loading || !capabilitiesLoaded) return <MainShell onBack={onBack} title={docTitle}><p className="ss-status">正在加载表格…</p></MainShell>;
   if (!model) return <MainShell onBack={onBack} title={docTitle}><p className="ss-status">{error ?? "无法加载表格。"}</p></MainShell>;
 
@@ -3457,16 +3515,31 @@ export function SpreadsheetStudio({ id, title, importWarnings, onBack, onOpenArt
           >
             <ChartBarIcon />
           </button>
+          {!studio && (
+            <AskAgentButton
+              size="sm"
+              variant="subtle"
+              label="问 Studio"
+              context={buildSheetAgentContext}
+            />
+          )}
           <ThemeSwitcher compact />
           <button type="button" className="editor__topbar-icon-btn" onClick={() => void session.refresh()} aria-label="刷新" title="刷新同步">
             <RefreshIcon />
           </button>
-          <button type="button" className="editor__share-btn" onClick={() => triggerExport("xlsx")}>
-            导出
-          </button>
-          <EditorAccountBadge />
+          {!studio && (
+            <button type="button" className="editor__share-btn" onClick={() => triggerExport("xlsx")}>
+              导出
+            </button>
+          )}
+          {!studio && <EditorAccountBadge />}
         </div>
       </header>
+      <AgentProposalBanner
+        proposals={agentProposals.proposals}
+        onAccept={agentProposals.accept}
+        onReject={agentProposals.reject}
+      />
 
       {/* A persistent sync card must not cover File, chart controls or the formula bar. */}
       <FloatingNoticeStack aboveStatusBar={!policy && !!(offline || conflicts?.length ||

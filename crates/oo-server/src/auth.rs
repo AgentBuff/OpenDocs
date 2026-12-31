@@ -271,13 +271,15 @@ enum JwksSource {
     Static(CachedJwks),
 }
 
-/// Stateless RS256 OIDC JWT verifier backed by a TTL-cached JWKS key set.
+/// Stateless RS256 OIDC JWT verifier backed by a TTL-cached JWKS key set,
+/// optionally accepting dual-mode Studio gateway requests via `OO_STUDIO_SECRET`.
 pub struct CoreOidcVerifier {
     config: OidcPublicConfig,
     ttl: Duration,
     source: JwksSource,
     cache: RwLock<Option<CachedJwks>>,
     refresh_lock: Mutex<Option<Instant>>,
+    studio_secret: Option<String>,
 }
 
 /// Minimal projection of Core's TenantMemberVO. No phone numbers or email
@@ -321,6 +323,7 @@ impl CoreOidcVerifier {
             source: JwksSource::Remote { client, jwks_url },
             cache: RwLock::new(None),
             refresh_lock: Mutex::new(None),
+            studio_secret: None,
         })
     }
 
@@ -341,6 +344,7 @@ impl CoreOidcVerifier {
             source: JwksSource::Remote { client, jwks_url },
             cache: RwLock::new(None),
             refresh_lock: Mutex::new(None),
+            studio_secret: None,
         })
     }
 
@@ -357,7 +361,42 @@ impl CoreOidcVerifier {
             source: JwksSource::Static(parsed.clone()),
             cache: RwLock::new(Some(parsed)),
             refresh_lock: Mutex::new(None),
+            studio_secret: None,
         })
+    }
+
+    /// Enable dual-mode Studio gateway authentication alongside Core OIDC.
+    pub fn with_studio_secret(mut self, secret: Option<String>) -> Result<Self, String> {
+        if let Some(ref value) = secret {
+            if !crate::studio::valid_secret(value) {
+                return Err(
+                    "OO_STUDIO_SECRET must be at least 32 printable non-space ASCII characters"
+                        .into(),
+                );
+            }
+        }
+        self.studio_secret = secret;
+        Ok(self)
+    }
+
+    pub fn studio_gateway_enabled(&self) -> bool {
+        self.studio_secret.is_some()
+    }
+
+    pub fn is_studio_secret(&self, token: &str) -> bool {
+        self.studio_secret
+            .as_deref()
+            .is_some_and(|expected| crate::studio::constant_time_eq(token.as_bytes(), expected.as_bytes()))
+    }
+
+    pub fn verify_studio_gateway(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Option<AuthenticatedActor>, AppError> {
+        let Some(expected) = self.studio_secret.as_deref() else {
+            return Ok(None);
+        };
+        crate::studio::verify_studio_headers(expected, headers)
     }
 
     pub fn public_config(&self) -> &OidcPublicConfig {
@@ -372,6 +411,9 @@ impl CoreOidcVerifier {
         user_id: &str,
         tenant_id: &str,
     ) -> Result<(), AppError> {
+        if self.is_studio_secret(token) && user_id.starts_with("studio-") {
+            return Ok(());
+        }
         let JwksSource::Remote { client, .. } = &self.source else {
             // Static keys are only supplied by the in-process test harness.
             return Ok(());
@@ -450,6 +492,9 @@ impl CoreOidcVerifier {
             return Ok(None);
         };
         let token = extract_bearer(headers).ok_or(AppError::Unauthorized)?;
+        if self.is_studio_secret(token) {
+            return Ok(None);
+        }
         let mut url =
             url::Url::parse(&self.config.issuer).map_err(|_| AppError::DirectoryExpired)?;
         url.path_segments_mut()
@@ -730,21 +775,29 @@ pub(crate) fn extract_bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
     (!token.is_empty()).then_some(token)
 }
 
-/// Axum middleware enforcing stateless Core OIDC RS256 JWT authentication.
+/// Axum middleware enforcing stateless Core OIDC RS256 JWT authentication,
+/// with dual-mode support for Studio gateway requests when `OO_STUDIO_SECRET` is configured.
 pub async fn require_oidc_auth(
     State(state): State<AppState>,
     params: RawPathParams,
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    let token = extract_bearer(request.headers()).ok_or(AppError::Unauthorized)?;
-    let actor = state.oidc.verify_bearer(token).await?;
-    // Empty tenant IDs are reserved for unassigned rows from legacy databases.
+    let (actor, is_studio_gateway) =
+        if let Some(studio_actor) = state.oidc.verify_studio_gateway(request.headers())? {
+            (studio_actor, true)
+        } else {
+            let token = extract_bearer(request.headers()).ok_or(AppError::Unauthorized)?;
+            let actor = state.oidc.verify_bearer(token).await?;
+            // Empty tenant IDs are reserved for unassigned rows from legacy databases.
+            let tenant = actor.tenant_id.as_deref().ok_or(AppError::Forbidden)?;
+            state
+                .oidc
+                .require_active(token, &actor.user_id, tenant)
+                .await?;
+            (actor, false)
+        };
     let tenant = actor.tenant_id.as_deref().ok_or(AppError::Forbidden)?;
-    state
-        .oidc
-        .require_active(token, &actor.user_id, tenant)
-        .await?;
     // Ownership approvals and forms have their own ACLs. Enforce the tenant
     // boundary even on routes that do not require a normal editor/viewer role.
     for (key, id) in &params {
@@ -765,7 +818,29 @@ pub async fn require_oidc_auth(
         }
     }
     request.extensions_mut().insert(actor);
-    Ok(next.run(request).await)
+    let mut response = next.run(request).await;
+    if is_studio_gateway {
+        crate::studio::stamp_studio_response_headers(response.headers_mut());
+    }
+    Ok(response)
+}
+
+/// Stamps `x-oo-gateway: studio-v1` on public routes (such as `/api/capabilities`)
+/// when invoked by Studio's server-to-server `DocsHttpClient`.
+pub async fn stamp_public_studio_gateway(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let is_studio = matches!(
+        state.oidc.verify_studio_gateway(request.headers()),
+        Ok(Some(_))
+    );
+    let mut response = next.run(request).await;
+    if is_studio {
+        crate::studio::stamp_studio_response_headers(response.headers_mut());
+    }
+    response
 }
 
 /// `GET /api/auth/config` — Public OIDC SPA metadata.
@@ -1103,5 +1178,126 @@ mod tests {
         assert_eq!(verifier.verify_bearer(&token2).await.unwrap().user_id, "99");
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn dual_mode_router_accepts_core_oidc_and_studio_gateway() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let key = EphemeralKey::generate("kid-dual");
+        let secret = "z".repeat(32);
+        let verifier = CoreOidcVerifier::new_with_static_jwks(
+            test_config(),
+            &JwksDocument {
+                keys: vec![key.jwk()],
+            },
+        )
+        .unwrap()
+        .with_studio_secret(Some(secret.clone()))
+        .unwrap();
+
+        let pool = crate::db::connect("sqlite::memory:").await.unwrap();
+        let temp_dir = std::env::temp_dir().join(format!("oo-dual-test-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(
+            crate::store::LocalFsStore::new(temp_dir.to_string_lossy().to_string())
+                .await
+                .unwrap(),
+        );
+        let router = crate::build_router(AppState {
+            pool,
+            store,
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            presence: Arc::new(tokio::sync::Mutex::new(
+                crate::presence::PresenceStore::default(),
+            )),
+            oidc: Arc::new(verifier),
+            enforce_watermark: false,
+            require_directory_member: false,
+            directory_age: None,
+        });
+
+        // 1. Core OIDC RS256 Bearer JWT succeeds on /api/auth/me
+        let jwt = key.sign(
+            "RS256",
+            &json!({
+                "iss": DEFAULT_CORE_ISSUER,
+                "sub": "101",
+                "tid": "t1",
+                "apps": ["office"],
+                "exp": now_secs() + 300,
+            }),
+        );
+        let oidc_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(oidc_res.status(), 200);
+        assert!(oidc_res.headers().get("x-oo-gateway").is_none());
+
+        // 2. Studio Gateway Bearer secret + X-Studio-User succeeds on /api/auth/me & /api/capabilities
+        let studio_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+                    .header("x-studio-user", "42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(studio_res.status(), 200);
+        assert_eq!(
+            studio_res
+                .headers()
+                .get("x-oo-gateway")
+                .and_then(|v| v.to_str().ok()),
+            Some("studio-v1")
+        );
+
+        let cap_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/capabilities")
+                    .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+                    .header("x-studio-user", "42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cap_res.status(), 200);
+        assert_eq!(
+            cap_res
+                .headers()
+                .get("x-oo-gateway")
+                .and_then(|v| v.to_str().ok()),
+            Some("studio-v1")
+        );
+
+        // 3. Studio secret without X-Studio-User is rejected
+        let missing_user = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/auth/me")
+                    .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_user.status(), 401);
+
+        let _ = std::fs::remove_dir_all(temp_dir);
     }
 }

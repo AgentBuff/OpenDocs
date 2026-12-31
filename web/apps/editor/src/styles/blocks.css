@@ -223,7 +223,7 @@
 .document-toc__actions { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 0; position: sticky; top: 41px; background: var(--oo-color-stage, var(--oo-color-surface)); }
 .document-toc__actions button:last-child { background: var(--oo-color-accent); color: var(--oo-color-surface); }
 .document-toc button:disabled { opacity: .5; cursor: default; }
-.document-toc li > .document-toc__target { display: block; flex: 1; min-width: 0; overflow: hidden; padding: 6px 9px; border-radius: 8px 11px 8px 6px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.document-toc li > .document-toc__target { display: block; flex: 1; min-width: 0; overflow: hidden; padding: 6px 9px; border-radius: var(--ab-radius-sm, 8px); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .document-toc > p { padding: 14px; color: var(--oo-color-text-muted); font-size: 12px; }
 
 /* Block Tree 编辑区：页面本身负责滚动，工具栏不参与正文坐标。 */
@@ -337,7 +337,7 @@
   padding: 72px 88px 120px;
   background: var(--oo-color-paper, var(--oo-color-surface));
   border: 1px solid var(--oo-color-border);
-  border-radius: 18px 10px 18px 10px;
+  border-radius: var(--ab-radius-xl, 16px);
   box-shadow: var(--oo-stage-shadow);
 }
 

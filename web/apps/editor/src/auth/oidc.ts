@@ -4,6 +4,7 @@ import {
   getRedirectUri,
   type OidcPublicConfig,
 } from "./config.js";
+import { getOfficeBasePath, prefixOfficeApiUrl } from "../runtime/officeBase.js";
 import { decodeJwtPayload } from "./jwt.js";
 import {
   generateCodeChallenge,
@@ -47,8 +48,16 @@ export type VerifyActorResult =
 const inflightCallbacks = new Map<string, Promise<CallbackCompleteResult>>();
 
 export function sanitizeReturnTo(value: string | null | undefined): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
-  if (value.startsWith("/oauth/callback") || value.startsWith("/login")) return "/";
+  const home = getOfficeBasePath() || "/";
+  if (!value || !value.startsWith("/") || value.startsWith("//")) return home;
+  const base = getOfficeBasePath();
+  if (
+    value.startsWith("/oauth/callback") ||
+    value.startsWith("/login") ||
+    (base && (value.startsWith(`${base}/oauth/callback`) || value.startsWith(`${base}/login`)))
+  ) {
+    return home;
+  }
   return value;
 }
 
@@ -219,7 +228,7 @@ export async function verifyActorWithServer(accessToken?: string): Promise<Verif
   if (!token) {
     return { ok: false, status: 401, message: "尚未登录" };
   }
-  const response = await fetch("/api/auth/me", {
+  const response = await fetch(prefixOfficeApiUrl("/api/auth/me"), {
     method: "GET",
     headers: {
       Authorization: `Bearer ${token}`,

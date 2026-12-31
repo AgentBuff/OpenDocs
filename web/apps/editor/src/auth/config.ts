@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { getOfficeBasePath, prefixOfficeApiUrl } from "../runtime/officeBase.js";
 
 export interface OidcPublicConfig {
   issuer: string;
@@ -27,7 +28,7 @@ let cachedConfigPromise: Promise<OidcPublicConfig> | null = null;
 export function loadRuntimeAuthConfig(): Promise<OidcPublicConfig> {
   if (cachedConfigPromise) return cachedConfigPromise;
   const fallback = defaultAuthConfig();
-  cachedConfigPromise = fetch("/api/auth/config", {
+  cachedConfigPromise = fetch(prefixOfficeApiUrl("/api/auth/config"), {
     headers: { Accept: "application/json" },
     cache: "no-store",
   })
@@ -58,9 +59,9 @@ export function resetRuntimeAuthConfigCache(): void {
 }
 
 export function getRedirectUri(): string {
-  return `${window.location.origin}/oauth/callback`;
+  return `${window.location.origin}${getOfficeBasePath()}/oauth/callback`;
 }
 
 export function getPostLogoutRedirectUri(): string {
-  return `${window.location.origin}/login`;
+  return `${window.location.origin}${getOfficeBasePath()}/login`;
 }

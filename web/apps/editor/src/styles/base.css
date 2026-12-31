@@ -56,7 +56,7 @@ button {
   border: 0;
 }
 
-/* ---------- 通用雕塑感控件 ---------- */
+/* ---------- 通用 Quiet 对称圆角控件 ---------- */
 
 .btn {
   display: inline-flex;
@@ -66,7 +66,7 @@ button {
   height: 34px;
   padding: 0 13px;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-btn, 9px 10px 9px 7px);
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface);
   color: var(--oo-color-text-secondary);
   font-size: 13px;
@@ -155,7 +155,7 @@ button {
 .btn--sm {
   height: 28px;
   padding: 0 9px;
-  border-radius: 7px 9px 7px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   font-size: 12px;
 }
 
@@ -179,7 +179,7 @@ button {
   margin: 0 0 14px;
   padding: 10px 14px;
   border: 1px solid color-mix(in srgb, var(--oo-color-danger) 28%, transparent);
-  border-radius: 12px 7px 12px 7px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-danger-soft);
   color: var(--oo-color-danger);
   font-size: 12.5px;
@@ -199,10 +199,10 @@ button {
   max-height: min(620px, calc(100vh - 88px));
   padding: 14px 16px;
   overflow: auto;
-  border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-popover, 20px 8px 22px 10px);
+  border: 0;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-raised);
-  box-shadow: var(--oo-shadow-popover);
+  box-shadow: var(--ab-shadow-popover, var(--oo-shadow-popover));
 }
 
 .history-panel__head {
@@ -238,7 +238,7 @@ button {
   width: 100%;
   padding: 9px 10px;
   border: 1px solid transparent;
-  border-radius: 10px 7px 10px 7px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   text-align: left;
   cursor: pointer;

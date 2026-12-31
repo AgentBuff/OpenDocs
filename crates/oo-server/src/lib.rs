@@ -46,6 +46,7 @@ mod spreadsheet_protection;
 pub mod spreadsheet_support;
 mod storage_cipher;
 pub mod store;
+pub mod studio;
 pub mod transaction_kernel;
 pub mod translate;
 mod watermarked_export;
@@ -96,6 +97,8 @@ pub fn build_router(state: AppState) -> Router {
         .allow_origin([
             HeaderValue::from_static("http://127.0.0.1:5174"),
             HeaderValue::from_static("http://localhost:5174"),
+            HeaderValue::from_static("http://127.0.0.1:8000"),
+            HeaderValue::from_static("http://localhost:8000"),
         ])
         .allow_methods([
             Method::GET,
@@ -128,7 +131,11 @@ pub fn build_router(state: AppState) -> Router {
     let public_routes = Router::new()
         .route("/api/health", get(document_support::health))
         .route(CAPABILITIES_PATH, get(artifact_routes::capabilities))
-        .route("/api/auth/config", get(auth::config));
+        .route("/api/auth/config", get(auth::config))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::stamp_public_studio_gateway,
+        ));
 
     let protected_routes = Router::new()
         .route("/api/auth/me", get(auth::me))

@@ -35,6 +35,7 @@ import {
   wasExplicitlyLoggedOut,
   type AuthenticatedActor,
 } from "./storage.js";
+import { getOfficeBasePath } from "../runtime/officeBase.js";
 import "./auth.css";
 
 export type AuthStatus =
@@ -82,10 +83,30 @@ export function formatTenantTypeBadge(actor: AuthenticatedActor): string {
   return "工作区";
 }
 
+function isCallbackPathname(): boolean {
+  const base = getOfficeBasePath();
+  return (
+    window.location.pathname === "/oauth/callback" ||
+    (base !== "" && window.location.pathname === `${base}/oauth/callback`)
+  );
+}
+
+function isLoginPathname(): boolean {
+  const base = getOfficeBasePath();
+  return (
+    window.location.pathname === "/login" ||
+    (base !== "" && window.location.pathname === `${base}/login`)
+  );
+}
+
+function appRootPath(): string {
+  return getOfficeBasePath() || "/";
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<OidcPublicConfig>(() => defaultAuthConfig());
   const [status, setStatus] = useState<AuthStatus>(() =>
-    window.location.pathname === "/oauth/callback" ? "callback" : "loading",
+    isCallbackPathname() ? "callback" : "loading",
   );
   const [actor, setActor] = useState<AuthenticatedActor | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,7 +158,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     reauthInProgress.current = false;
     setRedirecting(false);
     setError(null);
-    setStatus(window.location.pathname === "/oauth/callback" ? "callback" : "loading");
+    setStatus(isCallbackPathname() ? "callback" : "loading");
     setBootstrapSeq((n) => n + 1);
   }, []);
 
@@ -150,7 +171,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (cancelled) return;
       setConfig(runtimeConfig);
 
-      if (window.location.pathname === "/oauth/callback") {
+      if (isCallbackPathname()) {
         setStatus("callback");
         setError(null);
         try {
@@ -171,7 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               setActor(null);
               setError(verification.message);
               setStatus("forbidden");
-              window.history.replaceState(null, "", "/");
+              window.history.replaceState(null, "", appRootPath());
               return;
             }
             clearTokenSet();
@@ -211,8 +232,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const verification = await verifyActorWithServer(stored.accessToken);
         if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
         if (verification.ok) {
-          if (window.location.pathname === "/login") {
-            window.history.replaceState(null, "", "/");
+          if (isLoginPathname()) {
+            window.history.replaceState(null, "", appRootPath());
           }
           reauthInProgress.current = false;
           setRedirecting(false);
@@ -308,7 +329,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setActor(null);
       setError("账号或租户权限已变更，请重新登录。");
       setStatus("forbidden");
-      window.history.replaceState(null, "", "/");
+      window.history.replaceState(null, "", appRootPath());
     };
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea !== window.localStorage ||
@@ -324,7 +345,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setActor(null);
       setError(null);
       setStatus("loading");
-      window.history.replaceState(null, "", "/");
+      window.history.replaceState(null, "", appRootPath());
       setBootstrapSeq(n => n + 1);
     };
     window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
@@ -347,13 +368,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       {status === "authenticated" || status === "offline-owner" ? (
         children
       ) : status === "callback" ? (
-        <OAuthCallbackScreen error={error} onRetryLogin={() => login("/")} />
+        <OAuthCallbackScreen error={error} onRetryLogin={() => login(appRootPath())} />
       ) : status === "forbidden" ? (
         <ForbiddenScreen message={error} onLogout={logout} />
       ) : status === "loading" ? (
         <LoadingAuthScreen label={redirecting ? "正在跳转登录…" : "正在加载…"} />
       ) : (
-        <SsoLoginScreen loggedOut={shouldStayOnLoginCard()} onLogin={() => login("/")} />
+        <SsoLoginScreen loggedOut={shouldStayOnLoginCard()} onLogin={() => login(appRootPath())} />
       )}
     </AuthContext.Provider>
   );

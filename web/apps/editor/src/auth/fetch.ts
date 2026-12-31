@@ -1,4 +1,6 @@
 import { inspectDirectoryResponse } from "../runtime/directoryAccess.js";
+import { rewriteOfficeApiInput, stripOfficeApiPrefix } from "../runtime/officeBase.js";
+import { embedded, studioFetch } from "../studioBridge.js";
 import { startFileDownload } from "../interaction/fileDownload.js";
 import { clearTokenSet, getCurrentAccessToken } from "./storage.js";
 
@@ -23,7 +25,8 @@ function resolveUrl(input: RequestInfo | URL): URL | null {
 function isSameOriginApi(url: URL | null): boolean {
   if (!url) return false;
   if (typeof window !== "undefined" && url.origin !== window.location.origin) return false;
-  return url.pathname.startsWith("/api/");
+  const normalized = stripOfficeApiPrefix(url.pathname);
+  return normalized.startsWith("/api/");
 }
 
 function notifyAuthExpired(): void {
@@ -39,25 +42,30 @@ function notifyAuthExpired(): void {
  * API requests and dispatches `office-auth-expired` on `401 Unauthorized`.
  */
 export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const url = resolveUrl(input);
+  if (embedded) {
+    return studioFetch(input, init);
+  }
+  const rewrittenInput = rewriteOfficeApiInput(input);
+  const url = resolveUrl(rewrittenInput);
   let response: Response;
 
   if (isSameOriginApi(url)) {
     const token = getCurrentAccessToken();
     if (token) {
-      const headers = new Headers(input instanceof Request ? input.headers : undefined);
+      const headers = new Headers(rewrittenInput instanceof Request ? rewrittenInput.headers : undefined);
       if (init?.headers) {
         new Headers(init.headers).forEach((value, key) => headers.set(key, value));
       }
       if (!headers.has("authorization")) {
         headers.set("Authorization", `Bearer ${token}`);
       }
-      response = await fetch(input, { ...init, headers });
+      response = await fetch(rewrittenInput, { ...init, headers });
     } else {
-      response = await fetch(input, init);
+      response = await fetch(rewrittenInput, init);
     }
+    const normalizedPath = url ? stripOfficeApiPrefix(url.pathname) : "";
     // A delayed response for a previous session must not sign out the new account.
-    if (response.status === 401 && token === getCurrentAccessToken() && url && !PUBLIC_API_PATHS.has(url.pathname)) {
+    if (response.status === 401 && token === getCurrentAccessToken() && url && !PUBLIC_API_PATHS.has(normalizedPath)) {
       notifyAuthExpired();
     }
     if (response.status === 403 && token && response.headers.get("content-type")?.includes("application/json")) {
@@ -68,7 +76,7 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
       }
     }
   } else {
-    response = await fetch(input, init);
+    response = await fetch(rewrittenInput, init);
   }
 
   return response.status === 503 ? inspectDirectoryResponse(response) : response;

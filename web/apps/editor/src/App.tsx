@@ -1,5 +1,6 @@
 import { ownerStamp } from "./auth/offlineOwner.js";
 import { useOptionalAuth } from "./auth/index.js";
+import { prefixOfficeApiUrl } from "./runtime/officeBase.js";
 import { directoryExpired, isDirectoryExpiry } from "./runtime/directoryAccess.js";
 import { useDirectoryVerification, watchFileAccess } from "./runtime/fileAccessUpdates.js";
 import { SeparateWindowSecurity, WatermarkDownload, type FileAccess } from "./chrome/WatermarkDownload.js";
@@ -139,7 +140,7 @@ function ArtifactViewer({
           if (stamp && localStorage.getItem(offlineKey) === stamp) {
             // Chromium can report navigator.onLine=true during an offline reload.
             // A reachable server with a broken /access route must still deny entry.
-            offline = await fetch("/api/health", {cache:"no-store",signal:AbortSignal.timeout(3000)})
+            offline = await fetch(prefixOfficeApiUrl("/api/health"), {cache:"no-store",signal:AbortSignal.timeout(3000)})
               .then(() => false, error => error instanceof TypeError);
           }
         } catch { /* No storage. */ }

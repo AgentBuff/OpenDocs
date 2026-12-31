@@ -10,6 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@agentbuff/shell": "file:../../../../packages/agentbuff-shell",
+    "@agentbuff/tokens": "file:../../../../packages/agentbuff-tokens",
     "@open-office/artifact-engine": "workspace:*",
     "@open-office/document-engine": "workspace:*",
     "@open-office/mindmap-engine": "workspace:*",
@@ -23,6 +25,7 @@
     "@tesseract.js-data/eng": "1.0.0",
     "fflate": "0.8.4",
     "gifenc": "1.0.3",
+    "lucide-react": "^0.475.0",
     "pdfjs-dist": "6.5.438",
     "pinyin-pro": "3.29.5",
     "qrcode.react": "4.2.0",

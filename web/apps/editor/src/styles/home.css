@@ -49,27 +49,27 @@
 .home {
   display: flex;
   height: 100%;
-  --sidebar-width: 232px;
-  background: var(--oo-canvas-glow, var(--oo-color-canvas));
+  --sidebar-width: var(--ab-sidebar-w, 228px);
+  background: var(--ab-bg-canvas, var(--oo-color-canvas));
   overflow: hidden;
   position: relative;
 }
 
 .home.is-collapsed {
-  --sidebar-width: 74px;
+  --sidebar-width: var(--ab-sidebar-collapsed-w, 60px);
 }
 
-/* ---------- 左侧不规则导航栏 ---------- */
+/* ---------- 左侧 Quiet 静谧无边界导航栏 ---------- */
 
 .sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;
-  background: transparent;
+  background: var(--ab-bg-canvas, transparent);
   display: flex;
   flex-direction: column;
-  padding: 10px 8px 10px 12px;
+  padding: 10px 10px 12px 10px;
   gap: 6px;
-  transition: width 220ms var(--oo-motion-ease);
+  transition: width 200ms var(--ab-ease, var(--oo-motion-ease));
   position: relative;
   z-index: 2;
 }
@@ -78,58 +78,38 @@
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 59px;
-  padding: 0 4px 0 0;
+  min-height: 44px;
+  padding: 0;
   margin-bottom: 4px;
   flex-shrink: 0;
 }
 
 .sidebar__head::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  right: 8px;
-  bottom: 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--oo-color-border) 88%, transparent) 12%,
-    color-mix(in srgb, var(--oo-color-border) 88%, transparent) 88%,
-    transparent
-  );
-  pointer-events: none;
+  display: none;
 }
 
 .sidebar__brand-island {
   position: relative;
-  height: 42px;
+  height: 36px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 4px;
-  padding: 0 6px 0 7px;
+  padding: 0 2px;
   flex: 1;
   min-width: 0;
-  border: 1px solid var(--oo-island-border, var(--oo-color-border));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--oo-color-surface) 92%, var(--oo-island-bg, var(--oo-color-surface-soft)));
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  transition:
-    background 160ms var(--oo-motion-ease),
-    border-color 160ms var(--oo-motion-ease),
-    box-shadow 160ms var(--oo-motion-ease);
+  border: none;
+  border-radius: var(--ab-radius-sm, 8px);
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .sidebar__brand-island:hover {
-  border-color: var(--oo-color-accent-border, var(--oo-color-border-strong));
-  background: var(--oo-color-surface);
-  box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 
 .oo-theme--dark .sidebar__brand-island,
@@ -259,32 +239,30 @@
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: 34px;
+  height: var(--ab-menu-item-h, 32px);
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 8px 13px 13px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
-  color: var(--oo-color-text-secondary);
+  color: var(--ab-fg-secondary, var(--oo-color-text-secondary));
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   text-align: left;
   cursor: pointer;
   transition:
-    background 160ms var(--oo-motion-ease),
-    color 160ms var(--oo-motion-ease),
-    border-color 160ms var(--oo-motion-ease),
-    transform 160ms var(--oo-motion-ease),
-    box-shadow 160ms var(--oo-motion-ease);
+    background var(--ab-duration-fast, 140ms) var(--ab-ease, var(--oo-motion-ease)),
+    color var(--ab-duration-fast, 140ms) var(--ab-ease, var(--oo-motion-ease)),
+    border-color var(--ab-duration-fast, 140ms) var(--ab-ease, var(--oo-motion-ease));
 }
 
 .sidebar__link--hero {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: var(--oo-radius-nav-hero, 11px 18px 11px 6px);
-  border-color: color-mix(in srgb, var(--oo-color-border) 78%, transparent);
-  background: color-mix(in srgb, var(--oo-color-surface) 76%, transparent);
-  box-shadow: var(--oo-shadow-1);
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--ab-radius-sm, 8px);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 
 .sidebar__hero-dot {
@@ -297,13 +275,13 @@
 }
 
 .sidebar__link--hero.is-active {
-  margin-right: -4px;
-  width: calc(100% + 4px);
-  border-color: var(--oo-color-accent-border, var(--oo-color-border-strong));
-  background: var(--oo-color-surface-active);
-  color: var(--oo-color-text);
+  margin-right: 0;
+  width: 100%;
+  border-color: transparent;
+  background: var(--ab-bg-active, var(--oo-color-surface-active));
+  color: var(--ab-fg, var(--oo-color-text));
   font-weight: 600;
-  box-shadow: var(--oo-shadow-1);
+  box-shadow: none;
 }
 
 .oo-theme--office-dark .sidebar__link--hero.is-active,
@@ -440,7 +418,7 @@
 .sidebar__link.is-active:not(.sidebar__link--hero) {
   background: var(--oo-color-surface-active);
   border-color: var(--oo-color-border-strong, var(--oo-color-border));
-  border-radius: var(--oo-radius-nav-wing, 7px 18px 18px 5px);
+  border-radius: var(--ab-radius-sm, 8px);
   color: var(--oo-color-text);
   font-weight: 600;
   margin-right: -4px;
@@ -785,9 +763,9 @@
 
 .dock-avatar {
   position: relative;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px 13px 10px 7px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--ab-radius-pill, 9999px);
   background: linear-gradient(
     135deg,
     var(--oo-color-brand-plate-start, #18181b),
@@ -872,12 +850,12 @@
 
 .home.is-collapsed .sidebar__link,
 .home.is-collapsed .sidebar__link--hero {
-  width: 44px;
-  height: 42px;
+  width: 40px;
+  height: 38px;
   margin: 0 auto;
   padding: 0;
   justify-content: center;
-  border-radius: 12px 15px 12px 8px;
+  border-radius: var(--ab-radius-md, 10px);
 }
 
 .home.is-collapsed .sidebar__icon-wrap {
@@ -891,17 +869,17 @@
   height: 19px;
 }
 
-/* ---------- Inset 悬浮主舞台 ---------- */
+/* ---------- Quiet 平面纯净主舞台 ---------- */
 
 .stage-wrap {
   flex: 1;
   min-width: 0;
   display: flex;
-  padding: 10px 10px 10px 4px;
+  padding: 8px 8px 8px 0;
 }
 
 .home--top-nav .stage-wrap {
-  padding: 10px;
+  padding: 8px;
 }
 
 .stage {
@@ -910,16 +888,16 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--oo-color-stage, var(--oo-color-surface));
-  border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-stage, 22px 14px 16px 22px);
-  box-shadow: var(--oo-stage-shadow);
+  background: var(--ab-bg-stage, var(--oo-color-stage, var(--oo-color-surface)));
+  border: none;
+  border-radius: var(--ab-radius-xl, 16px);
+  box-shadow: var(--ab-shadow-plane, var(--oo-stage-shadow));
   overflow: hidden;
   position: relative;
 }
 
 .home--top-nav .stage {
-  border-radius: var(--oo-radius-stage-top, 22px 14px 20px 14px);
+  border-radius: var(--ab-radius-xl, 16px);
 }
 
 /* ---------- 分段悬浮岛顶栏 ---------- */
@@ -982,24 +960,23 @@
 .topbar-island {
   display: inline-flex;
   align-items: center;
-  background: var(--oo-island-bg, var(--oo-color-surface-soft));
-  border: 1px solid var(--oo-island-border, var(--oo-color-border-soft));
-  box-shadow: var(--oo-shadow-1);
+  background: var(--ab-bg-subtle, var(--oo-color-surface-soft));
+  border: none;
+  box-shadow: var(--ab-shadow-frame, var(--oo-shadow-1));
 }
 
 .topbar-brand-island {
-  height: 38px;
-  padding: 0 13px 0 8px;
+  height: 36px;
+  padding: 0 12px 0 8px;
   gap: 8px;
-  border-radius: 14px 7px 14px 6px;
+  border-radius: var(--ab-radius-md, 10px);
   cursor: pointer;
   flex-shrink: 0;
-  transition: border-color 160ms var(--oo-motion-ease), background 160ms var(--oo-motion-ease);
+  transition: background var(--ab-duration-fast, 140ms) var(--ab-ease, var(--oo-motion-ease));
 }
 
 .topbar-brand-island:hover {
-  border-color: color-mix(in srgb, var(--oo-color-accent) 34%, var(--oo-island-border));
-  background: var(--oo-color-surface-raised);
+  background: var(--ab-bg-hover, var(--oo-color-surface-raised));
 }
 
 .topbar-brand-svg {
@@ -1009,20 +986,22 @@
 }
 
 .topbar-context-island {
-  height: 38px;
-  padding: 0 13px;
+  height: 34px;
+  padding: 0 10px;
   gap: 8px;
-  border-radius: var(--oo-radius-island-left, 14px 6px 14px 8px);
+  border-radius: var(--ab-radius-sm, 8px);
+  background: transparent;
+  box-shadow: none;
   flex-shrink: 0;
 }
 
 .topbar-context-island:has(.sidebar-rail-toggle) {
-  padding-left: 6px;
+  padding-left: 4px;
 }
 
 .stage-topbar.is-top-nav .topbar-context-island {
-  padding: 0 13px;
-  border-radius: 7px 14px 7px 14px;
+  padding: 0 10px;
+  border-radius: var(--ab-radius-sm, 8px);
 }
 
 .sidebar-rail-toggle {
@@ -1033,7 +1012,7 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 8px 6px 8px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   color: var(--oo-color-text-secondary);
   cursor: pointer;
@@ -1078,12 +1057,12 @@
   font-weight: 600;
 }
 
-/* 顶部横向导航居中悬浮岛 */
+/* 顶部横向导航居中胶囊 */
 .top-mega-nav {
-  height: 38px;
-  padding: 3px 5px;
-  gap: 3px;
-  border-radius: var(--oo-radius-island-mid, 8px 18px 10px 16px);
+  height: 36px;
+  padding: 3px 4px;
+  gap: 2px;
+  border-radius: var(--ab-radius-md, 10px);
   flex-shrink: 0;
 }
 
@@ -1095,7 +1074,7 @@
   height: 30px;
   padding: 0 11px;
   border: 0;
-  border-radius: 6px 12px 7px 11px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   color: var(--oo-color-text-secondary);
   font-size: 12.5px;
@@ -1166,7 +1145,7 @@
   min-width: 196px;
   padding: 0 8px 0 12px;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-pill-asym, 10px 16px 10px 16px);
+  border-radius: var(--ab-radius-pill, 9999px);
   background: var(--oo-color-surface);
   color: var(--oo-color-text-muted);
   font-size: 12px;
@@ -1235,7 +1214,7 @@
   height: 38px;
   padding: 0 5px;
   gap: 2px;
-  border-radius: var(--oo-radius-island-right, 13px 8px 13px 8px);
+  border-radius: var(--ab-radius-md, 10px);
 }
 
 .tool-pod-btn {
@@ -1247,7 +1226,7 @@
   height: 30px;
   padding: 0;
   border: 0;
-  border-radius: 9px 7px 9px 7px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   color: var(--oo-color-text-secondary);
   cursor: pointer;
@@ -1277,7 +1256,7 @@
 .topbar-tools-pod .home-theme-switcher .oo-theme-switcher__trigger {
   width: 30px;
   height: 30px;
-  border-radius: 9px 7px 9px 7px;
+  border-radius: var(--ab-radius-sm, 8px);
   color: var(--oo-color-text-secondary);
 }
 
@@ -1361,7 +1340,7 @@
   overflow-y: auto;
   padding: 14px;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-popover, 20px 8px 22px 10px);
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-raised);
   box-shadow: var(--oo-shadow-popover);
   animation: create-menu-enter 160ms var(--oo-motion-ease);
@@ -1394,7 +1373,7 @@
   display: inline-flex;
   gap: 4px;
   padding: 3px;
-  border-radius: 11px 7px 11px 7px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface-soft);
   border: 1px solid var(--oo-color-border-soft);
   margin-bottom: 10px;
@@ -1404,7 +1383,7 @@
   height: 28px;
   padding: 0 12px;
   border: 1px solid transparent;
-  border-radius: 8px 5px 8px 5px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   color: var(--oo-color-text-muted);
   cursor: pointer;
@@ -1453,7 +1432,7 @@
   width: 100%;
   padding: 11px 8px;
   border: 1px solid var(--oo-color-border-soft);
-  border-radius: 14px 8px 14px 8px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-soft);
   text-align: center;
   cursor: pointer;
@@ -1481,7 +1460,7 @@
   width: 100%;
   padding: 9px 10px;
   border: 1px dashed var(--oo-color-border);
-  border-radius: 12px 8px 12px 8px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface-soft);
   text-align: left;
   cursor: pointer;
@@ -1500,7 +1479,7 @@
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: var(--oo-radius-badge, 9px 11px 9px 6px);
+  border-radius: var(--ab-radius-pill, 9999px);
   font-size: 12px;
   font-weight: 700;
 }
@@ -1612,7 +1591,7 @@
   width: 44px;
   height: 44px;
   margin-bottom: 4px;
-  border-radius: 14px 7px 14px 7px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-accent-soft);
   color: var(--oo-color-accent);
 }
@@ -1633,7 +1612,7 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border-radius: 15px 9px 15px 9px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-surface-soft);
   border: 1px solid var(--oo-color-border-soft);
 }
@@ -1645,7 +1624,7 @@
   height: 34px;
   padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: 11px 6px 11px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   color: var(--oo-color-text-secondary);
   font-size: 13px;
@@ -1740,7 +1719,7 @@
   gap: 10px;
   height: 34px;
   padding: 0 14px;
-  border-radius: 8px 14px 8px 14px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface-soft);
   border: 1px solid var(--oo-color-border-soft);
   font-size: 12px;
@@ -1777,7 +1756,7 @@
   padding: 14px 16px 13px;
   background: var(--oo-color-surface);
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-kpi, 16px 8px 18px 8px);
+  border-radius: var(--ab-radius-lg, 12px);
   box-shadow: var(--oo-shadow-1);
   overflow: hidden;
   transition: border-color 160ms var(--oo-motion-ease), box-shadow 160ms var(--oo-motion-ease);
@@ -1838,7 +1817,7 @@
   place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 9px 5px 9px 5px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: var(--kpi-tint);
   color: var(--kpi-accent);
 }
@@ -1927,7 +1906,7 @@
   height: 36px;
   padding: 0 12px 0 34px;
   border: 1px solid var(--oo-color-border);
-  border-radius: 10px 12px 10px 8px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface);
   color: var(--oo-color-text);
   font-size: 13px;
@@ -1983,7 +1962,7 @@
   align-items: center;
   gap: 2px;
   padding: 3px;
-  border-radius: 10px 12px 10px 8px;
+  border-radius: var(--ab-radius-md, 10px);
   border: 1px solid var(--oo-color-border);
   background: var(--oo-color-surface-soft);
   flex-shrink: 0;
@@ -1996,7 +1975,7 @@
   height: 28px;
   padding: 0 10px;
   border: 0;
-  border-radius: 7px 9px 7px 6px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: transparent;
   color: var(--oo-color-text-muted);
   font-size: 12px;
@@ -2091,7 +2070,7 @@
 .table-panel {
   background: var(--oo-color-surface);
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-card, 18px 10px 20px 10px);
+  border-radius: var(--ab-radius-xl, 16px);
   box-shadow: var(--oo-shadow-card);
   overflow: hidden;
 }
@@ -2327,7 +2306,7 @@ button.table__col:hover {
   padding: 15px 16px 11px;
   background: var(--oo-color-surface);
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-card, 18px 10px 20px 10px);
+  border-radius: var(--ab-radius-xl, 16px);
   box-shadow: var(--oo-shadow-card);
   cursor: pointer;
   overflow: hidden;
@@ -2429,7 +2408,7 @@ button.table__col:hover {
   flex-direction: column;
   gap: 7px;
   padding: 10px 12px;
-  border-radius: 12px 7px 12px 7px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface-soft);
   border: 1px solid var(--oo-color-border-soft);
 }
@@ -2511,7 +2490,7 @@ button.table__col:hover {
   text-align: center;
   gap: 8px;
   padding: 52px 24px;
-  border-radius: var(--oo-radius-card, 18px 10px 20px 10px);
+  border-radius: var(--ab-radius-xl, 16px);
   border: 1px dashed var(--oo-color-border-strong);
   background: var(--oo-color-surface-soft);
 }
@@ -2532,7 +2511,7 @@ button.table__col:hover {
   width: 48px;
   height: 48px;
   margin-bottom: 4px;
-  border-radius: 14px 7px 14px 7px;
+  border-radius: var(--ab-radius-lg, 12px);
   background: var(--oo-color-accent-soft);
   color: var(--oo-color-accent);
 }
@@ -2581,7 +2560,7 @@ button.table__col:hover {
   width: min(560px, 100%);
   background: var(--oo-color-surface-raised);
   border: 1px solid var(--oo-color-border);
-  border-radius: 18px 10px 20px 10px;
+  border-radius: var(--ab-radius-xl, 16px);
   box-shadow: var(--oo-shadow-popover);
   overflow: hidden;
   animation: create-menu-enter 150ms var(--oo-motion-ease);
@@ -2631,7 +2610,7 @@ button.table__col:hover {
   gap: 10px;
   padding: 9px 10px;
   border: 0;
-  border-radius: 9px 11px 9px 7px;
+  border-radius: var(--ab-radius-md, 10px);
   background: transparent;
   color: var(--oo-color-text);
   text-align: left;
@@ -2647,7 +2626,7 @@ button.table__col:hover {
 .command-item-icon {
   width: 26px;
   height: 26px;
-  border-radius: 7px 9px 7px 5px;
+  border-radius: var(--ab-radius-sm, 8px);
   background: var(--oo-color-surface-soft);
   color: var(--oo-color-text-secondary);
   display: grid;

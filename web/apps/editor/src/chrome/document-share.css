@@ -7,7 +7,7 @@
   max-height: calc(100vh - 124px);
   overflow: auto;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-popover, 20px 8px 22px 10px);
+  border-radius: var(--ab-radius-lg, 12px);
   padding: 18px;
   background: var(--oo-color-surface-raised);
   color: var(--oo-color-text);
@@ -28,7 +28,7 @@
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--oo-color-border);
-  border-radius: var(--oo-radius-btn, 9px 10px 9px 7px);
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-surface);
   color: var(--oo-color-text-secondary);
   font-size: 12.5px;
@@ -203,7 +203,7 @@
   max-width: 50rem;
   padding: 40px 48px;
   border: 1px solid var(--oo-color-border);
-  border-radius: 22px 12px 22px 12px;
+  border-radius: var(--ab-radius-xl, 16px);
   background: var(--oo-color-paper, var(--oo-color-surface));
   color: var(--oo-color-text);
   box-shadow: var(--oo-stage-shadow);

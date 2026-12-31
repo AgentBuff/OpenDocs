@@ -58,15 +58,20 @@ export function WatermarkDownload({ access, embedded = false }: { access: FileAc
   </div>;
 }
 
-export function SeparateWindowSecurity({ id, children }: {
-  id: string; children: React.ReactNode;
+export function SeparateWindowSecurity({ id, studioPort, children }: {
+  id: string; studioPort?: MessagePort; children: React.ReactNode;
 }) {
   const {access,failed,recheck} = useWindowAccess(id);
+  useEffect(() => {
+    if (studioPort && failed) {
+      studioPort.postMessage({ type: "failed", message: "无法核对文件安全设置，请重新打开" });
+    }
+  }, [studioPort, failed]);
   if (!access) return <main className="viewer-error" role="status">
     {failed ? <>无法核对文件安全设置，请联网后重试。<button onClick={recheck}>重新核对</button></> : "正在核对文件安全设置…"}
   </main>;
   return <>{children}{access.watermark && <>
     <ViewerSecurity account={access.watermark} policy={access.security} notice={false} />
-    <WatermarkDownload access={access} />
+    <WatermarkDownload access={access} embedded={Boolean(studioPort)} />
   </>}</>;
 }
