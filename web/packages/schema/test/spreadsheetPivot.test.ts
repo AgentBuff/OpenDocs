@@ -84,3 +84,32 @@ it("allows distinct displays of one aggregate and normalizes the default", () =>
     expect(() => read("normal",invalid)).toThrow();
   }
 });
+
+it("identifies each pivot series by axis, grouped source field and optional raw member", () => {
+  const row = { axis: "row", field: 0 };
+  const col = { axis: "column", field: 1 };
+  const read = (patch: object) => parse([{ ...pivot, fields: { ...fields, ...patch } }]).sheets[0].metadata.pivots![0].fields;
+  for (const showAs of ["runningTotal", "percentRunningTotal", "rankAscending", "rankDescending"]) {
+    expect(read({ showAs, base: col }).base).toEqual(col);
+    for (const base of [undefined, { ...row, item: "previous" }, { ...col, field: 0 }, { ...row, extra: 2 }, { ...row, axis: "sheet" }])
+      expect(() => read({ showAs, base })).toThrow();
+  }
+  for (const showAs of ["differenceFrom", "percentDifferenceFrom", "percentOfBase"]) {
+    const measure = { field: 3, aggregation: "sum", label: null, showAs };
+    const base = { ...row, item: { value: "" } };
+    const additionalValues = ["previous", "next", { value: "previous" }].map(item => ({ ...measure, base: { ...row, item } }));
+    expect(read({ showAs, base, additionalValues })).toEqual({ ...fields, showAs, base, additionalValues });
+    for (const other of [base, row, { ...row, item: "bad" }, { ...row, item: { value: "", extra: true } }])
+      expect(() => read({ showAs, base, additionalValues: [{ ...measure, base: other }] })).toThrow();
+  }
+  expect(() => read({ base: row })).toThrow();
+});
+
+it("a report filter reserves its label and spacer only with a filter field", () => {
+  const outputWithHeader = { ...output, endRow: 6 };
+  const withHeader = { ...pivot, output: outputWithHeader, fields: { ...fields, filterHeader: true } };
+  expect(parse([withHeader]).sheets[0].metadata.pivots).toEqual([withHeader]);
+  expect(() => parse([{ ...withHeader, output }])).toThrow();
+  expect(() => parse([{ ...withHeader, fields: { ...withHeader.fields, filterField: null, filterValue: null } }])).toThrow();
+  expect(() => parse([{ ...withHeader, fields: { ...withHeader.fields, filterHeader: "true" } }])).toThrow();
+});

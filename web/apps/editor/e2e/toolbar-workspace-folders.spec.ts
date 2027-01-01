@@ -1,3 +1,4 @@
+import { actorHeaders, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,8 +30,8 @@ const menu = async (page: Page, name: string, action: string, right = false) => 
 
 test("跨层目录的创建、右键改名、移动、删除保留子目录和文件，刷新后位置一致", async ({ page, request }, info) => {
   test.setTimeout(80000);
-  const headers = { "x-oo-user": "folders-" + randomUUID() };
-  await page.setExtraHTTPHeaders(headers);
+  const headers = actorHeaders("folders-" + randomUUID());
+  await signInAs(page, headers);
   await page.goto("/");
   await create(page, "产品设计", true);
   await create(page, "团队周报");
@@ -118,7 +119,7 @@ test("跨层目录的创建、右键改名、移动、删除保留子目录和�
 
 test("从目录中新建、模板写入与整夹导入保留子目录、原件和失败清单", async ({page, request}, info) => {
   test.setTimeout(90000);
-  const headers = { "x-oo-user":"import-" + randomUUID() };
+  const headers = actorHeaders("import-" + randomUUID());
   const created = new Set<string>();
   page.on("response", async response => {
     if (response.request().method() !== "POST" || !response.ok()) return;
@@ -126,7 +127,7 @@ test("从目录中新建、模板写入与整夹导入保留子目录、原件�
     const { id } = await response.json();
     created.add(id);
   });
-  await page.setExtraHTTPHeaders(headers);
+  await signInAs(page, headers);
   await page.goto("/");
   await page.getByRole("tab", { name: "文件夹", exact:true }).click();
   await expect(button(page,"新建文件夹")).toBeEnabled();
@@ -191,8 +192,8 @@ test("从目录中新建、模板写入与整夹导入保留子目录、原件�
 });
 
 test("其他会话改名后旧操作被拒绝，断网不把目录内文件展示为根目录文件", async ({page, request}) => {
-  const headers = { "x-oo-user":"parallel-" + randomUUID() };
-  await page.setExtraHTTPHeaders(headers);
+  const headers = actorHeaders("parallel-" + randomUUID());
+  await signInAs(page, headers);
   const folder = await (await request.post(root + "/folders", { headers, data: { name:"研发周报" } })).json();
   const file = await (await request.post(root, { headers, data: {kind:"document",title:"内部样本",folderId:folder.id} })).json();
   try {
@@ -222,7 +223,7 @@ test("其他会话改名后旧操作被拒绝，断网不把目录内文件展�
 });
 
 test("目录句柄保留多层空目录，失败文件不影响其他目录，重名不合并", async ({ page }) => {
-  await page.setExtraHTTPHeaders({ "x-oo-user": "empties-" + randomUUID() });
+  await signInAs(page, actorHeaders("empties-" + randomUUID()));
   await page.addInitScript(() => {
     function folder(name: string, children: unknown[] = []) {
       return { name, kind: "directory", async *values() { yield* children; } };

@@ -682,30 +682,32 @@
 }
 
 .office-signout {
-  width: min(360px, calc(100vw - 32px));
-  padding: 22px;
+  width: min(380px, calc(100vw - 32px));
+  padding: var(--ab-dialog-padding, 24px);
   margin: auto;
-  border: 1px solid var(--oo-color-border);
-  border-radius: 16px;
-  background: var(--oo-color-surface-raised);
-  color: var(--oo-color-text);
-  box-shadow: var(--oo-shadow-popover);
+  border: 0;
+  border-radius: var(--ab-radius-xl, 16px);
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  box-shadow: var(--ab-shadow-dialog, var(--oo-shadow-3));
 }
 
 .office-signout::backdrop {
-  background: rgb(0 0 0 / 32%);
+  background: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22));
 }
 
 .office-signout h2 {
-  font-size: 18px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   margin: 0;
 }
 
 .office-signout p {
-  margin: 8px 0 18px;
-  color: var(--oo-color-text-secondary);
-  font-size: 13px;
-  line-height: 1.65;
+  margin: 8px 0 20px;
+  color: var(--ab-text-secondary, var(--oo-color-text-secondary));
+  font-size: 13.5px;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
@@ -2551,17 +2553,15 @@ button.table__col:hover {
   align-items: flex-start;
   justify-content: center;
   padding: min(14vh, 110px) 16px 24px;
-  background: var(--oo-color-overlay);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22));
 }
 
 .command-panel {
   width: min(560px, 100%);
-  background: var(--oo-color-surface-raised);
-  border: 1px solid var(--oo-color-border);
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  border: 0;
   border-radius: var(--ab-radius-xl, 16px);
-  box-shadow: var(--oo-shadow-popover);
+  box-shadow: var(--ab-shadow-dialog, var(--oo-shadow-3));
   overflow: hidden;
   animation: create-menu-enter 150ms var(--oo-motion-ease);
 }
@@ -2675,19 +2675,48 @@ button.table__col:hover {
   .stage-topbar .command-kbd { display: none; }
 }
 
-@media (max-width: 620px) {
-  .home .stage-topbar, .home .stage-topbar.is-top-nav { padding-inline: 10px; gap: 6px; }
-  .home .topbar-context-island, .home .topbar-brand-island .sidebar__name,
-  .home .command-kbd, .home .stage-topbar:not(.is-top-nav) .topbar-left-group { display: none; }
-  .home .topbar-brand-island { padding-inline: 6px; }
-  .home .topbar-actions { flex: 1; min-width: 0; gap: 6px; }
-  .home .stage-topbar .command-trigger { flex: 1; min-width: 34px; max-width: none; padding-inline: 9px; }
-  .home .topbar-tools-pod { flex: none; }
-  .home .stage-topbar.is-top-nav .command-placeholder { display: block; }
+@media (min-width: 821px) {
+  .home--side-nav .topbar-product { display: none; }
 }
+.home .topbar-actions .ab-tenant-menu { left: auto; right: 0; }
+
+/* Keep the current tenant and account visible above search and file tools. */
+@media (max-width: 620px) {
+  .home .stage-topbar, .home .stage-topbar.is-top-nav { padding-inline: 10px; }
+  .home .topbar-context-island, .home .command-kbd { display: none; }
+  .home .stage-topbar .topbar-left-group {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    z-index: 1;
+  }
+  .home .topbar-actions {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    gap: 6px;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: 38px 38px;
+    justify-items: end;
+  }
+  .home .topbar-actions > .ab-switcher { grid-area: 1 / 2; }
+  .home .topbar-account { grid-area: 1 / 3; }
+  .home .topbar-tools-pod { grid-area: 2 / 2 / 3 / -1; }
+  .home .stage-topbar .command-trigger {
+    grid-area: 2 / 1;
+    width: 100%;
+    min-width: 34px;
+    max-width: none;
+    padding-inline: 9px;
+    overflow: hidden;
+    justify-content: center;
+  }
+  .home .stage-topbar.is-top-nav .command-placeholder { display: none; }
+  .home .topbar-actions .ab-tenant-menu { right: -42px; }
+}
+
 @media (max-width: 380px) {
-  .home .stage-topbar.is-top-nav .command-placeholder, .home .topbar-account-caret { display: none; }
-  .home .stage-topbar.is-top-nav .command-trigger { justify-content: center; }
+  .home .topbar-account-caret { display: none; }
 }
 
 @media (max-width: 1180px) {

@@ -1,3 +1,4 @@
+import { accountStorage } from "../auth/accountStorage.js";
 import { localWpsAvailable, hasWpsPictures, resolveWpsPictures } from "../interaction/wpsPaste.js";
 import { getCurrentAccessToken } from "../auth/storage.js";
 import { flushSync } from "react-dom";
@@ -261,6 +262,7 @@ export interface BlockSessionApi {
  * is only a command facade over the canonical projection and engine snapshot.
  */
 export function useBlockSession(documentId: string, readOnly = false, fillPrompts = false, editableBlocks?: readonly string[]): BlockSessionApi {
+  const draftStorage = accountStorage();
   const exceptions = useRef(editableBlocks);
   useLayoutEffect(() => { exceptions.current = editableBlocks; }, [editableBlocks]);
   // A local view preference must not suspend autosave, remote updates or conflict
@@ -429,7 +431,7 @@ export function useBlockSession(documentId: string, readOnly = false, fillPrompt
       const ownerKey = "open-office:document-draft-owner:v1";
       const ownerId = ownerLeaseRef.current?.ownerId ?? window.sessionStorage.getItem(ownerKey) ?? randomId();
       window.sessionStorage.setItem(ownerKey, ownerId);
-      durableRef.current = { artifactId: documentId, outbox: new DurableOutbox(window.localStorage, documentId, ownerId) };
+      durableRef.current = { artifactId: documentId, outbox: new DurableOutbox(draftStorage, documentId, ownerId) };
     }
     return durableRef.current.outbox;
   }, [documentId]);
@@ -440,7 +442,7 @@ export function useBlockSession(documentId: string, readOnly = false, fillPrompt
     try {
       durableOutbox().save(committed, outbox.entries(), offlineRedoRef.current);
       if (cachedRevisionRef.current !== committed.artifact.revision) {
-        cacheOfflineDocument(window.localStorage, committed);
+        cacheOfflineDocument(draftStorage, committed);
         cachedRevisionRef.current = committed.artifact.revision;
       }
       setState((current) => current.recoveryWarning ? { ...current, recoveryWarning: null } : current);
@@ -495,7 +497,7 @@ export function useBlockSession(documentId: string, readOnly = false, fillPrompt
           const preferred = window.sessionStorage.getItem(ownerKey) ?? randomId();
           if (ownerClaimRef.current?.artifactId !== documentId) {
             ownerClaimRef.current?.owner.release();
-            ownerClaimRef.current = { artifactId: documentId, owner: new BrowserDraftLease(() => claimDocumentDraftOwner(window.localStorage, documentId, preferred)) };
+            ownerClaimRef.current = { artifactId: documentId, owner: new BrowserDraftLease(() => claimDocumentDraftOwner(draftStorage, documentId, preferred)) };
           }
           const lease = await ownerClaimRef.current.owner.acquire();
           if (!current()) return;
@@ -512,7 +514,7 @@ export function useBlockSession(documentId: string, readOnly = false, fillPrompt
         if (!current()) return;
         if (!isOfflineTransportError(reason)) throw reason;
         const recovered = durableOutbox().load(documentId);
-        const cached = recovered?.committedSnapshot ?? readOfflineDocument(window.localStorage, documentId);
+        const cached = recovered?.committedSnapshot ?? readOfflineDocument(draftStorage, documentId);
         if (!cached) throw new Error("此文档还没有本机离线副本，请联网打开一次。");
         offline = true;
         loaded = { snapshot: cached, history: { canUndo: false, canRedo: false } };

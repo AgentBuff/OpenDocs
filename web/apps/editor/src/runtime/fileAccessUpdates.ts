@@ -4,6 +4,38 @@ import { acknowledgeDirectory, directoryGeneration } from "./directoryAccess.js"
 
 const interrupted = new EventTarget();
 const spreadsheetAccess = new EventTarget();
+const spreadsheetRevisions = new EventTarget();
+
+// A first write can claim a row without changing protectionVersion. A
+// revision only requests a fresh policy, never grants access on its own.
+export function notifySpreadsheetRevision(id: string) {
+  spreadsheetRevisions.dispatchEvent(new Event(id));
+}
+
+export function watchSpreadsheetClaims(id: string, refresh: () => Promise<void>) {
+  let disposed = false, queued = false, running = false;
+  let timer: number | undefined;
+  const schedule = () => {
+    if (disposed || timer !== undefined) return;
+    if (running) { queued = true; return; }
+    timer = window.setTimeout(async () => {
+      timer = undefined;
+      running = true;
+      try { await refresh(); }
+      finally {
+        running = false;
+        if (queued) { queued = false; schedule(); }
+      }
+    }, 150);
+  };
+  spreadsheetRevisions.addEventListener(id, schedule);
+  return () => {
+    disposed = true;
+    window.clearTimeout(timer);
+    spreadsheetRevisions.removeEventListener(id, schedule);
+  };
+}
+
 
 export type SpreadsheetAccessNotice = {
   role: "editor" | "viewer" | "owner"; protectionVersion: number; securityVersion: number;

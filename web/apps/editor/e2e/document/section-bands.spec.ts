@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { DocumentCommand, SnapshotEnvelope } from "@open-office/schema/artifact";
 import { createDocumentFixture, deleteFixture, openDocument, readArtifactRevision } from "../support/fixtures.js";
@@ -221,11 +222,10 @@ test("首次分节在一次事务中建立两个节，撤销恢复隐式单节",
 });
 
 test("另一位编辑者更新页眉后保留本地草稿，拦截过期提交并允许重新载入", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要多身份测试服务");
   const file = await createDocumentFixture(request, "双端页眉核对");
   const id = file.artifactId;
-  const writer = "writer-" + crypto.randomUUID();
-  const other = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": writer } });
+  const writer = await fixtureMember("writer-" + crypto.randomUUID());
+  const other = await browser.newPage(actorSession(actorHeaders(writer)));
   try {
     expect((await request.put(api + id + "/collaborators/" + writer, { data: { role: "editor" } })).ok()).toBe(true);
     for (const who of [page, other]) {

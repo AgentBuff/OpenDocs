@@ -56,7 +56,11 @@ impl BlobCipher {
             .map_err(|_| invalid())
     }
     pub(crate) fn seal(&self, key: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        let mut out = bytes.to_vec();
+        // The tag, nonce and format marker follow the ciphertext. Reserve
+        // their space before copying a potentially multi-megabyte snapshot.
+        let mut out =
+            Vec::with_capacity(bytes.len() + AES_256_GCM.tag_len() + NONCE_LEN + MAGIC.len());
+        out.extend_from_slice(bytes);
         let nonce = self
             .0
             .seal_in_place_append_tag(Aad::from(key.as_bytes()), &mut out)

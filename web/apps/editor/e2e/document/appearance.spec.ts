@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import {
   createDocumentFixture,
   openDocument,
@@ -420,11 +421,10 @@ test("两位编辑者的阅读背景互不影响，协作者更新底纹时不�
   browser,
   request,
 }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const doc = await setup(page, request);
-  const writer = "appearance-" + crypto.randomUUID();
+  const writer = await fixtureMember("appearance-" + crypto.randomUUID());
   const other = await browser.newPage({
-    extraHTTPHeaders: { "x-oo-user": writer },
+    ...actorSession(actorHeaders(writer)),
   });
   try {
     expect(

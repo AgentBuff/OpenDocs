@@ -112,7 +112,7 @@ pub async fn preview(
             "每次可查看 1 至 512 行脱敏提示".into(),
         ));
     }
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let (meta, snapshot) = load_canonical_artifact(&state, &user, &id).await?;
     let ArtifactPayload::Spreadsheet(model) = snapshot.payload else {
         return Err(AppError::BadRequest("仅表格支持脱敏显示".into()));

@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { expect, test, type Locator } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { setup } from "../support/formattedDocument.js";
@@ -139,7 +140,7 @@ for (const area of ["插入", "快捷插入", "简约插入"]) {
           ).ok(),
         ).toBeTruthy();
         const reader = await browser.newPage({
-          extraHTTPHeaders: { "x-oo-user": user },
+          ...actorSession(actorHeaders(user)),
         });
         try {
           await reader.goto("/?doc=" + doc.url.split("/").pop() + "&shared=1");
@@ -151,7 +152,7 @@ for (const area of ["插入", "快捷插入", "简约插入"]) {
           expect([403, 404]).toContain(
             (
               await request.get(url, {
-                headers: { "x-oo-user": user, Range: "bytes=0-1" },
+                headers: { ...actorHeaders(user), Range: "bytes=0-1" },
               })
             ).status(),
           );

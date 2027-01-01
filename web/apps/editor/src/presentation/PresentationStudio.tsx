@@ -1,9 +1,9 @@
 import { useAssetSource } from "../hooks/useAssetSource.js";
-import { AskAgentButton } from "@agentbuff/shell";
-import { authFetch, downloadAuthenticatedFile, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
 import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { OfficeAgentButton } from "../chrome/OfficeAgentButton.js";
+import { authFetch, downloadAuthenticatedFile, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
 import { useStudioSession } from "../hooks/useStudioSession.js";
-import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import { buildOfficeAgentContext } from "../runtime/agentContext.js";
 import type { StudioConnection } from "../studioBridge.js";
 import { SceneReviewButton, SceneReviewPanel, useSlideReviews, slideAddress } from "../reviews/SceneReviews.js";
 import { DocumentSharePanel } from "../chrome/DocumentSharePanel.js";
@@ -119,6 +119,7 @@ export interface PresentationStudioProps {
 /** Projection-first shell: render state never becomes a second Deck model. */
 export function PresentationStudio({ studio, id, title, role = "owner", onBack, onOpenArtifact, onAccessChange }: PresentationStudioProps) {
   const auth = useOptionalAuth();
+  const [askedStudio, setAskedStudio] = useState(0);
   const { theme, themeLabel, toggleTheme } = useThemeRuntime();
   const darkTheme = theme.includes("dark");
 
@@ -913,10 +914,13 @@ export function PresentationStudio({ studio, id, title, role = "owner", onBack, 
     editing: Boolean(editingNodeId),
   });
 
-  const agentProposals = useOfficeAgentProposals(id, "deck", (proposal) => {
-    setNotice(`已采纳 Studio 建议：${proposal.title}`);
-  });
-
+  const studioBlocked = !data || editingNodeId || saving || offlineState.loading || offlineState.pendingCount ||
+    offlineState.offline || offlineState.conflicts || notesDraft !== (slide?.notes ?? "") ? "请先完成当前编辑并同步文件" : null;
+  const locateStudioText = (target: string) => {
+    setViewMode("normal");
+    setShowNotesBar(true);
+    openSlide(target);
+  };
   const buildDeckAgentContext = useCallback(() => {
     const slideNumber = activeSlideIndex >= 0 ? activeSlideIndex + 1 : 1;
     const anchor = `slide-${slideNumber}`;
@@ -924,7 +928,7 @@ export function PresentationStudio({ studio, id, title, role = "owner", onBack, 
       .map((node) => ("text" in node && typeof node.text === "string" ? node.text.trim() : ""))
       .filter(Boolean);
     const notes = typeof slide?.notes === "string" && slide.notes.trim() ? `\n[演讲者备注] ${slide.notes.trim()}` : "";
-    const selectionText = (nodeTexts.join("\n") + notes).trim().slice(0, 1400) || undefined;
+    const selectionText = (notes + "\n" + nodeTexts.join("\n")).trim() || undefined;
     return buildOfficeAgentContext({
       tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
       format: "deck",
@@ -1038,12 +1042,7 @@ export function PresentationStudio({ studio, id, title, role = "owner", onBack, 
               <ClockIcon />
             </button>
             {!studio && (
-              <AskAgentButton
-                size="sm"
-                variant="subtle"
-                label="问 Studio"
-                context={buildDeckAgentContext}
-              />
+              <OfficeAgentButton context={buildDeckAgentContext} disabled={!!studioBlocked} onPrepared={() => setAskedStudio(Date.now())} />
             )}
             <ThemeSwitcher compact />
             <button type="button" className="editor__topbar-icon-btn" onClick={() => void refresh().catch((reason: unknown) => setError(message(reason)))} aria-label="刷新" title="刷新同步">
@@ -1060,11 +1059,16 @@ export function PresentationStudio({ studio, id, title, role = "owner", onBack, 
             {!studio && <EditorAccountBadge />}
           </div>
         </header>
-        <AgentProposalBanner
-          proposals={agentProposals.proposals}
-          onAccept={agentProposals.accept}
-          onReject={agentProposals.reject}
-        />
+        {!studio && !!data && auth?.actor?.apps.includes("studio") && <AgentProposalBanner
+          key={JSON.stringify([id, auth.actor.tenantId, auth.actor.userId])}
+          artifactId={id} revision={data?.revision ?? 0} askedAt={askedStudio} blocked={studioBlocked}
+          textReview={{ format: "deck", locate: locateStudioText }}
+          onSaved={async target => {
+            await offlineSession.refresh();
+            locateStudioText(target);
+            setNotice("Studio 的备注已保存，可撤销");
+          }}
+        />}
 
         <SceneReviewPanel reviews={reviews} target="幻灯片" current={reviewPoint} revision={data?.revision ?? 0}
           synced={!saving && !offlineState.offline && !offlineState.pendingCount && !offlineState.conflicts}

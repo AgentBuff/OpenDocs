@@ -209,3 +209,86 @@ async fn access_notices_do_not_require_edits_or_publish_private_coordinates() {
     }
     assert_eq!(read(&app, "alice", &file).await["version"], 1);
 }
+
+#[tokio::test]
+async fn local_commit_wakeup_rechecks_privacy_and_revocation_before_delivery() {
+    use super::spreadsheet_privacy::submit;
+    let app = TestApp::new().await;
+    let file = create(&app, "spreadsheet").await;
+    let id = file.rsplit('/').next().unwrap();
+    let mut body = app
+        .router
+        .clone()
+        .oneshot(
+            Request::get(format!("{file}/event-stream?sinceRevision=1"))
+                .header("authorization", bearer("bob"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .into_body();
+    assert_eq!(next_access(&mut body).await["protectionVersion"], 0);
+    let private =
+        || json!({"type":"setCell","sheetId":"sheet-1","row":71,"column":0,"value":"hidden-text"});
+    submit(&app, &file, "alice", 1, "first", vec![private()], 200).await;
+    // The receiver has not polled again yet. Change the policy after commit.
+    call(
+        &app,
+        "alice",
+        "PATCH",
+        &format!("{file}/spreadsheet-protections"),
+        json!({
+            "expectedVersion":0,"expectedRevision":2,"wholeRow":true,
+            "sheetId":"sheet-1","column":0,"enabled":true
+        }),
+        200,
+    )
+    .await;
+    assert_eq!(next_access(&mut body).await["protectionVersion"], 1);
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(3), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = std::str::from_utf8(frame.data_ref().unwrap()).unwrap();
+    assert!(text.contains("event: revision"));
+    let data = text.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(data).unwrap(),
+        json!({
+            "artifactId":id,"revision":2,"kind":"revision","changedEntities":[],"structureChanged":true
+        })
+    );
+    submit(
+        &app,
+        &file,
+        "alice",
+        2,
+        "second",
+        vec![json!({
+            "type":"setCell","sheetId":"sheet-1","row":72,"column":0,"value":"after-revoke"
+        })],
+        200,
+    )
+    .await;
+    call(
+        &app,
+        "alice",
+        "DELETE",
+        &format!("{file}/collaborators/bob"),
+        Value::Null,
+        204,
+    )
+    .await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(frame) = body.frame().await {
+            let frame = frame.unwrap();
+            let text = String::from_utf8_lossy(frame.data_ref().unwrap());
+            assert!(!text.contains("event: revision"));
+            assert!(!text.contains("after-revoke"));
+        }
+    })
+    .await
+    .unwrap();
+}

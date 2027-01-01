@@ -3,9 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { previewPivot, type PivotPreview } from "@open-office/artifact-engine";
 import type { GridRange, PivotFields, SpreadsheetPivot } from "@open-office/schema/artifact";
 import { PivotFilterDialog, pivotFilterCaption } from "./PivotFilterDialog.js";
+import { PivotDisplay, swapBase, missingBase } from "./PivotDisplay.js";
 import { modes, PivotExtraFields } from "./PivotExtraFields.js";
 import { SpreadsheetGrid } from "./SpreadsheetGrid.js";
-import { type CellSelection, selectionRange, cellRef, columnToLetters, createSheetCommand, detachPivotCommand, rangeRef, upsertPivotCommand } from "@open-office/spreadsheet-ui";
+import { type CellSelection, selectionRange, cellRef, columnToLetters, formatDisplayValue, createSheetCommand, detachPivotCommand, rangeRef, upsertPivotCommand } from "@open-office/spreadsheet-ui";
 import type { useSpreadsheetSession } from "./useSpreadsheetSession.js";
 import { compatibleFields, pivotAddress, placementError } from "./pivotEngine.js";
 
@@ -36,16 +37,19 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
   const [picking, setPicking] = useState<"source" | "position" | null>(null);
   const [picked, setPicked] = useState<CellSelection | null>(null);
   const [config, setConfig] = useState(pivot?.fields);
-  const [view, setView] = useState<PivotPreview>();
   const [issue, setIssue] = useState("");
   const [failed, setFailed] = useState("");
   const [saving, setSaving] = useState(false);
   const [filterOpen, setFilterOpen] = useState<false | "direct" | "settings">(startWithFilter && existing?.fields.filterField != null ? "direct" : false);
-  const [pending, setPending] = useState(true);
   const source = useMemo(() => {
     const r = pivotAddress(address);
     return r && { sheetId: sourceId, range: r };
   }, [address, sourceId]);
+  // An input change invalidates the old preview in this render, before the
+  // debounced calculation starts. Keep fields editable while it runs.
+  const [preview, setPreview] = useState<{ source: typeof source; config: typeof config; view: PivotPreview }>();
+  const view = preview?.view;
+  const pending = !preview || preview.config !== config || preview.source !== source;
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -53,15 +57,15 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
   }, []);
   useEffect(() => {
     setFailed("");
-    setPending(true);
     setIssue("");
     if (!source) { setIssue("请输入有效的数据范围，例如 A1:D20"); return; }
+    const current = compatibleFields(config, source.range);
+    if (current && missingBase(current)) { setIssue("分组已更改，请重新选择基准字段"); return; }
     let live = true;
     const timer = setTimeout(() => {
-      void previewPivot(snapshot, source, compatibleFields(config, source.range)).then(next => {
+      void previewPivot(snapshot, source, current).then(next => {
         if (!live) return;
-        setView(next);
-        setPending(false);
+        setPreview({ source, config, view: next });
       }, e => { if (live) setIssue(String(e)); });
     }, 60);
     return () => { live = false; clearTimeout(timer); };
@@ -94,7 +98,7 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
     } else return;
     setSaving(true);
     try {
-      if (!await session.submit(commands)) {
+      if (!await session.submit(commands, "local", { expectedSnapshot: snapshot.artifact })) {
         setFailed("保存未成功，请检查数据验证规则、权限和同步状态。");
         return;
       }
@@ -107,9 +111,12 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
   const assign = (role: Role, value: string) => {
     if (!fields) return;
     const next = value === "" ? null : Number(value);
+    const defaultHeader = !pivot && destination === "new" && !fields.rowLevels?.length && !fields.columnLevels?.length &&
+      next !== fields.rowField && next !== fields.columnField;
     setConfig({ ...fields, [role]: next,
       ...(role === "columnField" && next === null ? { columnLevels: [], columnLabel: null, columnSort: null, columnSubtotals: false, hiddenColumnSubtotals: [] } : {}),
-      ...(role === "filterField" ? { filterValue: null, additionalFilterValues: [] } : {}) });
+      ...(role === "filterField" ? { filterValue: null, additionalFilterValues: [],
+        filterHeader: next !== null && (fields.filterField == null ? defaultHeader : !!fields.filterHeader) } : {}) });
   };
   const filterValues = fields?.filterValue == null ? [] : [fields.filterValue, ...fields.additionalFilterValues ?? []];
   const quickChoices = view?.choices.slice(0, 100) ?? [];
@@ -139,6 +146,9 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
         onChange={e => setConfig({ ...fields, aggregation: e.target.value as PivotFields["aggregation"] })}>
         {Object.entries(modes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>}
+      {role === "valueField" && <PivotDisplay name="值显示方式" value={fields.showAs}
+        fields={fields} headers={view.headers} offset={offset} base={fields.base} baseItems={view.baseItems}
+        onChange={(showAs, base) => setConfig({ ...fields, showAs, base })} />}
       {role === "filterField" && fields.filterField !== null && <label>筛选取值<select aria-label="筛选取值"
         value={filterValues.length > 1 ? "multiple" : fields.filterValue === null ? "" : ":" + fields.filterValue}
         onChange={e => setConfig({ ...fields, filterValue: e.target.value === "" ? null : e.target.value.slice(1), additionalFilterValues: [] })}>
@@ -149,11 +159,17 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
         {quickChoices.map(key => <option key={key} value={":" + key}>{pivotFilterCaption(key)}</option>)}
       </select></label>}
       </div>
-      {role === "filterField" && fields.filterField !== null && (
+      {role === "filterField" && fields.filterField !== null && <>
         <button type="button" aria-haspopup="dialog" className="ss-pivot__add" disabled={pending || busy}
           onClick={() => setFilterOpen("settings")}>多选筛选值</button>
-      )}
-      {role !== "filterField" && <PivotExtraFields fields={fields} axis={role} headers={view.headers} offset={offset} onChange={setConfig} />}
+        <label className="ss-pivot__subtotal">
+          <input type="checkbox" aria-label="显示报表筛选行" checked={!!fields.filterHeader}
+            onChange={e => setConfig({ ...fields, filterHeader: e.target.checked })} />
+          显示报表筛选行（占两行）
+        </label>
+        <small className="ss-pivot__note">筛选只改变汇总结果，下载的工作簿仍包含你有权查看的源数据。</small>
+      </>}
+      {role !== "filterField" && <PivotExtraFields fields={fields} axis={role} headers={view.headers} offset={offset} baseItems={view.baseItems} onChange={setConfig} />}
     </div>;
   };
   const pickerSheet = model.sheets.find(s => s.id === (picking === "source" ? sourceId : sheetId))!;
@@ -232,6 +248,8 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
             <button type="button" disabled={fields.columnField === null} onClick={() => {
               if (fields.columnField === null) return;
               setConfig({ ...fields, rowField: fields.columnField, columnField: fields.rowField,
+                base: swapBase(fields.base),
+                additionalValues: fields.additionalValues?.map(m => ({ ...m, base: swapBase(m.base) })),
                 rowLevels: fields.columnLevels, columnLevels: fields.rowLevels,
                 rowSubtotals: fields.columnSubtotals, columnSubtotals: fields.rowSubtotals,
                 hiddenRowSubtotals: fields.hiddenColumnSubtotals, hiddenColumnSubtotals: fields.hiddenRowSubtotals,
@@ -246,15 +264,15 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
                 onChange={e => setConfig({ ...fields, [key]: e.target.value.trim() ? e.target.value : null })}/></label>)}
           </details>
         </div>
-        <div className="ss-pivot__preview">
+        <div className="ss-pivot__preview" aria-busy={pending && !issue}>
           <div className="ss-pivot__subtitle"><strong>实时预览</strong><span>{view.fields.filterValue !== null && `筛选后 ${view.matchedRecords} / `}{view.records} 条记录 · {view.headers.length} 个字段</span></div>
           <div className="ss-pivot__chips" title="拖动到左侧字段区域">
             {view.headers.slice(0, 100).map((h, i) => <span draggable key={i}
               onDragStart={e => e.dataTransfer.setData("application/x-pivot-field", String(i + offset))}>
               <b>{columnToLetters(i + offset)}</b>{h}</span>)}
           </div>
-          {!issue && view.rows.length > 0 && <PivotPreviewTable view={view} />}
-          <span className="ss-pivot__note">{pending ? "正在计算…" : output && !view.issue ?
+          {!issue && !stale && view.rows.length > 0 && <PivotPreviewTable view={view} />}
+          <span className="ss-pivot__note">{stale || issue ? "" : pending ? "正在计算…" : output && !view.issue ?
             "输出到 " + (destination === "new" ? "新工作表" : owner.name) + " · " + rangeRef(output) : ""}
             {truncated && "（预览省略部分行列，生成时保留全部）"}</span>
         </div>
@@ -281,13 +299,16 @@ export function SpreadsheetPivotDialog({ session, range, existing, startWithFilt
 // adjacent siblings only when the full parent path also matches.
 function PivotPreviewTable({ view: { fields, rows, subtotalRows, subtotalColumns } }: { view: PivotPreview }) {
   const dimensions = 1 + (fields.rowLevels?.length ?? 0);
-  const measures = 1 + (fields.additionalValues?.length ?? 0);
+  const formats = [fields, ...fields.additionalValues ?? []].map(({ showAs }) =>
+    showAs?.startsWith("percent") ? "0.00%" : undefined);
+  const measures = formats.length;
   const levels = fields.columnField == null ? 0 : 1 + (fields.columnLevels?.length ?? 0);
-  const headerCount = levels + Number(!levels || measures > 1);
+  const reportRows = fields.filterHeader ? 2 : 0;
+  const headerCount = reportRows + levels + Number(!levels || measures > 1);
   const width = rows[0].length;
   const total = levels ? width - measures : width;
   const limit = width > 30 ? dimensions + Math.floor((30 - dimensions - measures) / measures) * measures : total;
-  const headers = rows.slice(0, headerCount);
+  const headers = rows.slice(reportRows, headerCount);
   const subtotalSet = new Set(subtotalColumns);
   const cellStyle = (x: number) => x >= total ? "is-total" : subtotalSet.has(x) ? "is-subtotal" : "";
   const groupHeaders = (y: number) => {
@@ -304,15 +325,21 @@ function PivotPreviewTable({ view: { fields, rows, subtotalRows, subtotalColumns
   };
   return <div className="ss-pivot__table-wrap">
     <table className="ss-pivot__table" aria-label="透视表预览">
-      <thead>{headers.map((line, y) => <tr key={y}>
-        {y < headerCount - 1 ? <th colSpan={dimensions}>{line[dimensions - 1]}</th> :
+      <thead>
+        {reportRows > 0 && <tr className="ss-pivot__report">
+          <th scope="row">{rows[0][0]}</th><th colSpan={limit + width - total - 1}>{rows[0][1]}</th>
+        </tr>}
+        {headers.map((line, y) => <tr key={y}>
+        {y < headers.length - 1 ? <th colSpan={dimensions}>{line[dimensions - 1]}</th> :
           line.slice(0, dimensions).map((v, x) => <th key={x} scope="col">{v}</th>)}
         {y < levels ? groupHeaders(y) : line.map((v, x) => x < dimensions || (x >= limit && x < total) ? null :
           <th key={x} scope="col" className={cellStyle(x)}>{v}</th>)}
       </tr>)}</thead>
       <tbody>{rows.map((line, y) => y < headerCount || (y >= 100 && y < rows.length - 1) ? null :
         <tr key={y} className={subtotalRows.includes(y) ? "is-subtotal" : ""}>{line.map((v, x) => x >= limit && x < total ? null :
-          <td key={x} className={(typeof v === "number" ? "is-num " : "") + cellStyle(x)}>{v}</td>)}</tr>)}</tbody>
+          <td key={x} className={(typeof v === "number" ? "is-num " : "") + cellStyle(x)}>
+            {formatDisplayValue(v, x < dimensions ? undefined : formats[(x - dimensions) % measures])}
+          </td>)}</tr>)}</tbody>
     </table>
   </div>;
 }

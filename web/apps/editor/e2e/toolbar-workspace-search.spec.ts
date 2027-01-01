@@ -1,3 +1,4 @@
+import { actorHeaders, fixtureMember, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
@@ -5,7 +6,7 @@ import { checkedControl } from "./support/toolbarChecks.js";
 
 const root = "http://127.0.0.1:8788/api/artifacts";
 const mark = (...labels: string[]) => labels.forEach(label => checkedControl("工作台", "高级搜索", label));
-const as = (user: string) => ({ "x-oo-user": user });
+const as = (user: string) => (actorHeaders(user));
 async function create(request: APIRequestContext, kind: string, title: string) {
   const response = await request.post(root, { data: { kind, title } });
   expect(response.ok(), await response.text()).toBeTruthy();
@@ -108,7 +109,7 @@ test("高级搜索组合五类正文、名称、时间、所有者和来源，�
 });
 
 test("表格共享搜索按每次请求的可见区域生成摘要，撤权后不残留共享结果", async ({ page, request }) => {
-  const user = "reader-" + randomUUID();
+  const user = await fixtureMember("reader-" + randomUUID());
   const key = randomUUID().slice(0, 10);
   const id = await create(request, "spreadsheet", "共享清单");
   const url = root + "/" + id;
@@ -130,7 +131,7 @@ test("表格共享搜索按每次请求的可见区域生成摘要，撤权后�
     expect(protection.ok(), await protection.text()).toBeTruthy();
     expect(await search(secret, user)).toEqual([]);
     expect(await search(secret, "dev-user")).toHaveLength(1);
-    await page.setExtraHTTPHeaders(as(user));
+    await signInAs(page, as(user));
     await page.goto("/");
     await expect(page.getByText("共享清单", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "高级搜索" }).click();

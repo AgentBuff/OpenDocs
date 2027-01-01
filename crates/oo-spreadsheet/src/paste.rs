@@ -65,8 +65,8 @@ pub(super) fn prepare(
         .unwrap_or(PastePeriod { rows, columns });
     if period.rows == 0
         || period.columns == 0
-        || rows % period.rows != 0
-        || columns % period.columns != 0
+        || !rows.is_multiple_of(period.rows)
+        || !columns.is_multiple_of(period.columns)
     {
         return Err(Error::InvalidMutation(
             "粘贴目标的行列数必须是源区域的整数倍。".into(),

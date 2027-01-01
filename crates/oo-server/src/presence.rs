@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use oo_schema::{ArtifactPayload, BlockData, DocumentModel, RichText};
 
-use crate::artifact_routes::{authorize, effective_role, load_canonical_artifact, Role};
+use crate::artifact_routes::{
+    authorize, authorized_head, effective_role, LiveHead, LiveHeads, Role,
+};
 use crate::auth::CurrentUser;
 use crate::db::ArtifactKind;
 use crate::error::AppError;
@@ -141,13 +143,15 @@ pub struct ArtifactPresencePage {
 /// participant projection. Revisions guard coordinates and never advance here.
 pub async fn put(
     State(state): State<AppState>,
+    axum::Extension(heads): axum::Extension<LiveHeads>,
     user: CurrentUser,
     Path((id, session_id)): Path<(String, String)>,
     Json(update): Json<ArtifactPresenceUpdate>,
 ) -> Result<StatusCode, AppError> {
     validate_session_id(&session_id)?;
-    let (meta, artifact) = load_presence_artifact(&state, &user, &id).await?;
-    validate_update(&artifact, &update)?;
+    let (meta, head) = load_presence_artifact(&state, &user, &id, &heads, Some(&update)).await?;
+    let artifact = head.artifact();
+    validate_update(artifact, &update)?;
     let scope = if let ArtifactPayload::Spreadsheet(model) = &artifact.payload {
         let policy = restrictions(&state, &user, &meta)
             .await?
@@ -224,12 +228,13 @@ pub async fn leave(
 /// `GET /api/artifacts/{id}/presence` returns only live in-memory projections.
 pub async fn list(
     State(state): State<AppState>,
+    axum::Extension(heads): axum::Extension<LiveHeads>,
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<impl axum::response::IntoResponse, AppError> {
     Ok((
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
-        Json(page(&state, &user, &id).await?),
+        Json(page(&state, &user, &id, &heads).await?),
     ))
 }
 
@@ -237,9 +242,10 @@ pub(crate) async fn page(
     state: &AppState,
     user: &CurrentUser,
     id: &str,
+    heads: &LiveHeads,
 ) -> Result<ArtifactPresencePage, AppError> {
-    let (meta, artifact) = load_presence_artifact(state, user, id).await?;
-    current_page(state, user, &meta, &artifact).await
+    let (meta, head) = load_presence_artifact(state, user, id, heads, None).await?;
+    current_page(state, user, &meta, head.artifact()).await
 }
 
 pub(crate) async fn current_page(
@@ -363,11 +369,17 @@ async fn load_presence_artifact(
     state: &AppState,
     user: &CurrentUser,
     id: &str,
-) -> Result<(crate::db::ArtifactMeta, oo_schema::ArtifactEnvelope), AppError> {
-    // Authorization runs before reading. Keep the full merge geometry for
-    // range checks, never serialize the workbook as part of presence.
-    let loaded = load_canonical_artifact(state, user, id).await?;
-    let meta = &loaded.0;
+    heads: &LiveHeads,
+    update: Option<&ArtifactPresenceUpdate>,
+) -> Result<(crate::db::ArtifactMeta, LiveHead), AppError> {
+    let (meta, blobs) = authorized_head(state, user, id, Role::Viewer).await?;
+    // Selection updates are revision-bound. Discard obsolete coordinates
+    // before decoding a large grid. Accepted updates still check all geometry.
+    if meta.kind == ArtifactKind::Spreadsheet
+        && update.is_some_and(|u| u.revision != u64::try_from(meta.version).ok())
+    {
+        return Err(AppError::VersionConflict);
+    }
     if !matches!(
         meta.kind,
         ArtifactKind::Document
@@ -377,7 +389,8 @@ async fn load_presence_artifact(
     ) {
         return Err(AppError::UnsupportedArtifact(meta.kind));
     }
-    Ok(loaded)
+    let head = heads.read(state, &meta, &blobs).await?;
+    Ok((meta, head))
 }
 
 pub(crate) fn validate_session_id(value: &str) -> Result<(), AppError> {

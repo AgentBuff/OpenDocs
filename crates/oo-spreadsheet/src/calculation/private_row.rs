@@ -15,6 +15,36 @@ pub fn private_row_formula(
     if formula.len() > 32768 || row >= crate::MAX_SHEET_ROWS || column >= crate::MAX_SHEET_COLUMNS {
         return false;
     }
+    inspect_inputs(row, column, formula, local_function, |first, last, area| {
+        first.is_none()
+            && last.is_none()
+            && area.start_row == row
+            && area.end_row == row
+            && !(area.start_column..=area.end_column).contains(&column)
+            && readable(area)
+    })
+}
+
+/// Check the parser tree, including inactive branches. Callers define their
+/// function and cell policies independently of formula evaluation.
+pub(crate) fn inspect_inputs(
+    row: u32,
+    column: u32,
+    formula: &str,
+    allowed: impl Fn(&str) -> bool,
+    mut readable: impl FnMut(Option<&str>, Option<&str>, GridRange) -> bool,
+) -> bool {
+    let mut local = |a: &Reference, b: &Reference| {
+        let area = GridRange {
+            start_row: a.row.min(b.row),
+            end_row: a.row.max(b.row),
+            start_column: a.column.min(b.column),
+            end_column: a.column.max(b.column),
+        };
+        area.end_row < crate::MAX_SHEET_ROWS
+            && area.end_column < crate::MAX_SHEET_COLUMNS
+            && readable(a.sheet.as_deref(), b.sheet.as_deref(), area)
+    };
     let parser = Parser::new(formula);
     // Bound the recursive descent before parsing a formula supplied by a client.
     if parser.tokens.len() > 1024 {
@@ -51,22 +81,6 @@ pub fn private_row_formula(
     let Ok(expression) = parser.parse(&address) else {
         return false;
     };
-    let local = |a: &Reference, b: &Reference| {
-        let start_column = a.column.min(b.column);
-        let end_column = a.column.max(b.column);
-        a.sheet.is_none()
-            && b.sheet.is_none()
-            && a.row == row
-            && b.row == row
-            && end_column < crate::MAX_SHEET_COLUMNS
-            && !(start_column..=end_column).contains(&column)
-            && readable(GridRange {
-                start_row: row,
-                end_row: row,
-                start_column,
-                end_column,
-            })
-    };
     let mut todo = vec![&expression];
     while let Some(node) = todo.pop() {
         match node {
@@ -89,7 +103,7 @@ pub fn private_row_formula(
             }
             Expr::Function { name, args } => {
                 // Opt in only functions known to operate on explicit inputs.
-                if !local_function(&name.to_ascii_uppercase()) {
+                if !allowed(&name.to_ascii_uppercase()) {
                     return false;
                 }
                 todo.extend(args);
@@ -99,7 +113,7 @@ pub fn private_row_formula(
     true
 }
 
-fn local_function(name: &str) -> bool {
+pub(super) fn local_function(name: &str) -> bool {
     matches!(
         name,
         "SUM"

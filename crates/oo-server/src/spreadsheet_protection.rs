@@ -57,6 +57,8 @@ pub struct Policy {
     collection_sheet_id: Option<String>,
     #[serde(rename = "storageEncrypted", skip_serializing_if = "Option::is_none")]
     storage_encrypted: Option<bool>,
+    #[serde(rename = "cellWriteMode", skip_serializing_if = "Option::is_none")]
+    cell_write_mode: Option<&'static str>,
     #[serde(skip)]
     restricted: bool,
     #[serde(skip)]
@@ -102,6 +104,7 @@ pub(crate) async fn read(state: &AppState, id: &str) -> Result<Policy, AppError>
         restricted: false,
         collection_sheet_id: None,
         storage_encrypted: None,
+        cell_write_mode: None,
         private_columns,
         rules: serde_json::from_str(&json)
             .map_err(|_| AppError::Internal("表格保护配置无效".into()))?,
@@ -207,7 +210,7 @@ pub async fn put(
     Path(id): Path<String>,
     Json(update): Json<Update>,
 ) -> Result<Json<Policy>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Owner).await?;
     let (_, snapshot) = load_artifact(&state, &user, &id).await?;
     let ArtifactPayload::Spreadsheet(model) = snapshot.payload else {
@@ -285,6 +288,9 @@ pub async fn get(
             policy = policy.include_merges(&model);
         }
     }
+    if role == Role::Editor {
+        policy.cell_write_mode = Some("ss-cell-v1");
+    }
     policy.collection_sheet_id = crate::collection::result_sheet(&state, &id).await?;
     if role == Role::Owner {
         policy.expose_rosters();
@@ -301,17 +307,37 @@ pub(crate) async fn restrictions(
     if meta.kind != ArtifactKind::Spreadsheet {
         return Ok(Policy::default());
     }
-    let mut policy = read(state, &meta.id).await?;
-    if user.id == meta.owner_id {
-        policy.rules.clear();
-        policy.resolved_role = Some(Role::Owner);
-    } else {
-        if policy.protected() && policy.revision != meta.version {
-            return Err(AppError::VersionConflict);
+    read(state, &meta.id)
+        .await?
+        .for_head(state, user, meta)
+        .await?
+        .ok_or(AppError::VersionConflict)
+}
+
+impl Policy {
+    // None means only that this protected file advanced while its snapshot
+    // was being read. Never project an old workbook with newer row mappings.
+    pub(crate) async fn for_head(
+        mut self,
+        state: &AppState,
+        user: &CurrentUser,
+        meta: &ArtifactMeta,
+    ) -> Result<Option<Self>, AppError> {
+        if user.id == meta.owner_id {
+            self.rules.clear();
+            self.resolved_role = Some(Role::Owner);
+        } else {
+            let role = effective_role(state, user, meta).await?;
+            if self.protected() && self.revision != meta.version {
+                if self.revision > meta.version {
+                    return Ok(None);
+                }
+                return Err(AppError::VersionConflict);
+            }
+            self.resolve(&user.id, role);
         }
-        policy.resolve(&user.id, effective_role(state, user, meta).await?);
+        Ok(Some(self))
     }
-    Ok(policy)
 }
 
 pub(crate) async fn require_full_view(
@@ -361,6 +387,9 @@ impl Policy {
     pub(crate) fn access_scope(&self) -> Option<(i64, i64, Role)> {
         Some((self.version, self.security_version, self.resolved_role?))
     }
+    pub(crate) fn workbook_revision(&self) -> i64 {
+        self.revision
+    }
     pub(crate) fn version(&self) -> i64 {
         self.version
     }
@@ -391,17 +420,18 @@ impl Policy {
         range: GridRange,
         pivot: bool,
     ) -> bool {
-        !(pivot && self.has_private())
-            && !self.rules.iter().any(|rule| {
-                rule.members
-                    .get(user)
-                    .copied()
-                    .unwrap_or(rule.default_access)
-                    == Access::Hidden
-                    && (pivot
-                        || (rule.sheet_id == sheet
-                            && rule.range.is_none_or(|r| overlaps(r, range))))
-            })
+        if pivot && self.has_private() {
+            return false;
+        }
+        !self.rules.iter().any(|rule| {
+            rule.members
+                .get(user)
+                .copied()
+                .unwrap_or(rule.default_access)
+                == Access::Hidden
+                && (pivot
+                    || (rule.sheet_id == sheet && rule.range.is_none_or(|r| overlaps(r, range))))
+        })
     }
     pub(crate) fn can_view_range(&self, sheet: &str, range: GridRange) -> bool {
         self.allows(sheet, Some(range), Access::View)
@@ -471,13 +501,51 @@ impl Policy {
     }
     fn link_visible(&self, attrs: &serde_json::Map<String, serde_json::Value>) -> bool {
         attrs.get(oo_schema::CELL_INTERNAL_LINK).is_none_or(|raw| {
-            serde_json::from_value::<oo_schema::CellLinkTarget>(raw.clone())
-                .is_ok_and(|link| {
-                    (link.named_range.is_none() || !self.hidden())
-                        && self.can_view_range(&link.sheet_id, link.range)
-                })
+            serde_json::from_value::<oo_schema::CellLinkTarget>(raw.clone()).is_ok_and(|link| {
+                (link.named_range.is_none() || !self.hidden())
+                    && self.can_view_range(&link.sheet_id, link.range)
+            })
         })
     }
+    // Shared immutable heads can contain many thousands of other users' rows.
+    // Filter before cloning. Always run the standard masking pass afterwards
+    // so cached values, links and worksheet metadata have the same policy.
+    pub(crate) fn projected_copy(&self, model: &SpreadsheetModel) -> SpreadsheetModel {
+        if !self.hidden() {
+            return model.clone();
+        }
+        let mut copy = SpreadsheetModel {
+            metadata: model.metadata.clone(),
+            sheets: model
+                .sheets
+                .iter()
+                .map(|sheet| oo_schema::SheetModel {
+                    id: sheet.id.clone(),
+                    name: sheet.name.clone(),
+                    metadata: sheet.metadata.clone(),
+                    cells: sheet
+                        .cells
+                        .iter()
+                        .filter(|c| self.visible_cell(&sheet.id, c, |_, _| false))
+                        .cloned()
+                        .collect(),
+                })
+                .collect(),
+        };
+        self.mask(&mut copy);
+        copy
+    }
+
+    fn visible_cell(
+        &self,
+        sheet: &str,
+        c: &oo_schema::CellModel,
+        pending: impl Fn(&str, &oo_schema::CellModel) -> bool,
+    ) -> bool {
+        (self.attributed(sheet, c) || pending(sheet, c))
+            && self.allows(sheet, Some(point(c.row, c.column)), Access::View)
+    }
+
     pub(crate) fn mask(&self, model: &mut SpreadsheetModel) {
         self.mask_with_pending(model, |_, _| false);
     }
@@ -492,10 +560,9 @@ impl Policy {
         }
         model.metadata.named_ranges.clear();
         for sheet in &mut model.sheets {
-            sheet.cells.retain(|c| {
-                (self.attributed(&sheet.id, c) || pending(&sheet.id, c))
-                    && self.allows(&sheet.id, Some(point(c.row, c.column)), Access::View)
-            });
+            sheet
+                .cells
+                .retain(|c| self.visible_cell(&sheet.id, c, &pending));
             // Cached results may reference a hidden cell on any worksheet.
             for c in &mut sheet.cells {
                 if c.formula.is_some() {
@@ -734,7 +801,8 @@ mod tests {
             {"id":"private","name":"Private","cells":[],"metadata":{
                 "columnLayout":[{"column":2,"width":120,"hidden":true}]
             }}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         policy.mask(&mut model);
         assert!(model.sheets[0].metadata.column_layout.is_empty());
     }
@@ -763,11 +831,63 @@ mod tests {
                 column: 0
             }])
             .is_err());
+        let copy = policy.projected_copy(&model);
+        assert!(serde_json::to_string(&model).unwrap().contains("secret"));
         policy.mask(&mut model);
+        assert_eq!(copy, model);
         let raw = serde_json::to_string(&model).unwrap();
         assert!(!raw.contains("secret"));
         assert!(raw.contains("public"));
     }
+    #[test]
+    fn restricted_export_removes_native_pivot_caches_and_materialized_results() {
+        use std::io::{Cursor, Read};
+        let mut model: SpreadsheetModel = serde_json::from_value(json!({"sheets":[
+            {"id":"private","name":"Data","cells":[
+                {"row":0,"column":0,"value":"地区"},{"row":0,"column":1,"value":"金额"},
+                {"row":1,"column":0,"value":"private-member"},{"row":1,"column":1,"value":735129}
+            ]},
+            {"id":"other","name":"Output","metadata":{"pivots":[{"id":"p",
+                "source":{"sheetId":"private","range":{"startRow":0,"endRow":1,"startColumn":0,"endColumn":1}},
+                "fields":{"rowField":0,"valueField":1,"aggregation":"sum"},
+                "output":{"startRow":0,"endRow":2,"startColumn":0,"endColumn":1}}]},
+             "cells":[{"row":0,"column":0,"value":"地区"},{"row":0,"column":1,"value":"金额"},
+                {"row":1,"column":0,"value":"private-member"},{"row":1,"column":1,"value":735129},
+                {"row":2,"column":0,"value":"总计"},{"row":2,"column":1,"value":735129},
+                {"row":3,"column":0,"value":"public-marker"}]}
+        ]})).unwrap();
+        let package = |book: &SpreadsheetModel| {
+            let bytes = oo_xlsx::write_xlsx(book).unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            for i in 0..zip.len() {
+                zip.by_index(i).unwrap().read_to_string(&mut xml).unwrap();
+            }
+            xml
+        };
+        let full = package(&model);
+        assert!(full.contains("<pivotCacheRecords") && full.contains("private-member"));
+        let mut policy = masked_policy();
+        policy.rules[0].range = Some(oo_schema::GridRange {
+            start_row: 1,
+            end_row: 1,
+            start_column: 0,
+            end_column: 1,
+        });
+        policy.include_merges(&model).mask(&mut model);
+        let restricted = package(&model);
+        assert!(restricted.contains("public-marker"));
+        for blocked in [
+            "private-member",
+            "735129",
+            "pivotCache",
+            "pivotTable",
+            "ab:pivots",
+        ] {
+            assert!(!restricted.contains(blocked), "{blocked}");
+        }
+    }
+
     #[test]
     fn effective_merge_rules_keep_only_the_most_restrictive_access_without_grants() {
         let model: SpreadsheetModel = serde_json::from_value(json!({"sheets":[

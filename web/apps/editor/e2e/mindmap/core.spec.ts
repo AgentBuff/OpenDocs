@@ -412,6 +412,14 @@ test.describe("Mindmap canonical editing", () => {
       for (const area of [".mm-header", ".mm-footer", ".mindmap-empty"]) {
         expect(await page.locator(area).evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
       }
+      const actions = page.getByRole("group", {name: "思维导图快捷操作"});
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      const status = (await page.locator(".mm-header__status").boundingBox())!;
+      const group = (await actions.boundingBox())!;
+      expect(status.x + status.width <= group.x || status.y + status.height <= group.y).toBe(true);
+      for (const button of await actions.getByRole("button").all()) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+      }
       expect(await toolbar.evaluate(el => {
         const boxes = [...el.querySelectorAll("button")].map(button => button.getBoundingClientRect());
         return boxes.every((box, i) => !i || boxes[i - 1]!.right <= box.left + 0.5);

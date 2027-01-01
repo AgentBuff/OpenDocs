@@ -1,3 +1,4 @@
+import { accountChanged, accountExpired } from "./accountStorage.js";
 import { inspectDirectoryResponse } from "../runtime/directoryAccess.js";
 import { rewriteOfficeApiInput, stripOfficeApiPrefix } from "../runtime/officeBase.js";
 import { embedded, studioFetch } from "../studioBridge.js";
@@ -51,6 +52,15 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
 
   if (isSameOriginApi(url)) {
     const token = getCurrentAccessToken();
+    // Another tab may have switched accounts before the storage event reaches
+    // this editor. Never dispatch its pending work with the replacement login.
+    const normalizedPath = stripOfficeApiPrefix(url!.pathname);
+    if (accountExpired(token) && !PUBLIC_API_PATHS.has(normalizedPath)) {
+      throw new Error("登录已过期，请重新登录。");
+    }
+    if (accountChanged(token) && normalizedPath.startsWith("/api/artifacts")) {
+      throw new Error("登录账号已更改，请重新打开文件。");
+    }
     if (token) {
       const headers = new Headers(rewrittenInput instanceof Request ? rewrittenInput.headers : undefined);
       if (init?.headers) {
@@ -63,7 +73,6 @@ export async function authFetch(input: RequestInfo | URL, init?: RequestInit): P
     } else {
       response = await fetch(rewrittenInput, init);
     }
-    const normalizedPath = url ? stripOfficeApiPrefix(url.pathname) : "";
     // A delayed response for a previous session must not sign out the new account.
     if (response.status === 401 && token === getCurrentAccessToken() && url && !PUBLIC_API_PATHS.has(normalizedPath)) {
       notifyAuthExpired();

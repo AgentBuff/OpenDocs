@@ -108,7 +108,7 @@ pub(crate) async fn flush_due(state: &AppState) -> Result<(), AppError> {
     if !due {
         return Ok(());
     }
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     deliver(&state.pool, now).await
 }
 async fn deliver(pool: &sqlx::SqlitePool, now: i64) -> Result<(), AppError> {

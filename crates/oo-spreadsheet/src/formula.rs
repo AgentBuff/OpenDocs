@@ -14,9 +14,9 @@ use oo_schema::{ArtifactEnvelope, ArtifactPayload, SchemaValidationError, Spread
 use super::CellAddress;
 mod axes;
 mod trace;
-pub use trace::{trace_formula, FormulaTrace, TraceArrow};
-pub(crate) use axes::parse_axis;
 use crate::calculation::{Calculator, LocalArea};
+pub(crate) use axes::parse_axis;
+pub use trace::{trace_formula, FormulaTrace, TraceArrow};
 
 const MAX_RANGE_CELLS: u64 = 100_000;
 const MAX_FORMULA_ROWS: i64 = 1_048_576;
@@ -57,6 +57,24 @@ impl FormulaDependencyIndex {
     /// bypass that contract and may observe ambiguous sheet names as ordinary
     /// parse misses instead of typed errors.
     pub fn from_validated_model(model: &SpreadsheetModel) -> Result<Self, FormulaDependencyError> {
+        Self::build(model, false)
+    }
+
+    /// Reverse dependencies of a detached proposal on a validated workbook.
+    /// Keep oversized ranges as rectangles so an unrelated large formula does
+    /// not block an edit, including writes to previously blank inputs.
+    pub fn review_dependents(
+        model: &SpreadsheetModel,
+        changed: &[CellAddress],
+    ) -> Result<Vec<CellAddress>, FormulaDependencyError> {
+        let index = Self::build(model, true)?;
+        Ok(index.affected_nodes(changed).into_iter().collect())
+    }
+
+    fn build(
+        model: &SpreadsheetModel,
+        compact_large: bool,
+    ) -> Result<Self, FormulaDependencyError> {
         let sheet_lookup = build_sheet_lookup(model)?;
         let names = crate::names::Names::new(model);
         let mut dependencies = BTreeMap::new();
@@ -77,7 +95,14 @@ impl FormulaDependencyIndex {
                 };
                 let mut ranges = Vec::new();
                 let formula = names.bind(&sheet.id, formula);
-                let mut references = parse_references(&formula, &sheet.id, &sheet_lookup, &mut ranges)?;
+                let mut references =
+                    match parse_references(&formula, &sheet.id, &sheet_lookup, &mut ranges) {
+                        Err(FormulaDependencyError::RangeTooLarge(_)) if compact_large => {
+                            ranges.clear();
+                            scan_references(&formula, &sheet.id, &sheet_lookup, &mut ranges, true)?
+                        }
+                        result => result?,
+                    };
                 if tracer.extend(&formula_address, &formula, &mut references, &mut ranges) {
                     dynamic.insert(formula_address.clone());
                 }
@@ -132,9 +157,7 @@ impl FormulaDependencyIndex {
         cells.into_iter().collect()
     }
 
-    /// Returns changed cells and the complete reverse-dependent closure as a bounded topology.
-    /// `topological_order` is `None` when the affected subgraph contains a cycle.
-    pub fn affected_topology(&self, changed: &[CellAddress]) -> FormulaDependencySubgraph {
+    fn affected_nodes(&self, changed: &[CellAddress]) -> BTreeSet<CellAddress> {
         let mut nodes: BTreeSet<CellAddress> = changed.iter().cloned().collect();
         let mut queue: VecDeque<_> = nodes.iter().cloned().collect();
         while let Some(source) = queue.pop_front() {
@@ -145,6 +168,13 @@ impl FormulaDependencyIndex {
             }
         }
 
+        nodes
+    }
+
+    /// Returns changed cells and the complete reverse-dependent closure as a bounded topology.
+    /// `topological_order` is `None` when the affected subgraph contains a cycle.
+    pub fn affected_topology(&self, changed: &[CellAddress]) -> FormulaDependencySubgraph {
+        let nodes = self.affected_nodes(changed);
         let mut edges = Vec::new();
         for source in &nodes {
             for dependent in self.dependents_of(source) {
@@ -917,6 +947,48 @@ fn parse_references(
     scan_references(formula, current_sheet, sheet_lookup, axes, false)
 }
 
+// The calculator accepts whitespace, parentheses, and a matching sheet
+// qualifier on both endpoints. Read the same expression tree so the interior
+// of such a range participates in recalculation and formula tracing.
+fn explicit_areas(
+    formula: &str,
+    current_sheet: &str,
+    sheet_lookup: &HashMap<String, String>,
+) -> Option<Vec<LocalArea>> {
+    let mut areas = vec![];
+    let resolve = |name: Option<&str>| match name {
+        Some(name) => sheet_lookup
+            .get(&normalize_sheet_name(name))
+            .map(String::as_str),
+        None => Some(current_sheet),
+    };
+    crate::calculation::inspect_inputs(
+        0,
+        0,
+        formula,
+        |_| true,
+        |first, last, range| {
+            let Some(sheet) = resolve(first) else {
+                return false;
+            };
+            if resolve(last) != Some(sheet) {
+                return false;
+            }
+            areas.push(LocalArea {
+                origin: CellAddress {
+                    sheet_id: sheet.to_owned(),
+                    row: range.start_row,
+                    column: range.start_column,
+                },
+                width: range.end_column - range.start_column + 1,
+                height: range.end_row - range.start_row + 1,
+            });
+            true
+        },
+    )
+    .then_some(areas)
+}
+
 // The interactive tracer needs one rectangle per reference, even for
 // very large ranges. The recalculation index keeps its expansion limit.
 fn scan_references(
@@ -926,8 +998,35 @@ fn scan_references(
     axes: &mut Vec<LocalArea>,
     compact: bool,
 ) -> Result<Vec<CellAddress>, FormulaDependencyError> {
-    let chars: Vec<char> = formula.chars().collect();
     let mut references = BTreeSet::new();
+    if formula.contains(':') {
+        if let Some(areas) = explicit_areas(formula, current_sheet, sheet_lookup) {
+            for area in areas {
+                if compact {
+                    axes.push(area);
+                    continue;
+                }
+                let count = u64::from(area.width) * u64::from(area.height);
+                if count > MAX_RANGE_CELLS {
+                    return Err(FormulaDependencyError::RangeTooLarge(count));
+                }
+                let start = area.origin;
+                for row in start.row..start.row + area.height {
+                    for column in start.column..start.column + area.width {
+                        references.insert(CellAddress {
+                            sheet_id: start.sheet_id.clone(),
+                            row,
+                            column,
+                        });
+                    }
+                }
+            }
+            return Ok(references.into_iter().collect());
+        }
+    }
+    // Preserve tolerant scanning for incomplete inputs, dynamic spans and
+    // entire axes, which the bounded expression walk intentionally rejects.
+    let chars: Vec<char> = formula.chars().collect();
     let mut index = 0;
     while index < chars.len() {
         if chars[index] == '"' {
@@ -949,9 +1048,13 @@ fn scan_references(
                     .map(String::as_str)
             });
             if let Some(id) = id {
-                let ((row,column),(end_row,end_column)) = area.corners();
+                let ((row, column), (end_row, end_column)) = area.corners();
                 axes.push(LocalArea {
-                    origin: CellAddress { sheet_id:id.to_owned(), row, column },
+                    origin: CellAddress {
+                        sheet_id: id.to_owned(),
+                        row,
+                        column,
+                    },
                     width: end_column - column + 1,
                     height: end_row - row + 1,
                 });
@@ -1080,10 +1183,20 @@ pub(super) fn retarget_sheet(
         };
         let Some(mut end) = parse_axis(&chars, start)
             .map(|(_, end)| end)
-            .or_else(|| parse_cell_ref(&chars, start).map(|(_, end)| end).filter(|&end| !has_identifier_after(&chars, end)))
             .or_else(|| {
-                let end = start + chars[start..].iter().take_while(|&&c| is_sheet_char(c)).count();
-                (end > start && crate::names::valid_name(&chars[start..end].iter().collect::<String>())).then_some(end)
+                parse_cell_ref(&chars, start)
+                    .map(|(_, end)| end)
+                    .filter(|&end| !has_identifier_after(&chars, end))
+            })
+            .or_else(|| {
+                let end = start
+                    + chars[start..]
+                        .iter()
+                        .take_while(|&&c| is_sheet_char(c))
+                        .count();
+                (end > start
+                    && crate::names::valid_name(&chars[start..end].iter().collect::<String>()))
+                .then_some(end)
             })
         else {
             i = start;
@@ -1537,6 +1650,50 @@ mod tests {
             translate_formula_for_copy("=SUM(明细表!A1:B2)+明细表!$B$1", 1, 1),
             "=SUM(明细表!B2:C3)+明细表!$B$1"
         );
+    }
+
+    #[test]
+    fn review_matches_large_ranges_even_when_the_input_was_empty() {
+        let mut book = model();
+        book.sheets[0].cells = vec![cell(0, 1, "=SUM(A1:A1000000)")];
+        book.sheets[1].cells.clear();
+        let at = |row, column| CellAddress {
+            sheet_id: "sheet-1".into(),
+            row,
+            column,
+        };
+        let affected = |a| FormulaDependencyIndex::review_dependents(&book, &[a]).unwrap();
+        assert_eq!(affected(at(500000, 0)), vec![at(0, 1), at(500000, 0)]);
+        assert_eq!(affected(at(0, 2)), vec![at(0, 2)]);
+    }
+
+    #[test]
+    fn interior_cells_of_spaced_and_qualified_ranges_are_tracked() {
+        let mut book = model();
+        book.sheets[0].cells.clear();
+        let middle = CellAddress {
+            sheet_id: "sheet-1".into(),
+            row: 1,
+            column: 1,
+        };
+        let total = CellAddress {
+            sheet_id: "sheet-2".into(),
+            row: 2,
+            column: 2,
+        };
+        for formula in [
+            "=SUM('Sheet 1'!A1 : C3)",
+            "=SUM('Sheet 1'!$C$3:'Sheet 1'!$A$1)",
+            "=SUM(('Sheet 1'!A1) : ('Sheet 1'!C3))",
+        ] {
+            book.sheets[1].cells = vec![cell(2, 2, formula)];
+            let index = FormulaDependencyIndex::from_model(&book).unwrap();
+            assert_eq!(index.dependencies_of(&total).len(), 9, "{formula}");
+            assert_eq!(index.dependents_of(&middle), vec![total.clone()]);
+            let trace = trace_formula(&book, middle.clone(), true, 1).unwrap();
+            assert_eq!(trace.arrows.len(), 1);
+            assert_eq!(trace.arrows[0].formula, total);
+        }
     }
 
     #[test]

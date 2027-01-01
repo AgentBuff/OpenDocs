@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "./support/officeIdentity.js";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { pdfFixture } from "./support/pdfFixture.js";
@@ -114,7 +115,7 @@ test("禁复制的扫描预览不提供识别入口，不请求原件和 OCR 资
   const url = await upload(page, await scanned(page));
   const id = url.split("/").at(-1)!;
   const user = "scan-viewer";
-  const viewer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": user } });
+  const viewer = await browser.newPage(actorSession(actorHeaders(user)));
   try {
     expect((await request.put(url + "/collaborators/" + user, { data: { role: "viewer" } })).ok()).toBeTruthy();
     const current = await (await request.get(url + "/security")).json();

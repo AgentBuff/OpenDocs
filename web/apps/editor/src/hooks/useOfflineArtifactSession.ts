@@ -1,4 +1,5 @@
-import { openArtifactEvents } from "../runtime/fileAccessUpdates.js";
+import { offlineOwnerKey } from "../auth/offlineOwner.js";
+import { notifySpreadsheetRevision, openArtifactEvents } from "../runtime/fileAccessUpdates.js";
 import { authFetch } from "../auth/index.js";
 import { trackOfflineEngineLoad } from "../offline/registerOfflineShell.js";
 import { loadWasmMindmapEngine } from "@open-office/mindmap-engine";
@@ -15,7 +16,7 @@ const sdk = new OpenOfficeSdk({ fetcher: authFetch });
 
 /** Lifecycle only: all local domain edits execute in the canonical WASM engine. */
 export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind, actorId: string, onlineOnly = false,
-  onPresence?: (data: string | null) => void, protectionVersion?: number) {
+  onPresence?: (data: string | null) => void, protectionVersion?: number, cellWrites = false) {
   // The parent remounts on a change of effective permissions or grid geometry.
   // An unrelated roster change can keep this session and its unsaved draft.
   const version = useRef(protectionVersion);
@@ -26,11 +27,12 @@ export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind
     scopes: artifactCommandScopes,
     independentTarget: kind === "spreadsheet" ? independentCellTarget : undefined,
     transport: {
-      readSnapshot: () => api.getArtifact(artifactId, version.current),
-      submit: (id, envelope, mentions) => mentions?.length ? api.submitTransaction(id, envelope, mentions) : sdk.submit(envelope),
+      readSnapshot: (_, report) => api.getArtifact(artifactId, version.current, report),
+      cellProtectionVersion: cellWrites ? () => version.current : undefined,
+      submit: (id, envelope, mentions, options) => mentions?.length ? api.submitTransaction(id, envelope, mentions) : sdk.submit(envelope, options),
       history: id => sdk.history(id),
     },
-  }), [artifactId, kind, actorId, onlineOnly]);
+  }), [artifactId, kind, actorId, onlineOnly, cellWrites]);
   const [state, setState] = useState(() => session.readState());
   useEffect(() => {
     const unsubscribe = session.subscribe(() => setState(session.readState()));
@@ -40,21 +42,30 @@ export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind
     const online = () => { void session.refresh(); };
     const beforeUnload = (event: BeforeUnloadEvent) => {
       const current = session.readState();
-      if (!current.pendingCount) return;
+      if (!current.pendingCount && !(current.memoryOnly && current.saving)) return;
       event.preventDefault(); event.returnValue = "";
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === offlineOwnerKey(artifactId) && !event.newValue) session.restrictSheetCopies();
+    };
+    if (kind === "spreadsheet" && !onlineOnly) window.addEventListener("storage", onStorage);
     window.addEventListener("online", online);
     window.addEventListener("beforeunload", beforeUnload);
     return () => {
       unsubscribe(); session.dispose();
+      window.removeEventListener("storage", onStorage);
       window.removeEventListener("online", online);
       window.removeEventListener("beforeunload", beforeUnload);
     };
-  }, [session, kind]);
+  }, [session, kind, artifactId, onlineOnly]);
+  // The server advances the cursor on a live stream. Reconnecting every page
+  // after every edit multiplies auth and presence traffic during a write burst.
+  const ready = Boolean(state.committedSnapshot);
   useEffect(() => {
     // Mindmap already consumes this stream for projection hints and presence.
-    if (kind === "mindmap" || !state.committedSnapshot) return;
-    const source = openArtifactEvents(artifactId, state.committedSnapshot.artifact.revision);
+    const committed = session.readState().committedSnapshot;
+    if (kind === "mindmap" || !ready || !committed) return;
+    const source = openArtifactEvents(artifactId, committed.artifact.revision);
     if (onPresence) {
       source.addEventListener("presence", event => onPresence((event as MessageEvent<string>).data));
       source.addEventListener("error", () => onPresence(null));
@@ -63,11 +74,14 @@ export function useOfflineArtifactSession(artifactId: string, kind: ArtifactKind
       try {
         const notice: unknown = JSON.parse((event as MessageEvent<string>).data);
         if (!notice || typeof notice !== "object" || !("artifactId" in notice) || notice.artifactId !== artifactId || !("revision" in notice) || typeof notice.revision !== "number" || !Number.isSafeInteger(notice.revision)) return;
-        if (notice.revision > (session.readState().committedSnapshot?.artifact.revision ?? 0)) void session.refresh();
+        if (notice.revision > (session.readState().committedSnapshot?.artifact.revision ?? 0)) {
+          if (kind === "spreadsheet" && onlineOnly) notifySpreadsheetRevision(artifactId);
+          void session.refreshFromRevision(notice.revision);
+        }
       } catch { /* Malformed stream data cannot change the canonical snapshot. */ }
     });
     return () => source.close();
-  }, [session, kind, artifactId, state.committedSnapshot?.artifact.revision, onPresence]);
+  }, [session, kind, artifactId, ready, onPresence, onlineOnly]);
   useEffect(() => {
     if (!state.offline || !state.pendingCount) return;
     let stopped = false;

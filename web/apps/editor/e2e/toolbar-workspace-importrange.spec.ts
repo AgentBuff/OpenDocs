@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "./support/officeIdentity.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { readXlsxSheets } from "./support/workbookExport.js";
 import { readFile, writeFile } from "node:fs/promises";
@@ -159,14 +160,13 @@ test("跨文件引用选择区域、展开数值、自动更新、断网失效�
 });
 
 test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与循环引用", async ({ request, browser, page }) => {
-  test.skip(!process.env.SHEET_TEST_KEY && process.env.OO_TRUST_USER_HEADER !== "1", "需要本地多账号测试环境");
   test.setTimeout(90000);
   const source = await create(request, "成本");
   const middle = await create(request, "中间表");
   const dest = await create(request, "跨文件权限");
   const d = root(dest),
     s = root(source);
-  const headers = process.env.SHEET_TEST_KEY ? sheetHeaders("range-window-viewer") : { "x-oo-user": "range-window-viewer" };
+  const headers = actorHeaders("range-window-viewer");
   const grant = async (id: string) =>
     expect((await request.put(root(id) + "/collaborators/range-window-viewer", { data: { role: "viewer" } })).ok()).toBe(
       true,
@@ -195,7 +195,7 @@ test("不同账号逐层检查复制权限、隐藏区域、撤权、删除与�
   ]);
   await grant(dest);
   await grant(middle);
-  const peer = await browser.newPage(process.env.SHEET_TEST_KEY ? sheetSession("range-window-viewer") : { extraHTTPHeaders: headers });
+  const peer = await browser.newPage(actorSession(headers));
   try {
     await page.goto("/?doc=" + dest);
     await peer.goto("/?doc=" + dest + "&shared=1");
@@ -318,7 +318,7 @@ test("跨文件引用扩展滚动范围，查找、索引和维度函数直接�
   expect((await (await request.get(d + "/snapshot")).json()).artifact.payload.data.sheets[0].cells).toHaveLength(
     6,
   );
-  if (process.env.OO_TRUST_USER_HEADER === "1" || process.env.SHEET_TEST_KEY) {
+  if (hasTestIdentities) {
     expect((await request.put(d + "/collaborators/range-window-viewer", { data: { role: "viewer" } })).ok()).toBeTruthy();
     expect(
       (await request.put(root(source) + "/collaborators/range-window-viewer", { data: { role: "viewer" } })).ok(),
@@ -332,7 +332,7 @@ test("跨文件引用扩展滚动范围，查找、索引和维度函数直接�
       },
     });
     expect(p.ok(), await p.text()).toBe(true);
-    const projected = await request.get(d + windowPath, { headers: process.env.SHEET_TEST_KEY ? sheetHeaders("range-window-viewer") : { "x-oo-user": "range-window-viewer" } });
+    const projected = await request.get(d + windowPath, { headers: actorHeaders("range-window-viewer") });
     const restricted = (await projected.json()).data;
     expect(restricted.spillExtent).toBeUndefined();
     expect(restricted.values["0:0"].value.code).toBe("invalidReference");

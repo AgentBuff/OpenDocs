@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "../support/officeIdentity.js";
 import { mediaPng } from "../support/mediaFixture.js";
 import { expect, test } from "@playwright/test";
 import type { DocumentModel, SnapshotEnvelope } from "@open-office/schema/artifact";
@@ -168,10 +169,10 @@ test("在线文档选择、复查权限和跨账号访问不泄露文件名，�
     checkedControl("文档", "插入在线文档", "插入");
     await page.reload();
     await expect(link).toBeVisible();
-    if (process.env.OO_TRUST_USER_HEADER === "1") {
+    if (hasTestIdentities) {
       const user = "doc-link-reader";
       expect((await request.put(url + "/collaborators/" + user, { data: { role: "viewer" } })).ok()).toBe(true);
-      const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": user } });
+      const reader = await browser.newPage(actorSession(actorHeaders(user)));
       try {
         await reader.goto(href);
         await expect(reader.locator(".viewer-error")).toBeVisible();

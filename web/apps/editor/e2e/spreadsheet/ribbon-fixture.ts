@@ -14,12 +14,13 @@ async function openSheet(page: Page, request: APIRequestContext, id: string) {
     const { artifact } = await response.json();
     return { revision: artifact.revision, sheet: artifact.payload.data.sheets[0] };
   };
-  await page.goto("/?doc=" + id);
+  await page.goto("./?doc=" + id);
   await expect(cell()).toBeVisible();
   let { revision } = await read();
   const commit = async (apply: () => Promise<void>) => {
     await apply();
-    await expect(page.locator(".ss__status")).toHaveText("已同步 · revision " + ++revision, { timeout: 15000 });
+    // Protected workbooks show a separate offline-storage notice next to the revision.
+    await expect(page.locator(".ss__status > span").first()).toHaveText("已同步 · revision " + ++revision, { timeout: 15000 });
     const saved = await read();
     expect(saved.revision).toBe(revision);
     return saved.sheet;

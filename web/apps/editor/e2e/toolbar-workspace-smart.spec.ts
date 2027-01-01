@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "./support/officeIdentity.js";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { checkedControl, checkedGuard } from "./support/toolbarChecks.js";
 import { test as book } from "./spreadsheet/ribbon-fixture.js";
@@ -262,14 +263,13 @@ test("图片列、画册和记录删除，窄屏查看者保留水印，隐藏�
   browser,
   request,
 }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要本地身份");
   test.setTimeout(75000);
   const id = await create(page),
     d = desk(page),
     form = edit(page),
     url = root + "/" + id;
-  const headers = { "x-oo-user": "reader" };
-  const peer = await browser.newPage({ extraHTTPHeaders: headers, viewport: { width: 390, height: 844 } });
+  const headers = actorHeaders("reader");
+  const peer = await browser.newPage({ ...actorSession(headers), viewport: { width: 390, height: 844 } });
   try {
     await btn(d, "＋ 添加列").click();
     await form.getByLabel("列名").fill("封面");
@@ -566,10 +566,9 @@ test("智能表多格粘贴按分组、排序和筛选后顺序写入，整批�
 });
 
 test("智能表窄屏编辑期间协作者提交新值，旧草稿不可覆盖", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要本地身份");
   const id = await create(page), url = root + "/" + id;
-  const peerId = "smart-" + randomUUID().slice(0, 8);
-  const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": peerId } });
+  const peerId = await fixtureMember("smart-" + randomUUID().slice(0, 8));
+  const peer = await browser.newPage(actorSession(actorHeaders(peerId)));
   const snap = async () => (await (await request.get(url + "/snapshot")).json()).artifact;
   try {
     await page.setViewportSize({ width: 390, height: 740 });

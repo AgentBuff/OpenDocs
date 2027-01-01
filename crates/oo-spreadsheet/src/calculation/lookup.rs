@@ -352,7 +352,8 @@ impl<'a> Calculator<'a> {
         let input = Vector::one(at, &keys)?;
         let mut output = self.matrix(at, &args[2])?;
         let across = keys.width == 1 && keys.height == output.height;
-        if !across && !(keys.height == 1 && keys.width == output.width) {
+        let down = keys.height == 1 && keys.width == output.width;
+        if !(across || down) {
             return Err(invalid(at, "纵向查找需行数一致，横向查找需列数一致"));
         }
         let search = Search::modern(

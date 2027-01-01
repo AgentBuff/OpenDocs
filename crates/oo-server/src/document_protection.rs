@@ -185,7 +185,7 @@ pub(crate) async fn put(
         _ => return Err(AppError::BadRequest("请先解除当前保护".into())),
     };
     let hash = password_change(update.password, saved).await?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let current = authorize(&state, &user, &id, Role::Owner).await?;
     if current.version != meta.version || read(&state, &id).await?.version != policy.version {
         return Err(AppError::VersionConflict);
@@ -293,6 +293,10 @@ fn prompt(block: &DocumentBlock) -> Option<&serde_json::Map<String, serde_json::
 }
 
 impl Policy {
+    pub(crate) fn version(&self) -> i64 {
+        self.version
+    }
+
     pub(crate) fn require_unprotected(&self) -> Result<(), AppError> {
         if self.mode == Mode::Off {
             Ok(())

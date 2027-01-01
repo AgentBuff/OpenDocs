@@ -1,5 +1,7 @@
 // Offline recovery drill. Never read or replace a running workspace.
 import assert from 'node:assert/strict'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { createTestIssuer } from '../web/scripts/sheet-test-issuer.mjs'
 import { test } from 'node:test'
 import { spawn, execFile, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -16,19 +18,43 @@ const bin = name => resolve(process.env.CARGO_TARGET_DIR || 'target', 'debug', n
 const apiPrefix = '/api/artifacts'
 const cleanEnv = { PATH: process.env.PATH }
 const previousServer = process.env.OO_PREVIOUS_SERVER || bin('oo-server')
+// Test-only Core identity. A fresh key and loopback port belong to one drill.
+// No authentication bypass or identity header is enabled in the Office binary.
+async function startTestCore() {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const kid = 'restore-drill'
+  const issuer = createTestIssuer({ ...publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'RS256' },
+    ['alice', 'bob', 'carol'])
+  issuer.listen(0, '127.0.0.1')
+  await once(issuer, 'listening')
+  const url = 'http://127.0.0.1:' + issuer.address().port
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const authorization = (sub = 'dev-user') => {
+    const claims = { iss: url, sub, tid: 'restore-test', ttype: 'enterprise', apps: ['office'],
+      roles: [], exp: Math.floor(Date.now() / 1000) + 300 }
+    const input = encode({ alg: 'RS256', kid, typ: 'JWT' }) + '.' + encode(claims)
+    return 'Bearer ' + input + '.' + sign('RSA-SHA256', Buffer.from(input), privateKey).toString('base64url')
+  }
+  return { url, authorization, close: () => issuer.close() }
+}
+
 async function withServer(directory, run, executable = bin('oo-server'), options = {}) {
   const probe = createServer()
   probe.listen(0, '127.0.0.1')
   await once(probe, 'listening')
   const bind = '127.0.0.1:' + probe.address().port
   await new Promise(resolve => probe.close(resolve))
+  const core = options.OO_STUDIO_SECRET ? null : await startTestCore()
+  if (core) options = { ...options, CORE_ISSUER: core.url }
   const server = spawn(executable, [], {
     env: { ...cleanEnv, ...options, OO_BIND: bind, OO_DATA_DIR: directory }, stdio: ['ignore', 'ignore', 'inherit'],
   })
   const stopped = once(server, 'exit')
   const origin = 'http://' + bind
   const request = async (path, init) => {
-    const res = await fetch(origin + path, { ...init, signal: AbortSignal.timeout(10000) })
+    const headers = new Headers(init?.headers)
+    if (core && path !== '/api/health' && !headers.has('authorization')) headers.set('authorization', core.authorization())
+    const res = await fetch(origin + path, { ...init, headers, signal: AbortSignal.timeout(10000) })
     if (!res.ok) throw new Error(path + ' HTTP ' + res.status + ' ' + (await res.text()).slice(0, 180))
     return res
   }
@@ -37,12 +63,13 @@ async function withServer(directory, run, executable = bin('oo-server'), options
     for (let attempt = 0; attempt < 100; attempt++) {
       if (server.exitCode !== null || server.signalCode) throw new Error('Temporary server stopped')
       if (await request('/api/health').then(res => res.ok).catch(() => false)) {
-        return await run(request, origin)
+        return await run(request, origin, core?.authorization)
       }
       await sleep(100)
     }
     throw new Error('Temporary server did not start')
   } finally {
+    core?.close()
     server.kill('SIGTERM')
     await stopped
   }
@@ -97,15 +124,15 @@ test('cold backup, migrate a copy, recover source, revision, asset, history and 
   const schema = await readFile(new URL('../web/packages/schema/src/artifact.ts', import.meta.url), 'utf8')
   const version = Number(/export const CURRENT_SCHEMA_VERSION = (\d+)/.exec(schema)?.[1])
   assert.ok(Number.isSafeInteger(version))
-  const check = async (request, origin, upgraded = false) => {
+  const check = async (request, origin, authorization, upgraded = false) => {
     // A client that missed the last acknowledgement may reconnect to either version.
     const replay = await (await request(root + '/transactions', edit)).json()
     assert.equal(replay.transactionId, transactionId)
     assert.equal(replay.revision, saved.revision)
     assert.deepEqual(replay.events, [])
     assert.deepEqual(replay.mutations, [])
-    const fault = execFileSync(process.execPath, [fileURLToPath(new URL('./fault-injection.mjs', import.meta.url))], {
-      env: { ...cleanEnv, OO_API_URL: origin, OO_ARTIFACT_ID: id }, encoding: 'utf8',
+    const { stdout: fault } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('./fault-injection.mjs', import.meta.url))], {
+      env: { ...cleanEnv, OO_API_URL: origin, OO_ARTIFACT_ID: id, OO_DRILL_AUTHORIZATION: authorization() }, encoding: 'utf8',
     })
     assert.equal(JSON.parse(fault).staleRevision, 409)
     const expected = artifact => upgraded ? { ...artifact, schemaVersion: version } : artifact
@@ -125,7 +152,7 @@ test('cold backup, migrate a copy, recover source, revision, asset, history and 
     assert.ok(reimported.payload.data.blocks.some(block => block.content?.text === text),
       'DOCX export must contain the saved edit')
   }
-  await withServer(upgrade, (request, origin) => check(request, origin, true))
+  await withServer(upgrade, (request, origin, authorization) => check(request, origin, authorization, true))
   await cp(backup, rollback, { recursive: true })
   await withServer(rollback, check, previousServer)
 })
@@ -144,9 +171,9 @@ test('directory refresh updates department grants and preserves independent role
     await rename(file + '.tmp', file)
   }
   await replace([...stable, entry('bob', 'design')])
-  await withServer(join(temp, 'data'), async (request, origin) => {
+  await withServer(join(temp, 'data'), async (request, origin, authorization) => {
     const send = (path, method, data) => request(path, {
-      method, headers: { 'x-oo-user': 'alice', 'content-type': 'application/json' }, body: JSON.stringify(data),
+      method, headers: { authorization: authorization('alice'), 'content-type': 'application/json' }, body: JSON.stringify(data),
     })
     const { id } = await (await send(apiPrefix, 'POST', { kind: 'document', title: '调岗测试' })).json()
     const path = apiPrefix + '/' + id
@@ -154,7 +181,7 @@ test('directory refresh updates department grants and preserves independent role
       organizationId: 'org', departmentId: 'design', expectedRole: 'none', role: 'editor',
     })
     const role = async () => {
-      const res = await fetch(origin + path + '/access', { headers: { 'x-oo-user': 'bob' }, signal: AbortSignal.timeout(5000) })
+      const res = await fetch(origin + path + '/access', { headers: { authorization: authorization('bob') }, signal: AbortSignal.timeout(5000) })
       if (res.status === 403) return 'none'
       assert.equal(res.status, 200)
       return (await res.json()).role
@@ -177,17 +204,17 @@ test('directory refresh updates department grants and preserves independent role
     await waitFor('editor')
     await replace(stable)
     await waitFor('viewer')
-    const current = await (await request(path + '/snapshot', { headers: { 'x-oo-user': 'alice' } })).json()
+    const current = await (await request(path + '/snapshot', { headers: { authorization: authorization('alice') } })).json()
     assert.equal(current.artifact.revision, 1)
-  }, bin('oo-server'), { OO_DIRECTORY_FILE: file, OO_DIRECTORY_REFRESH_SECONDS: '1', OO_TRUST_USER_HEADER: '1' })
+  }, bin('oo-server'), { OO_DIRECTORY_FILE: file, OO_DIRECTORY_REFRESH_SECONDS: '1' })
 })
 
-test('Studio v35 cutover rejects a live database and damaged snapshot, keeps a usable original', async t => {
+test('Studio v36 cutover rejects a live database and damaged snapshot, keeps a usable original', async t => {
   const temp = await mkdtemp(join(tmpdir(), 'studio-cutover-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
   const directory = join(temp, 'docs')
   const tool = fileURLToPath(new URL('./upgrade-studio-docs.py', import.meta.url))
-  const run = (...args) => execFileSync('python3', [tool, directory, '--bin-dir', bin(''), '--schema-version', '35', ...args], {
+  const run = (...args) => execFileSync('python3', [tool, directory, '--bin-dir', bin(''), '--schema-version', '36', ...args], {
     env: cleanEnv, stdio: 'pipe', encoding: 'utf8', timeout: 60000,
   })
   const probe = createServer()
@@ -196,16 +223,19 @@ test('Studio v35 cutover rejects a live database and damaged snapshot, keeps a u
   const port = String(probe.address().port)
   const apply = ['--port', port, '--apply']
   const busy = error => error.stderr?.includes('仍被占用')
+  const studio = { OO_STUDIO_SECRET: crypto.randomUUID() }
+  const headers = { authorization: 'Bearer ' + studio.OO_STUDIO_SECRET, 'x-studio-user': '11',
+    'x-studio-tenant': 'studio-drill', 'content-type': 'application/json' }
   const { id, initial } = await withServer(directory, async request => {
-    const { id } = await (await request(apiPrefix, {method:'POST',headers:{'content-type':'application/json'},
+    const { id } = await (await request(apiPrefix, {method:'POST',headers,
       body:JSON.stringify({kind:'document',title:'切换演练'})})).json()
-    const initial = await (await request(apiPrefix + '/' + id + '/snapshot')).json()
+    const initial = await (await request(apiPrefix + '/' + id + '/snapshot', {headers})).json()
     assert.match(run(), /仅演练/)
     assert.throws(() => run(...apply), busy)
     await new Promise(resolve => probe.close(resolve))
     assert.throws(() => run(...apply), busy)
     return { id, initial }
-  }, previousServer).finally(() => { if (probe.listening) probe.close() })
+  }, bin('oo-server'), studio).finally(() => { if (probe.listening) probe.close() })
   const file = (await readdir(directory, {recursive:true})).find(key =>
     key.startsWith('blobs/') && key.includes('/artifacts/') && key.endsWith('.json'))
   assert.ok(file)
@@ -222,15 +252,20 @@ test('Studio v35 cutover rejects a live database and damaged snapshot, keeps a u
   const metadata = join(temp, 'metadata')
   await mkdir(metadata)
   const verify33 = () => run('--bin-dir', metadata, '--schema-version', '33', '--verify', '--port', port)
-  await writeFile(join(metadata, 'BUILD.txt'), 'snapshot=35\n')
+  await writeFile(join(metadata, 'BUILD.txt'), 'snapshot=36\n')
   assert.throws(verify33, error => error.stderr?.includes('制品快照版本与目标版本不符'))
   await writeFile(join(metadata, 'BUILD.txt'), 'snapshot=33\n')
   assert.throws(verify33, error => error.stderr?.includes('非 v33 快照'))
-  const backup = (await readdir(temp)).find(name => name.startsWith('docs.before-v35-'))
+  await writeFile(join(metadata, 'BUILD.txt'), 'snapshot=35\n')
+  const verify35 = () => run('--bin-dir', metadata, '--schema-version', '35', '--verify', '--port', port)
+  assert.throws(verify35, error => error.stderr?.includes('非 v35 快照'))
+  await writeFile(join(metadata, 'BUILD.txt'), 'snapshot=35\nsnapshot=36\n')
+  assert.throws(verify35, error => error.stderr?.includes('制品快照版本与目标版本不符'))
+  const backup = (await readdir(temp)).find(name => name.startsWith('docs.before-v36-'))
   assert.ok(backup)
   assert.deepEqual(await readFile(join(temp,backup,file)),saved)
   const check = async (request, version) => {
-    const snapshot = await (await request(apiPrefix+'/'+id+'/snapshot')).json()
+    const snapshot = await (await request(apiPrefix+'/'+id+'/snapshot', {headers})).json()
     assert.deepEqual(snapshot.artifact, {...initial.artifact,schemaVersion:version})
   }
   // Rehearse the launcher in a disposable sibling layout, on the test port.
@@ -243,24 +278,27 @@ test('Studio v35 cutover rejects a live database and damaged snapshot, keeps a u
   const live = join(serviceData, 'docs')
   await cp(tool, join(sandbox, 'scripts/upgrade-studio-docs.py'))
   await rename(directory, live)
-  const candidate = join(sandbox, '.dev-data/docs-v35-p1-35')
+  const candidate = join(sandbox, '.dev-data/docs-v36-p1-01')
   await mkdir(candidate)
   await symlink(bin('oo-server'), join(candidate,'oo-server'))
-  await writeFile(join(candidate,'BUILD.txt'), 'snapshot=35\n')
+  await writeFile(join(candidate,'BUILD.txt'), 'snapshot=36\n')
   const launcher = join(sandbox, 'scripts/start.sh')
-  const shell = await readFile(new URL('./start-studio-docs-v35.sh', import.meta.url), 'utf8')
+  const shell = await readFile(new URL('./start-studio-docs-v36.sh', import.meta.url), 'utf8')
   await writeFile(launcher, shell.replace('127.0.0.1:18787', '127.0.0.1:' + port))
   assert.throws(() => execFileSync('sh',[launcher],{env:cleanEnv,stdio:'pipe'}), error => error.stderr?.includes('OO_STUDIO_SECRET'))
-  const env = {...cleanEnv, OO_STUDIO_SECRET:crypto.randomUUID()}
+  const env = {...cleanEnv, ...studio, OO_STUDIO_V36_DATA_DIR:live}
+  const bundle = ['--bundle', 'docs-v36-p1-01']
+  assert.throws(() => execFileSync('sh', [launcher, ...bundle], { env:{...cleanEnv,...studio}, stdio:'pipe' }),
+    error => error.status===2 && error.stderr.includes('OO_STUDIO_V36_DATA_DIR'))
   for (const invalid of [[],['--bundle','../other'],['--bundle','docs-v33-p1-26/..'],['--bundle'],['--bundle','docs-v33-p1-25'],['--bundle','docs-v35-p1-36']]) {
     assert.throws(() => execFileSync('sh',[launcher,...invalid],{env,stdio:'pipe',timeout:5000}),error=>error.status===2)
   }
-  const preflight = () => execFileSync('sh', [launcher, '--bundle', 'docs-v35-p1-35'], {
+  const preflight = () => execFileSync('sh', [launcher, '--bundle', 'docs-v36-p1-01'], {
     env, stdio:'pipe', timeout:5000,
   })
   await writeFile(join(candidate,'BUILD.txt'), 'snapshot=33\n')
   assert.throws(preflight, error => error.stderr?.includes('制品快照版本与目标版本不符'))
-  await writeFile(join(candidate,'BUILD.txt'), 'snapshot=35\n')
+  await writeFile(join(candidate,'BUILD.txt'), 'snapshot=36\n')
   const activeFile = join(live, file)
   const good = await readFile(activeFile)
   await rm(activeFile)
@@ -272,7 +310,7 @@ test('Studio v35 cutover rejects a live database and damaged snapshot, keeps a u
   assert.deepEqual(await readFile(activeFile), modified)
   await writeFile(activeFile, good)
   {
-    const child = spawn('sh',[launcher,'--bundle','docs-v35-p1-35'],{env,stdio:'ignore'})
+    const child = spawn('sh',[launcher,'--bundle','docs-v36-p1-01'],{env,stdio:'ignore'})
     const exited = once(child,'exit')
     try {
       await once(child,'spawn')
@@ -283,13 +321,19 @@ test('Studio v35 cutover rejects a live database and damaged snapshot, keeps a u
         await sleep(100)
       }
       assert.equal((await fetch(origin+'/api/artifacts')).status,401)
+      const url = origin + apiPrefix + '/' + id + '/snapshot'
+      const current = await fetch(url, {headers})
+      assert.equal(current.status, 200)
+      assert.deepEqual((await current.json()).artifact, initial.artifact)
+      const foreign = await fetch(url, {headers: {...headers, 'x-studio-tenant': 'other-drill'}})
+      assert.ok([403,404].includes(foreign.status))
     } finally {
       child.kill('SIGTERM')
       await exited
     }
   }
-  await withServer(live, request => check(request,35))
-  await withServer(join(temp,backup), request => check(request,initial.artifact.schemaVersion),previousServer)
+  await withServer(live, request => check(request,36),bin('oo-server'),studio)
+  await withServer(join(temp,backup), request => check(request,initial.artifact.schemaVersion),bin('oo-server'),studio)
 })
 
 test('Studio directory-only access stops streams and denies owners and direct collaborators after removal', async t => {
@@ -619,13 +663,13 @@ test('offline verification binds every original, revision, history pointer and a
     return { id, other, port: new URL(origin).port }
   })
   const run = (dir, ...args) =>
-    execFileSync('python3', [tool, dir, '--bin-dir', bin(''), '--port', port, '--schema-version', '35', ...args], {
+    execFileSync('python3', [tool, dir, '--bin-dir', bin(''), '--port', port, '--schema-version', '36', ...args], {
       env: cleanEnv,
       stdio: 'pipe',
       encoding: 'utf8',
       timeout: 30000,
     })
-  assert.match(run(original, '--verify'), /7 个 v35 快照/)
+  assert.match(run(original, '--verify'), /7 个 v36 快照/)
   const cases = [
     [
       'UPDATE artifacts SET source_key=(SELECT source_key FROM artifacts WHERE id=:other) WHERE id=:id',
@@ -645,6 +689,8 @@ test('offline verification binds every original, revision, history pointer and a
     ["DELETE FROM artifact_blob_integrity WHERE object_kind='snapshot' AND artifact_id=:id", /快照归属/],
     ['UPDATE artifact_snapshot_asset_indexes SET artifact_id=:other WHERE artifact_id=:id', /资源索引/],
     ['DELETE FROM _sqlx_migrations WHERE version=12', /数据库迁移/],
+    ['DELETE FROM _sqlx_migrations WHERE version=40', /数据库迁移 0040/],
+    ["UPDATE artifacts SET tenant_id='' WHERE id=:id", /未绑定租户/],
   ]
   for (const [index, [statement, reason]] of cases.entries())
     await t.test(reason.source, async () => {
@@ -707,7 +753,7 @@ test('offline verification binds every original, revision, history pointer and a
       assert.equal(meta.title, '处理中更新')
     })
   })
-  await t.test('early v35 edits need an independent, byte-identical backup', async () => {
+  await t.test('unregistered v36 edits need an independent, byte-identical backup', async () => {
     const copy = join(temp, 'early')
     await cp(original, copy, { recursive: true })
     execFileSync(
@@ -751,8 +797,8 @@ test('offline verification binds every original, revision, history pointer and a
       (err) => err.stderr.includes('快照归属'),
     )
     assert.match(run(copy, '--apply', ...args), /补齐 2 条/)
-    assert.match(run(copy, '--verify'), /7 个 v35 快照/)
-    const prior = (await readdir(temp)).find((name) => name.startsWith('early.before-v35-'))
+    assert.match(run(copy, '--verify'), /7 个 v36 快照/)
+    const prior = (await readdir(temp)).find((name) => name.startsWith('early.before-v36-'))
     assert.ok(prior)
     assert.throws(
       () => run(join(temp, prior), '--verify'),
@@ -764,5 +810,5 @@ test('offline verification binds every original, revision, history pointer and a
       assert.equal(snapshot.artifact.revision, 2)
     })
   })
-  assert.match(run(original, '--verify'), /7 个 v35 快照/)
+  assert.match(run(original, '--verify'), /7 个 v36 快照/)
 })

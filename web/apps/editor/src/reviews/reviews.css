@@ -11,40 +11,59 @@
 .artifact-reviews button:hover { background: var(--oo-color-surface-hover); }
 .artifact-reviews button[aria-pressed=true] { background: var(--oo-color-accent-soft); color: var(--oo-color-accent); font-weight: 600; }
 .artifact-reviews {
-  --review-edge: var(--oo-color-border);
+  --review-edge: var(--ab-border-subtle, var(--oo-color-border));
   position: absolute;
   z-index: 49;
   right: 14px;
   top: 14px;
-  width: min(324px, calc(100% - 28px));
+  width: min(336px, calc(100% - 28px));
   max-height: calc(100% - 90px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--review-edge);
-  border-radius: 14px;
-  background: var(--oo-color-surface-raised);
-  color: var(--oo-color-text);
-  box-shadow: var(--oo-shadow-popover);
+  padding: 20px;
+  border: 0;
+  border-radius: var(--ab-radius-xl, 16px);
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  box-shadow: var(--ab-shadow-popover, var(--oo-shadow-popover));
   user-select: text;
-  font: 13px/1.55 system-ui, sans-serif;
+  font: 13.5px/1.55 var(--oo-font-sans, system-ui, sans-serif);
   overflow: auto;
 }
 .artifact-reviews header, .artifact-reviews footer, .artifact-reviews__filter {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
-.artifact-reviews header strong { font-size: 15px; }
-.artifact-reviews header button:last-child { font-size: 22px; margin-left: auto; }
-.artifact-reviews footer { margin-top: 8px; }
+.artifact-reviews header strong { font-size: 15.5px; font-weight: 600; letter-spacing: -0.015em; }
+.artifact-reviews header button:last-child {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ab-radius-sm, 8px);
+  font-size: 20px;
+  line-height: 1;
+  color: var(--ab-text-muted, var(--oo-color-text-muted));
+}
+.artifact-reviews footer {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--review-edge);
+}
 .artifact-reviews .is-primary {
   margin-left: auto;
+  height: var(--ab-control-h, 36px);
+  padding: 0 16px;
+  border-radius: var(--ab-radius-md, 10px);
   background: var(--oo-color-accent-fill, var(--oo-color-accent));
   color: var(--oo-color-text-inverse);
-  padding-inline: 14px;
+  font-weight: 500;
 }
 .artifact-reviews .is-primary:hover:not(:disabled) {
   background: var(--oo-color-accent-hover);
@@ -53,20 +72,27 @@
 .artifact-reviews button:disabled { opacity: .5; cursor: default; }
 .artifact-reviews input, .artifact-reviews textarea {
   display: block;
-  padding: 8px 10px;
+  padding: 8px 12px;
   font: inherit;
-  border: 1px solid var(--review-edge);
-  border-radius: 8px;
+  font-size: 13.5px;
+  border: 1px solid var(--ab-input, var(--review-edge));
+  border-radius: var(--ab-radius-md, 10px);
   width: 100%;
   box-sizing: border-box;
-  background: var(--oo-color-surface);
-  color: var(--oo-color-text);
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  box-shadow: var(--ab-shadow-xs);
   resize: vertical;
+  transition: border-color var(--oo-motion-fast) var(--oo-motion-ease), box-shadow var(--oo-motion-fast) var(--oo-motion-ease);
+}
+.artifact-reviews input {
+  height: var(--ab-control-h, 36px);
+  padding: 0 12px;
 }
 .artifact-reviews textarea:focus, .artifact-reviews input:focus {
   outline: none;
-  border-color: var(--oo-color-border-focus);
-  box-shadow: var(--oo-focus-ring);
+  border-color: var(--ab-ring, var(--oo-color-border-focus));
+  box-shadow: var(--ab-ring-halo, var(--oo-focus-ring));
 }
 .artifact-reviews__scroll { overflow: auto; min-height: 48px; overscroll-behavior: contain; }
 .artifact-reviews .artifact-reviews__row, .artifact-reviews article {

@@ -12,6 +12,25 @@ open-office 是多 Artifact 平台。提交代码前请先阅读 `AGENTS.md`、`
 - 新能力要同步 Rust schema、typed protocol/TS parser、capability descriptor、测试和文档。
   在线路径不保留兼容双读/双写；旧数据只能走明确的离线迁移。
 
+## 更新共享界面包
+
+单独检出 Office 后，在 `web` 运行 `pnpm install --frozen-lockfile` 即可安装编辑器依赖。`web/vendor` 固定了 `@agentbuff/shell` 和 `@agentbuff/tokens` 的 Apache-2.0 运行时源码。pnpm 在工作区内链接两个包，Vite 直接编译 TypeScript 和 CSS。普通安装、测试和构建不需要相邻的 AgentBuff 仓库或预构建的 `dist`。
+
+只在升级共享界面时从完整工作区同步。以下命令从 Office 根目录开始，第二个参数指向含 `agentbuff-shell` 和 `agentbuff-tokens` 的目录。
+
+```bash
+cd web
+node scripts/sync-platform.mjs --update ../../packages
+node scripts/sync-platform.mjs --check ../../packages
+pnpm install --lockfile-only
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+`--check` 只比较文件。`--update` 会覆盖快照中的对应文件。先在共享包中完成修改，再同步并审阅源码、入口映射和锁文件的差异。若上游移除了文件，脚本会指出需要核对的路径。保留 Office 自己的选区授权和一次性 Studio 引用机制，复测主题切换、工作台、表格和跨产品跳转。
+
 ## 提交前检查
 
 ```bash

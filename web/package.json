@@ -25,6 +25,7 @@
     "browser:visual-smoke": "node scripts/visual-smoke.mjs",
     "test:docs-integration": "pnpm build:document-engine-wasm && cargo build --locked -p oo-server --example docs_test_transport && vitest run --config vitest.docs-integration.config.ts",
     "test:e2e": "pnpm build:wasm && playwright test",
+    "test:e2e:signed": "playwright test -c playwright.config.ts --workers=2 --retries=0 --timeout=60000 --project=chromium spreadsheet/locate.spec.ts spreadsheet/workbook.spec.ts spreadsheet/tenant-privacy.spec.ts spreadsheet/point-and-extend.spec.ts spreadsheet/roster-pointing.spec.ts spreadsheet/sort.spec.ts toolbar-workspace-share.spec.ts toolbar-workspace-security.spec.ts desktop-notice.spec.ts view-history.spec.ts document/review-presence.spec.ts toolbar-workspace-slide-locks.spec.ts toolbar-workspace-spaces.spec.ts document/body-mention.spec.ts protected-previews.spec.ts mindmap/routing.spec.ts",
     "test:e2e:sheets": "pnpm build:wasm && playwright test -c playwright.sheets.config.ts",
     "test:e2e:watermark": "pnpm build:wasm && playwright test -c playwright.enforced.config.ts",
     "test:e2e:p1": "pnpm build:wasm && node scripts/p1-regression.mjs",

@@ -1,9 +1,9 @@
 import { startFileDownload } from "../interaction/fileDownload.js";
-import { AskAgentButton } from "@agentbuff/shell";
-import { authFetch, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
 import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { OfficeAgentButton } from "../chrome/OfficeAgentButton.js";
+import { authFetch, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
 import { useStudioSession } from "../hooks/useStudioSession.js";
-import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import { buildOfficeAgentContext } from "../runtime/agentContext.js";
 import type { StudioConnection } from "../studioBridge.js";
 import {PdfReader} from "../pdf/PdfReader.js";
 import {diagramFrame} from "@open-office/schema/artifact";
@@ -190,6 +190,7 @@ type DragGesture =
  */
 export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, role = "owner", onAccessChange, previewKey }: WhiteboardStudioProps) {
   const auth = useOptionalAuth();
+  const [askedStudio, setAskedStudio] = useState(0);
   const { theme } = useThemeRuntime();
   const darkTheme = theme.includes("dark");
   const softTheme = theme === "office-soft";
@@ -1911,10 +1912,10 @@ export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, ro
     editing: Boolean(editingId),
   });
 
-  const agentProposals = useOfficeAgentProposals(id, "whiteboard", (proposal) => {
-    setNotice(`已采纳 Studio 建议：${proposal.title}`);
-  });
-
+  const studioBlocked = editingId || saving || state.offline || state.pendingCount || state.conflicts || state.loading ? "请先完成当前编辑并同步文件" : null;
+  const locateStudioText = (target: string) => {
+    zoomToElement(target);
+  };
   const buildWhiteboardAgentContext = useCallback(() => {
     const selectedElements = (model?.elements ?? []).filter((el) => selectedIds.includes(el.id));
     const primary = selectedElements[0] ?? model?.elements[0] ?? null;
@@ -1925,7 +1926,7 @@ export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, ro
         const kindName = el.typeId.replace(/^whiteboard\./, "");
         return text ? `[${kindName}] ${text}` : `[${kindName}] ${el.id}`;
       });
-    const selectionText = summaryLines.join("\n").slice(0, 1200) || undefined;
+    const selectionText = summaryLines.join("\n") || undefined;
     return buildOfficeAgentContext({
       tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
       format: "whiteboard",
@@ -1936,6 +1937,7 @@ export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, ro
       prompt: `请基于白板「${docTitle || "未命名白板"}」中选中的图形/便签协助整理或延展方案：`,
       metadata: {
         objectId: primary?.id,
+        objectType: primary && !isLocked(primary) ? primary.typeId : undefined,
         selectedIds,
         elementCount: model?.elements.length ?? 0,
         revision,
@@ -2136,12 +2138,7 @@ export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, ro
             </button>
 
             {!studio && (
-              <AskAgentButton
-                size="sm"
-                variant="subtle"
-                label="问 Studio"
-                context={buildWhiteboardAgentContext}
-              />
+              <OfficeAgentButton context={buildWhiteboardAgentContext} disabled={!!studioBlocked} onPrepared={() => setAskedStudio(Date.now())} />
             )}
 
             <ThemeSwitcher compact />
@@ -2162,11 +2159,16 @@ export function WhiteboardStudio({ studio, id, title, onBack, onOpenArtifact, ro
             {!studio && <EditorAccountBadge />}
           </div>
         </header>
-        <AgentProposalBanner
-          proposals={agentProposals.proposals}
-          onAccept={agentProposals.accept}
-          onReject={agentProposals.reject}
-        />
+        {!studio && !previewKey && auth?.actor?.apps.includes("studio") && <AgentProposalBanner
+          key={JSON.stringify([id, auth.actor.tenantId, auth.actor.userId])}
+          artifactId={id} revision={revision} askedAt={askedStudio} blocked={studioBlocked}
+          textReview={{ format: "whiteboard", locate: locateStudioText }}
+          onSaved={async target => {
+            await session.refresh();
+            locateStudioText(target);
+            setNotice("Studio 的文字修改已保存，可撤销");
+          }}
+        />}
 
       {sharing && <DocumentSharePanel id={id}
           revision={editingId || saving || state.offline || state.pendingCount || state.conflicts ? null : revision} role={role} kind="白板" onClose={() => setSharing(false)} />}

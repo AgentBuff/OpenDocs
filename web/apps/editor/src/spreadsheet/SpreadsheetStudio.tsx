@@ -1,5 +1,7 @@
 import { useFormulaTrace } from "./formulaTrace.js";
 import { FormulaTracePanel } from "./FormulaTracePanel.js";
+import { workbookLocation } from "./workbookLocation.js";
+import { specialSelection } from "./specialSelection.js";
 import { visibleNames } from "./namedRanges.js";
 import { NameBox, NameManager, type NamesProps } from "./SpreadsheetNames.js";
 import { CellHistoryDialog } from "./CellHistoryDialog.js";
@@ -20,7 +22,7 @@ import { collectCollapsedOutlineIndices, hasMatchingOutlineGroup, validateNewOut
 import { DATE_FORMAT, temporalFormat, fieldsFor, validationHint, temporalEditText, listType, rulesAt, validationKind, type ValidationFields } from "./spreadsheetValidation.js";
 import { SpreadsheetPrint, usePrintShortcut } from "./SpreadsheetPrint.js";
 import type { PrintSource } from "./spreadsheetPrintData.js";
-import { movedRosterDraft, type RosterDraft } from "./movedRosterDraft.js";
+import { movedRosterDraft, reconnectedDraft, type RosterDraft } from "./movedRosterDraft.js";
 import { loadArtifactEngine } from "@open-office/artifact-engine";
 import { PasteSpecialDialog, type SpecialOptions } from "./PasteSpecialDialog.js";
 import { clipboardTable, formulaContents, linkClipboard, pasteTranslation, repeatClipboard, pastedWidths, pasteValues, readSheetClipboard, writeSheetClipboard,
@@ -39,11 +41,12 @@ import { useGridNavigation } from "./useGridNavigation.js";
 import { useFormulaPointing } from "./useFormulaPointing.js";
 import { DEFAULT_ROWS, MAX_ROWS, MAX_COLUMNS } from "./sheetDimensions.js";
 import { startFileDownload } from "../interaction/fileDownload.js";
-import { AskAgentButton } from "@agentbuff/shell";
+import { SheetAgentButton } from "./SheetAgentButton.js";
 import { authFetch, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
+import { studioCells } from "./studioCells.js";
 import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
 import { useStudioSession } from "../hooks/useStudioSession.js";
-import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import { buildOfficeAgentContext } from "../runtime/agentContext.js";
 import type { StudioConnection } from "../studioBridge.js";
 import { SpreadsheetImportReport } from "./SpreadsheetImportReport.js";
 import { ImportRangeDialog } from "./ImportRangeDialog.js";
@@ -175,6 +178,7 @@ import {
   mergeWrap,
   renameSheetCommand,
   rangeRef as namedRangeLabel,
+  parseRangeRef,
   editNamedRangeCommand,
   setCalculationModeCommand,
   setRowDimensionsCommand, setColumnDimensionsCommand,
@@ -254,13 +258,14 @@ function inferUsedRange(cells: readonly CellModel[], media: SheetModel["metadata
   return { startRow: minR, endRow: maxR, startColumn: minC, endColumn: maxC };
 }
 
-export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, onOpenArtifact, policy, rosterDraft }: Props) {
+export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack: back, onOpenArtifact: openArtifact, policy, rosterDraft }: Props) {
   const auth = useOptionalAuth();
+  const [askedStudio, setAskedStudio] = useState(0);
   const [showImportReport, setShowImportReport] = useState(true);
   const warnings = policy ? undefined : importWarnings;
   const { theme, themeLabel, toggleTheme } = useThemeRuntime();
   const darkTheme = theme.includes("dark");
-  const session = useSpreadsheetSession(id, Boolean(policy), JSON.stringify(policy ?? {}), policy?.version);
+  const session = useSpreadsheetSession(id, Boolean(policy), JSON.stringify(policy ?? {}), policy?.version, policy?.cellWriteMode === "ss-cell-v1");
   useArtifactVisit(id, !studio && !!session.model);
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
   const [panel, setPanel] = useState<"share" | "protect" | null>(null);
@@ -295,6 +300,11 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
   const protection = policy ?? ownerProtection;
   const resultSheet = Boolean(activeSheetId && protection?.collectionSheetId === activeSheetId);
   const hasPrivacy = Boolean(protection?.privateColumns?.length);
+  useLayoutEffect(() => {
+    if (!policy && (hasPrivacy || ownerProtection?.rules.length || ownerProtection?.collectionSheetId)) {
+      session.offlineSession.restrictSheetCopies();
+    }
+  }, [policy, hasPrivacy, ownerProtection, session.offlineSession]);
   const rowPrivacy = protection?.privateColumns?.find(c => c.sheetId === activeSheetId && c.wholeRow);
   const privateColumns = useMemo(() => protection?.privateColumns?.filter(c => c.sheetId === activeSheetId).map(c => c.column), [protection, activeSheetId]);
   const protectedWorkbook = hasPrivacy || Boolean(policy?.rules.length);
@@ -331,11 +341,16 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
   const [extraRanges, setExtraRanges] = useState<GridRange[]>([]);
   // Point-and-click adds the active area last. Automatic selections start
   // at the first match and keep their remaining areas in reading order.
-  const [located,setLocated]=useState<{matches:GridRange[]; index:number; extras:GridRange[]}>();
+  const [located,setLocated]=useState<{sheetId:string; matches:GridRange[]; index:number; extras:GridRange[]}>();
   useLayoutEffect(()=>{
     setLocated(undefined);
     setExtraRanges([]);
-  },[id,activeSheetId,policy?.version,protection?.version]);
+  },[id,policy?.version,protection?.version]);
+  useLayoutEffect(()=>{
+    if (located?.sheetId===activeSheetId && located.extras===extraRanges) return;
+    setLocated(undefined);
+    setExtraRanges([]);
+  },[activeSheetId]);
   const setSelection = useCallback((value: React.SetStateAction<CellSelection | null>) => {
     setExtraRanges([]);
     setPrimarySelection(value);
@@ -369,14 +384,41 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
   // Capture the edit baseline before the first keystroke. An untouched
   // double-click must never submit the old value after a remote update.
   const pristineGridBaseline = useRef<string | null>(null);
-  const inputDraft = useSpreadsheetInputDraft(id, session.offlineState.ownerId, session.fullModel, !policy && !loading && Boolean(session.fullModel));
-  const [movedDraft, setMovedDraft] = useState(() => movedRosterDraft(rosterDraft?.current ?? null, id, policy));
+  const inputDraft = useSpreadsheetInputDraft(id, session.offlineState.ownerId, session.fullModel, !policy && !loading && Boolean(session.fullModel), session.offlineSession.readState);
+  const { confirmLeave } = inputDraft;
+  const onBack = useCallback(() => { if (confirmLeave()) back(); }, [back, confirmLeave]);
+  const onOpenArtifact = useMemo(() => openArtifact && ((...args: Parameters<typeof openArtifact>) => {
+    if (confirmLeave()) openArtifact(...args);
+  }), [openArtifact, confirmLeave]);
+  const principal = auth?.actor && JSON.stringify([auth.actor.tenantId, auth.actor.userId]);
+  const [movedDraft, setMovedDraft] = useState(() => {
+    const saved = rosterDraft?.current;
+    if (!saved || !principal || saved.principal !== principal) return;
+    return reconnectedDraft(saved, id, principal, policy) ?? movedRosterDraft(saved, id, policy);
+  });
+  // A peer can claim an empty row without a protection version bump.
+  // Unmounting the grid cell alone leaves its formula bar and draft alive.
+  useLayoutEffect(() => {
+    if (!policy) return;
+    const lost = (sheet: string, cell: CellCoordinate) => cellAccess(policy, sheet, cell.row, cell.column) !== "edit";
+    if (movedDraft && lost(movedDraft.sheetId, movedDraft.cell)) setMovedDraft(undefined);
+    const target = formulaDraft ?? inputDraft.draft;
+    if (!(target && lost(target.sheetId, target.cell)) && !(editing && activeSheetId && lost(activeSheetId, editing))) return;
+    formulaDraftRef.current = null;
+    pristineGridBaseline.current = null;
+    setFormulaDraft(null);
+    setEditing(null);
+    setEditingInitial(null);
+    setEditingValue("");
+    setBarFocused(false);
+    inputDraft.clear();
+  }, [policy, activeSheetId, editing, formulaDraft, movedDraft, inputDraft.draft, inputDraft.clear]);
   useLayoutEffect(() => {
     if (!rosterDraft) return;
     const draft = inputDraft.draft ?? movedDraft;
-    rosterDraft.current = draft && policy && !saving && policy.privateColumns?.some(c => c.sheetId === draft.sheetId && c.assignedRows)
-      ? { id, policy, draft } : null;
-  }, [rosterDraft, policy, id, inputDraft.draft, movedDraft, saving]);
+    rosterDraft.current = draft && principal && policy && !saving && draft.value !== draft.baseline
+      ? { id, policy, draft, principal } : null;
+  }, [rosterDraft, policy, id, principal, inputDraft.draft, movedDraft, saving]);
   useEffect(() => {
     const draft = inputDraft.restored;
     if (!draft) return;
@@ -585,6 +627,18 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
     return access === "edit" && (resultSheet || spillCells.has(row+":"+column) || pivotAt(pivots, row, column)) ? "view" : access;
   }, [policy, activeSheetId, pivots, resultSheet, spillCells]);
   const permission = accessAt(focusedCell.row, focusedCell.column);
+  // Remember a cursor, never a draft or a bulk write selection. Formula
+  // previews leave activeSheetId on the destination and must not move the
+  // cursor remembered for the sheet supplying the reference.
+  const sheetCursors = useRef(new Map<string, CellCoordinate>());
+  useLayoutEffect(() => {
+    sheetCursors.current.clear();
+  }, [id, principal, policy?.version, protection?.version]);
+  useLayoutEffect(() => {
+    if (!activeSheetId || sheet?.id !== activeSheetId) return;
+    if (permission === "hidden") sheetCursors.current.delete(activeSheetId);
+    else sheetCursors.current.set(activeSheetId, focusedCell);
+  }, [activeSheetId, sheet?.id, focusedCell, permission]);
   const reviewCell = contextMenu?.cell ?? focusedCell;
   const mediaPicker = useMediaPicker(id, session, setMenuNotice, () => setShowFloatingImages(true));
   const canManageMedia = !editing && availableCapabilities.has("spreadsheet.upsertMedia")
@@ -599,13 +653,14 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
   // a contiguous source range to write commands. Copy uses display slots.
   // Reinterpreting a visual block in natural order could select thousands
   // of intervening source rows when the order is removed or replaced.
-  const priorSort=useRef(personalSort);
+  const priorSort=useRef({activeSheetId,personalSort});
   useLayoutEffect(()=>{
-    if (priorSort.current===personalSort) return;
-    priorSort.current=personalSort;
+    const prior=priorSort.current;
+    priorSort.current={activeSheetId,personalSort};
+    if (prior.activeSheetId!==activeSheetId || prior.personalSort===personalSort) return;
     if (extraRanges.length || (sourceRange && sourceRange.startRow!==sourceRange.endRow))
       setSelection({kind:"cells",anchor:focusedCell,focus:focusedCell});
-  },[personalSort,sourceRange,focusedCell,extraRanges,setSelection]);
+  },[activeSheetId,personalSort,sourceRange,focusedCell,extraRanges,setSelection]);
   const sortedBlock=!!personalSort && !!sourceRange && sourceRange.startRow!==sourceRange.endRow;
   const range=sortedBlock ? null : sourceRange;
   const copyBlock=sortedBlock && sourceRange ? (selection?.kind==="column" || selection?.kind==="all" ?
@@ -688,6 +743,30 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
       return;
     }
     locateRange(sheetId,{...area,endRow:Math.min(area.endRow,rows-1),endColumn:Math.min(area.endColumn,columns-1)});
+  };
+  const applyLocation=(sheetId:string,matches:GridRange[])=>{
+    const [first,...extras]=matches;
+    const anchor={row:first.startRow,column:first.startColumn};
+    // A sheet switch remounts the viewport. Wait for the destination grid.
+    returnToGrid.current=document.activeElement?.closest(".ss") ?? null;
+    dismissSmart(sheetId);
+    setActiveSheetId(sheetId);
+    setLocated({sheetId,matches,index:0,extras});
+    setExtraRanges(extras);
+    setPrimarySelection({kind:"cells",anchor,focus:{row:first.endRow,column:first.endColumn}});
+    setActiveCell(anchor);
+    setSearchDestination(anchor);
+  };
+  const goToAddress=async (text:string,signal:AbortSignal)=>{
+    if (!session.fullModel || !activeSheetId || partialView) throw Error("暂时无法定位。");
+    const {sheet:target,address}=workbookLocation(session.fullModel,activeSheetId,text,true);
+    const result=await specialSelection({
+      sheet:target,revision,project:projectWindow,bounds:session.boundsFor(target.id),focus:focusedCell,selection:[],
+      personal:filterView.personal.get(target.id)?.spec,policy,
+    },{kind:"address",scope:"custom",address,editable:false,types:[],same:false},signal);
+    signal.throwIfAborted();
+    if (!result.areas.length) throw Error("未找到符合条件的可见单元格。");
+    applyLocation(target.id,result.areas);
   };
   const nameTools: NamesProps | undefined = model && activeSheetId && !partialView && !editing && !formulaDraft ? {
     book: model, sheetId: activeSheetId,
@@ -1095,7 +1174,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
     returnToGrid.current = null;
     if (!editing && scope?.isConnected && document.activeElement === document.body)
       scope.querySelector<HTMLElement>(".ss-grid__viewport")?.focus({preventScroll:true});
-  }, [editing]);
+  }, [editing,located]);
 
   const commitEdit = useCallback(async (text: string, batch = false, focusScope?: HTMLElement) => {
     if (!editing || !activeSheetId || cellCommitInFlight.current || formulaDraftRef.current) return;
@@ -1155,7 +1234,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
   const pointing = useFormulaPointing(editing ? editingValue : formulaDraft?.value ?? (barFocused ? activeFormula : undefined),
     editing ? updateGridDraft : updateFormula, sheet, editing ?? formulaDraft?.cell ?? focusedCell,
     navigation.travel,
-    area => rangeVisible(policy, referenceSheet?.id ?? activeSheetId ?? "", area), referenceSheet);
+    area => rangeVisible(policy, referenceSheet?.id ?? activeSheetId ?? "", area), referenceSheet, setMenuNotice);
   const pointingTab = useRef<string | null>(null);
 
   function continueInFormulaBar(referenceSheetId?: string) {
@@ -1226,7 +1305,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
         const area=matches[index], next=navigation.entry(area,byRow,reverse);
         if (!next) continue;
         const extras=matches.filter((_,i)=>i!==index);
-        setLocated({matches,index,extras});
+        setLocated({sheetId:multi.sheetId,matches,index,extras});
         setExtraRanges(extras);
         setPrimarySelection({kind:"cells",anchor:{row:area.startRow,column:area.startColumn},
           focus:{row:area.endRow,column:area.endColumn},active:next});
@@ -1245,9 +1324,46 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
     else setSelection({kind:"cells",anchor:next,focus:next});
   },[copyBlock,range,extraRanges,selection,navigation,focusedCell,setSelection,currentLocation,personalSort]);
 
+  function selectSheetTab(id: string) {
+    dismissSmart(undefined);
+    const saved = sheetCursors.current.get(id);
+    const target = model?.sheets.find(item => item.id === id);
+    let cell = { row: 0, column: 0 };
+    if (saved && target) {
+      const limit = session.boundsFor(id);
+      const anchor = mergedAnchor(saved, target.metadata.mergedRanges);
+      if (anchor.row < limit.rows && anchor.column < limit.columns &&
+          cellAccess(policy, id, anchor.row, anchor.column) !== "hidden") cell = { ...anchor };
+    }
+    setSelection({ kind: "cells", anchor: cell, focus: cell });
+    setActiveCell(cell);
+    setSearchDestination(cell);
+    setEditing(null);
+    setActiveSheetId(id);
+  }
+
   const handleFormulaKeys = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (cellMentions.keyDown(event)) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+        (event.key === "PageUp" || event.key === "PageDown") && model && sheet && activeSheetId) {
+      const input = event.target === gridEditor.current || event.target === formulaInputRef.current;
+      const grid = event.target instanceof HTMLElement && event.target.matches(".ss-grid__viewport");
+      if (!input && !grid) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const index = model.sheets.findIndex(item => item.id === (referenceSheet?.id ?? activeSheetId));
+      const next = model.sheets[index + (event.key === "PageUp" ? -1 : 1)];
+      if (index < 0 || !next || inputDraft.conflicted || creatingSheet) return;
+      if (input) {
+        if (inputBlocked || !pointing.prepareSheet(event.currentTarget, formulaInputRef.current)) return;
+        pointingTab.current = null;
+        continueInFormulaBar(next.id);
+      } else if (!editing && !formulaDraft) {
+        selectSheetTab(next.id);
+      }
+      return;
+    }
     const stamp=timestampKey(event);
     const field=event.target;
     if (stamp && field instanceof HTMLInputElement && !field.readOnly &&
@@ -1880,7 +1996,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
       event.preventDefault();
       const state = session.offlineSession.readState();
       setMenuNotice(state.conflicts ? "请先处理保存冲突" : state.saving ? "正在保存…"
-        : state.pendingCount ? `${state.pendingCount} 项待同步` : state.offline ? "正在查看离线副本" : "所有更改已自动实时同步");
+        : state.pendingCount ? `${state.pendingCount} 项待同步` : state.offline ? (state.memoryOnly ? "断网后仅在当前页面保留更改" : "正在查看离线副本") : "所有更改已自动实时同步");
       return;
     }
     if (mod && event.key === "/") {
@@ -3162,7 +3278,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
   const syncNotice = conflicts ? "待处理保存冲突"
     : saving ? "正在保存…"
     : pendingCount ? `${offline ? "离线 · " : ""}${pendingCount} 项待同步`
-    : offline ? "离线副本"
+    : offline ? (session.offlineState.memoryOnly ? "离线 · 仅当前页面" : "离线副本")
     : committedSnapshot?.artifact.revision !== revision ? "等待同步" : null;
   const SyncIcon = syncNotice ? ClockIcon : CheckCircleIcon;
   const canManagePrivacy = !policy && !saving && !editing && !session.offlineState.offline && !session.offlineState.pendingCount && !session.offlineState.conflicts;
@@ -3202,8 +3318,18 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
 
   useEffect(() => {
     if (!model) return;
-    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const fragment = window.location.hash.slice(1);
+    const hash = new URLSearchParams(fragment);
     const linkedSheet = hash.get("sheet");
+    const address = hash.get("range") ?? (fragment.includes("=") ? "" : fragment.replace(/%3a/ig, ":"));
+    if (/^[a-z]{1,3}[1-9]\d{0,6}(:[a-z]{1,3}[1-9]\d{0,6})?$/i.test(address)) {
+      const target = linkedSheet ?? activeSheetId ?? model.sheets[0]?.id;
+      if (!target || !model.sheets.some(s => s.id === target)) return;
+      const area = parseRangeRef(address.toUpperCase());
+      const bounds = session.boundsFor(target);
+      if (area.endRow < bounds.rows && area.endColumn < bounds.columns) locateRange(target, area);
+      return;
+    }
     const rows = hash.get("rows")?.match(/^(\d+):(\d+)$/);
     if (!rows || !model.sheets.some((s) => s.id === linkedSheet)) return;
     const first = Number(rows[1]);
@@ -3281,11 +3407,9 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
 
   useStudioSession(studio, session.offlineSession, {
     ready: Boolean(model && !loading),
-    editing: Boolean(editing),
-  });
-
-  const agentProposals = useOfficeAgentProposals(id, "sheet", (proposal) => {
-    setMenuNotice(`已采纳 Studio 建议：${proposal.title}`);
+    // The formula bar commits on a delayed blur, including cross-sheet
+    // picking after the inline editor has already been unmounted.
+    editing: Boolean(editing || formulaDraft || inputDraft.conflicted),
   });
 
   const buildSheetAgentContext = useCallback(() => {
@@ -3296,23 +3420,11 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
       endColumn: focusedCell.column,
     };
     const a1Range = namedRangeLabel(activeRange);
-    const cellLines: string[] = [];
-    const maxRows = Math.min(activeRange.endRow, activeRange.startRow + 15);
-    const maxCols = Math.min(activeRange.endColumn, activeRange.startColumn + 10);
-    const activeCells = sheet?.cells ?? [];
-    const byCoord = new Map(activeCells.map((c) => [`${c.row}:${c.column}`, c]));
-    for (let r = activeRange.startRow; r <= maxRows; r++) {
-      const rowValues: string[] = [];
-      let nonEmpty = false;
-      for (let c = activeRange.startColumn; c <= maxCols; c++) {
-        const cell = byCoord.get(`${r}:${c}`);
-        const text = cell?.formula ? `=${cell.formula}` : cell?.value != null ? String(cell.value) : "";
-        if (text) nonEmpty = true;
-        rowValues.push(text);
-      }
-      if (nonEmpty) cellLines.push(rowValues.join("\t"));
-    }
-    const selectionText = cellLines.join("\n").slice(0, 1200) || undefined;
+    const hidden = collectCollapsedOutlineIndices(sheet?.metadata.rowGroups);
+    for (const item of sheet?.metadata.rowLayout ?? []) if (item.hidden) hidden.add(item.row);
+    const { selectionText, reviewCells, partialSelection } = studioCells(activeRange, findCell,
+      (row, column) => hidden.has(row) || filterView.rows.has(row) || obscured.has(column) ||
+        accessAt(row, column) === "hidden");
     return buildOfficeAgentContext({
       tenant: auth?.actor?.tenantCode ?? auth?.actor?.tenantId,
       format: "sheet",
@@ -3324,11 +3436,11 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
       metadata: {
         sheetId: activeSheetId,
         sheetName: sheet?.name,
-        range: a1Range,
+        range: a1Range, reviewCells, partialSelection,
         revision,
       },
     });
-  }, [activeSheetId, auth?.actor?.tenantCode, auth?.actor?.tenantId, docTitle, focusedCell.column, focusedCell.row, id, range, revision, sheet]);
+  }, [activeSheetId, auth?.actor?.tenantCode, auth?.actor?.tenantId, docTitle, focusedCell.column, focusedCell.row, id, range, revision, sheet, findCell, filterView.rows, obscured, accessAt]);
 
   if (loading || !capabilitiesLoaded) return <MainShell onBack={onBack} title={docTitle}><p className="ss-status">正在加载表格…</p></MainShell>;
   if (!model) return <MainShell onBack={onBack} title={docTitle}><p className="ss-status">{error ?? "无法加载表格。"}</p></MainShell>;
@@ -3354,6 +3466,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
         <span className={`ss__status${syncNotice ? " is-saving" : ""}`} aria-live="polite">
           <SyncIcon className="editor__status-icon" />
           <span>{creatingSheet ? "正在创建工作表…" : syncNotice ?? `已同步 · revision ${revision}`}</span>
+          {session.offlineState.memoryOnly && <span title="未同步的更改只保留在当前页面，请在关闭或退出登录前完成同步。">不保存离线副本</span>}
         </span>
         {warnings?.length && !showImportReport ? (
           <span className="ss-import-entry">
@@ -3363,7 +3476,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
           </span>
         ) : null}
         {movedDraft && session.fullModel && !editing && !formulaDraft && <span className="ss-filter-view" role="status">
-          行列已调整
+          {"reconnected" in movedDraft ? "已重连，有未提交的输入" : "行列已调整"}
           <button type="button" disabled={saving} onClick={() => {
             const {sheetId, cell, value, baseline} = movedDraft;
             if (!session.fullModel?.sheets.some(s => s.id === sheetId) ||
@@ -3516,12 +3629,10 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
             <ChartBarIcon />
           </button>
           {!studio && (
-            <AskAgentButton
-              size="sm"
-              variant="subtle"
-              label="问 Studio"
-              context={buildSheetAgentContext}
-            />
+            <SheetAgentButton context={buildSheetAgentContext} sheetId={activeSheetId ?? ""} notice={setMenuNotice}
+              scope={JSON.stringify([id, principal, policy?.version, protection?.version, revision])}
+              allowSources={!!activeSheetId && model.sheets.length > 1 && !hasPrivacy && !partialView && !filterView.stale && !personalSort}
+              disabled={!reviewsSynced || !!syncNotice || !!editing || !!formulaDraft} onPrepared={() => setAskedStudio(Date.now())} />
           )}
           <ThemeSwitcher compact />
           <button type="button" className="editor__topbar-icon-btn" onClick={() => void session.refresh()} aria-label="刷新" title="刷新同步">
@@ -3535,11 +3646,16 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
           {!studio && <EditorAccountBadge />}
         </div>
       </header>
-      <AgentProposalBanner
-        proposals={agentProposals.proposals}
-        onAccept={agentProposals.accept}
-        onReject={agentProposals.reject}
-      />
+      {auth?.actor?.apps.includes("studio") && <AgentProposalBanner
+        key={JSON.stringify([id, auth.actor.tenantId, auth.actor.userId, protection?.version])}
+        artifactId={id} revision={revision} askedAt={askedStudio}
+        blocked={syncNotice ?? (editing || formulaDraft ? "请先完成当前编辑" : null)}
+        locateCell={(sheetId, address) => locateRange(sheetId, parseRangeRef(address))}
+        onSaved={async (cell) => {
+          await session.refresh();
+          setMenuNotice(`已保存 Studio 对 ${cell} 的修改`);
+        }}
+      />}
 
       {/* A persistent sync card must not cover File, chart controls or the formula bar. */}
       <FloatingNoticeStack aboveStatusBar={!policy && !!(offline || conflicts?.length ||
@@ -3567,7 +3683,15 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
             actions={
               <>
                 <button type="button" className="oo-notify-btn--primary" disabled={inputDraft.missingSheet} onMouseDown={event => event.preventDefault()} onClick={resumeConflictedInput}>保留输入并继续</button>
-                <button type="button" onClick={() => { inputDraft.clear(); formulaDraftRef.current = null; setFormulaDraft(null); setEditing(null); }}>采用当前单元格</button>
+                <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
+                  // Keep focus in the editor until the choice is applied. A blur
+                  // would try to submit the conflicted draft during the click.
+                  inputDraft.clear();
+                  formulaDraftRef.current = null;
+                  setFormulaDraft(null);
+                  setEditing(null);
+                  if (policy && session.offlineState.error) void session.refresh();
+                }}>采用当前单元格</button>
               </>
             }
           >
@@ -3815,7 +3939,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
           <button type="button" className="ss-btn ss-btn--sm" disabled={!openPivot || saving} onClick={openPivot}>编辑透视表</button>
         </div> : permission !== "edit" && <span className="ss__permission">{permission === "hidden" ? "受保护 · 不可查看" : spillAnchor ? "展开结果 · 请编辑 " + cellRef(spillAnchor.row,spillAnchor.column) : "受保护 · 只读"}</span>}
         {referenceSheet && <span className="ss__reference-destination" title={sheet?.name}>写入 {sheet?.name}</span>}
-        {nameTools ? <NameBox key={sheetContextKey} {...nameTools} bounds={bounds} label={activeLabel} manage={() => setNamesOpen(true)} /> :
+        {nameTools ? <NameBox key={sheetContextKey} {...nameTools} goTo={goToAddress} label={activeLabel} manage={() => setNamesOpen(true)} /> :
           <span className="ss__formula-cell">{formulaDraft ? cellRef(formulaDraft.cell.row, formulaDraft.cell.column) : activeLabel}</span>}
         <button
           type="button"
@@ -4028,16 +4152,8 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
       )}
       {find.tab && session.fullModel && activeSheetId && (
         <SpreadsheetFindPanel
-          locator={{bounds,snapshot:session.offlineState.snapshot ?? undefined,focus:focusedCell,apply:matches=>{
-            const [first,...extras]=matches;
-            const anchor={row:first.startRow,column:first.startColumn};
-            dismissSmart(activeSheetId);
-            setLocated({matches,index:0,extras});
-            setExtraRanges(extras);
-            setPrimarySelection({kind:"cells",anchor,focus:{row:first.endRow,column:first.endColumn}});
-            setActiveCell(anchor);
-            setSearchDestination(anchor);
-          }}}
+          locator={{bounds,boundsFor:session.boundsFor,snapshot:session.offlineState.snapshot ?? undefined,
+            focus:focusedCell,apply:applyLocation}}
           sample={permission!=="hidden" && !filterView.rows.has(focusedCell.row) && !obscured.has(focusedCell.column) ? focusedCell : undefined}
           canFormat={availableCapabilities.has("spreadsheet.formatRange")}
           tab={find.tab} open={find.open} highlight={find.highlight} onClose={find.onClose}
@@ -4608,6 +4724,9 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
               <button className="ss__status-btn" type="button" onClick={() => setExtraRanges([])}>取消多选</button>
             </div>
           )}
+          {pointing.formula && (editing || barFocused) && (
+            <span>{pointing.textMode ? "方向键移动光标 · F2 切换至引用" : "F2 切换至光标编辑"}</span>
+          )}
           <span>单元格 {activeLabel}</span>
           {rangeLabel && <span>选区 {rangeLabel}</span>}
           {model.metadata.calculationMode === "manual" && (
@@ -4666,11 +4785,7 @@ export function SpreadsheetStudio({ studio, id, title, importWarnings, onBack, o
             }}
             onClick={() => {
               if (pointingTab.current === sheetItem.id) return;
-              dismissSmart(undefined);
-              setSelection({ kind: "cells", anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } });
-              setActiveCell({ row: 0, column: 0 });
-              setEditing(null);
-              setActiveSheetId(sheetItem.id);
+              selectSheetTab(sheetItem.id);
             }}
             onContextMenu={(event) => {
               event.preventDefault();

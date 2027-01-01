@@ -3,6 +3,7 @@
 //! 当前提供统一 Artifact 的导入、列表、snapshot/revision、事务与导出边界。
 //! 各 Artifact engine 通过同一资源层接入，尚未实现的命令能力会返回稳定的能力错误。
 
+mod agent_context;
 mod artifact_folders;
 mod artifact_notifications;
 pub mod artifact_routes;
@@ -51,6 +52,7 @@ pub mod transaction_kernel;
 pub mod translate;
 mod watermarked_export;
 pub mod whiteboard_support;
+pub mod write_lock;
 
 use std::sync::Arc;
 
@@ -71,7 +73,7 @@ pub struct AppState {
     pub store: Arc<dyn BlobStore>,
     /// 本地 BlobStore 与 SQLite 之间没有分布式事务。单机阶段先串行化可冲突的写入，
     /// 让「检查版本 → 写内容 → 推进版本」成为一个一致的临界区。
-    pub write_lock: Arc<tokio::sync::Mutex<()>>,
+    pub write_lock: Arc<write_lock::WriteLock>,
     /// Ephemeral collaboration state. Never write this into SQLite/blob storage.
     pub presence: Arc<tokio::sync::Mutex<presence::PresenceStore>>,
     /// Stateless AgentBuff Core OIDC RS256 JWKS verifier & public client metadata.
@@ -86,11 +88,39 @@ pub struct AppState {
 const MAX_UPLOAD_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_BODY_BYTES: usize = 8 * 1024 * 1024;
 
+// A URL may return a different projection after a tenant, ACL or roster change.
+// Apply outside authentication so rejected requests cannot be reused either.
+async fn private_response(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
 /// 组装路由。
 ///
 /// 独立成函数是为了让集成测试能直接拿到 `Router` 用 `tower::ServiceExt::oneshot`
 /// 发请求，不必真的监听端口。
 pub fn build_router(state: AppState) -> Router {
+    router_with_cache(state, None)
+}
+
+/// Opt-in only. Run during serialized startup with the same encrypted data
+/// directory, issuer and cache directory on each local Office instance.
+/// Drain and close the returned cache pool alongside the main pool on exit.
+pub async fn build_shared_review_router(
+    state: AppState,
+    data: &std::path::Path,
+    cache: &std::path::Path,
+) -> Result<(Router, SqlitePool), Box<dyn std::error::Error>> {
+    let shared =
+        agent_context::shared::Shared::open(data, cache, state.oidc.public_config()).await?;
+    let pool = shared.pool();
+    Ok((router_with_cache(state, Some(shared)), pool))
+}
+
+fn router_with_cache(state: AppState, shared: Option<agent_context::shared::Shared>) -> Router {
     // 前端开发服务器固定使用 5174。不要用 Any：它会把本地 API 暴露给任意网页，
     // 也会让后续接入真实认证时很难发现跨源边界已经失守。
     let cors = CorsLayer::new()
@@ -137,7 +167,42 @@ pub fn build_router(state: AppState) -> Router {
             auth::stamp_public_studio_gateway,
         ));
 
+    let agent_routes = Router::new()
+        .route(
+            "/api/artifacts/{id}/agent-context",
+            post(agent_context::issue).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/api/office-context/consume",
+            post(agent_context::consume).layer(DefaultBodyLimit::max(128)),
+        )
+        .route(
+            "/api/office-context/proposals/{request}",
+            get(agent_context::proposals::status)
+                .post(agent_context::proposals::offer)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/artifacts/{id}/agent-proposals",
+            get(agent_context::proposals::list),
+        )
+        .route(
+            "/api/artifacts/{id}/agent-proposals/{request}/{decision}",
+            post(agent_context::proposals::decide),
+        )
+        .route(
+            artifact_routes::ARTIFACT_META_PATH,
+            get(artifact_routes::meta)
+                .patch(artifact_routes::patch)
+                .delete(agent_context::delete_artifact),
+        )
+        .layer(axum::Extension(agent_context::proposals::Offers::new(
+            shared.clone(),
+        )))
+        .layer(axum::Extension(agent_context::Inbox::new(shared)));
+
     let protected_routes = Router::new()
+        .merge(agent_routes)
         .route("/api/auth/me", get(auth::me))
         .route("/api/translate", post(translate::translate))
         .route(
@@ -265,46 +330,35 @@ pub fn build_router(state: AppState) -> Router {
             "/api/artifacts/{id}/collection",
             get(collection::manage)
                 .put(collection::configure)
-                .layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES))
-                .layer(axum::middleware::map_response(collection::private_response)),
+                .layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES)),
         )
         .route(
             "/api/artifacts/collections/{form_id}/responses/{response_id}",
-            get(collection::read_response)
-                .patch(collection::revise)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            get(collection::read_response).patch(collection::revise),
         )
         .route(
             "/api/artifacts/collections/{form_id}",
-            get(collection::view)
-                .post(collection::answer)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            get(collection::view).post(collection::answer),
         )
         .route(
             "/api/artifacts/{id}/spreadsheet-cell-history",
-            get(spreadsheet_cell_history::get)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            get(spreadsheet_cell_history::get),
         )
         .route(
             "/api/artifacts/{id}/spreadsheet-filter-views",
-            get(spreadsheet_filter_views::get)
-                .post(spreadsheet_filter_views::change)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            get(spreadsheet_filter_views::get).post(spreadsheet_filter_views::change),
         )
         .route(
             "/api/artifacts/{id}/spreadsheet-mention-candidates",
-            post(review::spreadsheet_mentions::candidates)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            post(review::spreadsheet_mentions::candidates),
         )
         .route(
             "/api/artifacts/{id}/spreadsheet-mentions",
-            post(spreadsheet_support::mention_transaction)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            post(spreadsheet_support::mention_transaction),
         )
         .route(
             "/api/artifacts/{id}/spreadsheet-privacy-preview",
-            post(spreadsheet_protection::preview)
-                .layer(axum::middleware::map_response(collection::private_response)),
+            post(spreadsheet_protection::preview),
         )
         .route(
             "/api/artifacts/{id}/spreadsheet-protections",
@@ -349,12 +403,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             artifact_routes::ARTIFACT_ASSET_PATH,
             get(artifact_routes::get_asset).delete(artifact_routes::delete_asset),
-        )
-        .route(
-            artifact_routes::ARTIFACT_META_PATH,
-            get(artifact_routes::meta)
-                .patch(artifact_routes::patch)
-                .delete(artifact_routes::delete),
         )
         .route(
             artifact_routes::ARTIFACT_SNAPSHOT_PATH,
@@ -403,10 +451,12 @@ pub fn build_router(state: AppState) -> Router {
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_oidc_auth,
-        ));
+        ))
+        .route_layer(axum::middleware::map_response(private_response));
 
     public_routes
         .merge(protected_routes)
         .layer(cors)
+        .layer(axum::Extension(artifact_routes::LiveHeads::default()))
         .with_state(state)
 }

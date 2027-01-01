@@ -12,7 +12,10 @@ use oo_schema::{
     OutlineAxisTarget, OutlineGroup, SchemaValidationError, SheetMedia, SheetMetadata, SheetModel,
     SortKey, SpreadsheetChart, SpreadsheetModel, SpreadsheetNamedRange,
 };
-pub use oo_schema::{OutlineAxis as SpreadsheetOutlineAxis, OutlineAxisTarget as SpreadsheetOutlineAxisTarget, OutlineGroup as SpreadsheetOutlineGroup};
+pub use oo_schema::{
+    OutlineAxis as SpreadsheetOutlineAxis, OutlineAxisTarget as SpreadsheetOutlineAxisTarget,
+    OutlineGroup as SpreadsheetOutlineGroup,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -30,32 +33,35 @@ pub use paste::{PasteOperation, PasteOptions, PastePeriod};
 pub mod pivot;
 mod shift;
 mod sort;
-pub use sort::{personal_order, PersonalSort, SortCriterion};
 use formatting::apply_style_fields;
 pub use formatting::{CellStyleField, RangeRowPattern};
 pub use shift::CellShift;
 use shift::StructuralEdit;
+pub use sort::{personal_order, PersonalSort, SortCriterion};
 pub mod projection;
 mod validation;
 mod viewport;
 
 pub use calculation::imports;
-pub use calculation::spill::{dynamic_array_anchors, dynamic_array_ranges, rectangular_array_formula};
+pub use calculation::spill::{
+    dynamic_array_anchors, dynamic_array_ranges, rectangular_array_formula, ArrayProjection,
+};
 pub use calculation::{
-    calculate, calculate_targets_with_errors, calculate_with_errors, private_row_formula, spreadsheet_function_catalog,
-    CalculatedValue, CalculationResult, FormulaCalculationError, FormulaErrorCode,
-    SpreadsheetFunctionCategory, SpreadsheetFunctionDescriptor,
+    calculate, calculate_targets_with_errors, calculate_with_errors, private_row_formula,
+    review_formula_inputs, spreadsheet_function_catalog, CalculatedValue, CalculationResult,
+    FormulaCalculationError, FormulaErrorCode, FormulaReview, SpreadsheetFunctionCategory,
+    SpreadsheetFunctionDescriptor,
 };
 pub use capabilities::{
     spreadsheet_capability_catalog, spreadsheet_command_registry, SpreadsheetCapability,
     SpreadsheetCapabilityCatalog, SpreadsheetCommandDescriptor,
 };
-pub use formula::{trace_formula, translate_spill_references, FormulaTrace, TraceArrow};
 pub use formula::{
     rewrite_formula_references, rewrite_sheet_lookup, translate_formula_for_copy,
     FormulaDependencyEdge, FormulaDependencyError, FormulaDependencyIndex,
     FormulaDependencySubgraph, RewriteAxis, RewriteOp,
 };
+pub use formula::{trace_formula, translate_spill_references, FormulaTrace, TraceArrow};
 pub use viewport::{GridViewport, SparseGridViewport, ViewportCell, ViewportError};
 
 /// Spreadsheet 的一次原子语义命令批次。
@@ -826,6 +832,11 @@ impl SpreadsheetEngine {
         &self.model
     }
 
+    /// Consume the engine when handing off the final state for persistence.
+    pub fn into_model(self) -> SpreadsheetModel {
+        self.model
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -897,7 +908,13 @@ impl SpreadsheetEngine {
                 None
             };
             if let Err(error) = self
-                .apply_command(command, &mut mutations, &mut invalidation, &mut sorts, sort_view.as_ref())
+                .apply_command(
+                    command,
+                    &mut mutations,
+                    &mut invalidation,
+                    &mut sorts,
+                    sort_view.as_ref(),
+                )
                 .and_then(|_| pivot::check_writes(&self.model, &mutations[start..]))
                 .and_then(|_| {
                     if writes_data {
@@ -1118,7 +1135,12 @@ impl SpreadsheetEngine {
                     .cloned()
                     .collect();
                 if named_before != named_after {
-                    self.invalidate_removed_names(&named_after, Some(&sheet_id), mutations, invalidation)?;
+                    self.invalidate_removed_names(
+                        &named_after,
+                        Some(&sheet_id),
+                        mutations,
+                        invalidation,
+                    )?;
                     let named_mutation = SpreadsheetMutation::NamedRangesChanged {
                         before: named_before,
                         after: named_after,
@@ -1304,9 +1326,14 @@ impl SpreadsheetEngine {
                 let mut after = before.clone();
                 let layout = &mut after.metadata.column_layout;
                 layout.retain(|entry| !seen.contains(&entry.column));
-                layout.extend(columns.into_iter().filter(|e| e.hidden || e.width.is_some()));
+                layout.extend(
+                    columns
+                        .into_iter()
+                        .filter(|e| e.hidden || e.width.is_some()),
+                );
                 layout.sort_unstable_by_key(|entry| entry.column);
-                if let (Some(count), Some(last)) = (&mut after.metadata.column_count, layout.last()) {
+                if let (Some(count), Some(last)) = (&mut after.metadata.column_count, layout.last())
+                {
                     *count = (*count).max(last.column + 1);
                 }
                 if &after == before {
@@ -1668,7 +1695,11 @@ impl SpreadsheetEngine {
                 let index = sheet_index(&self.model, &sheet_id)?;
                 pivot::check_range(&self.model, &sheet_id, range)?;
                 let (after, rows) = sort::reorder(
-                    &self.model.sheets[index], range, &keys, &criteria, sort_view.unwrap_or(&self.model),
+                    &self.model.sheets[index],
+                    range,
+                    &keys,
+                    &criteria,
+                    sort_view.unwrap_or(&self.model),
                 )?;
                 sorts.push(rows);
                 self.emit_sheet_change(sheet_id, after, mutations, invalidation)?;
@@ -1876,8 +1907,11 @@ impl SpreadsheetEngine {
                         row: rule.range.start_row,
                         column: rule.range.start_column,
                     };
-                    calculation::validate_predicate(&origin, &names::Names::new(&self.model).bind(&sheet_id, formula))
-                        .map_err(|e| SpreadsheetEngineError::InvalidMutation(e.to_string()))?;
+                    calculation::validate_predicate(
+                        &origin,
+                        &names::Names::new(&self.model).bind(&sheet_id, formula),
+                    )
+                    .map_err(|e| SpreadsheetEngineError::InvalidMutation(e.to_string()))?;
                 }
                 if let oo_schema::DataValidationKind::ListRange(reference) = &rule.kind {
                     let origin = CellAddress {
@@ -2019,9 +2053,7 @@ impl SpreadsheetEngine {
                 let index = sheet_index(&self.model, &sheet_id)?;
                 let before = outline_groups(&self.model.sheets[index].metadata, axis).to_vec();
                 let mut after = before.clone();
-                let Some(group) = after
-                    .iter_mut()
-                    .find(|g| g.start == start && g.end == end)
+                let Some(group) = after.iter_mut().find(|g| g.start == start && g.end == end)
                 else {
                     return Err(SpreadsheetEngineError::InvalidMutation(format!(
                         "未找到指定的分组：[{start}..={end}]"
@@ -2060,9 +2092,9 @@ impl SpreadsheetEngine {
                         continue;
                     }
                     let mut after = before.clone();
-                    for i in 0..after.len() {
+                    for (i, group) in after.iter_mut().enumerate() {
                         let depth = outline_group_depth(&before, i);
-                        after[i].collapsed = depth > max_expanded_level;
+                        group.collapsed = depth > max_expanded_level;
                     }
                     if before == after {
                         continue;
@@ -2264,9 +2296,8 @@ impl SpreadsheetEngine {
                     column_count,
                 )?;
                 validate_clipboard_cells(&cells, row_count, column_count)?;
-                let prepared = paste::prepare(
-                    cells, source_origin, range, mode, options, cut_id.is_some(),
-                )?;
+                let prepared =
+                    paste::prepare(cells, source_origin, range, mode, options, cut_id.is_some())?;
                 let (before, after) =
                     build_paste_after(&self.model, &sheet_id, range, prepared, mode, options)?;
                 self.emit_range_change(sheet_id, range, before, after, mutations, invalidation)?;
@@ -2287,9 +2318,12 @@ impl SpreadsheetEngine {
                     )));
                 }
                 let prepared = fill::prepare(
-                    sheet_at(&self.model, &source_sheet_id)?, source_range,
-                    sheet_at(&self.model, &destination_sheet_id)?, destination_range,
-                    mode, pattern,
+                    sheet_at(&self.model, &source_sheet_id)?,
+                    source_range,
+                    sheet_at(&self.model, &destination_sheet_id)?,
+                    destination_range,
+                    mode,
+                    pattern,
                 )?;
                 checked_paste_range(
                     &self.model,
@@ -2624,14 +2658,21 @@ impl SpreadsheetEngine {
         applied: &[SpreadsheetMutation],
         invalidation: &mut Invalidation,
     ) {
-        if applied.iter().any(|m| matches!(m, SpreadsheetMutation::NamedRangesChanged { .. })) {
+        if applied
+            .iter()
+            .any(|m| matches!(m, SpreadsheetMutation::NamedRangesChanged { .. }))
+        {
             // A new definition can resolve a previously unknown identifier on any sheet.
             self.dependencies = None;
             for sheet in &self.model.sheets {
-                invalidation.changed_containers.push(sheet_ref(sheet.id.clone()));
+                invalidation
+                    .changed_containers
+                    .push(sheet_ref(sheet.id.clone()));
                 for cell in sheet.cells.iter().filter(|c| c.formula.is_some()) {
                     invalidation.changed_entities.push(cell_ref(&CellAddress {
-                        sheet_id: sheet.id.clone(), row: cell.row, column: cell.column,
+                        sheet_id: sheet.id.clone(),
+                        row: cell.row,
+                        column: cell.column,
                     }));
                 }
             }
@@ -3207,12 +3248,7 @@ fn replace_case_insensitive(text: &str, search: &str, replace: &str) -> Option<S
 }
 
 fn validate_model(model: &SpreadsheetModel) -> Result<(), SpreadsheetEngineError> {
-    oo_schema::ArtifactEnvelope::new(
-        "spreadsheet-engine",
-        oo_schema::ArtifactPayload::Spreadsheet(model.clone()),
-    )
-    .validate()
-    .map_err(SpreadsheetEngineError::Schema)
+    model.validate().map_err(SpreadsheetEngineError::Schema)
 }
 
 fn sheet_index(model: &SpreadsheetModel, id: &str) -> Result<usize, SpreadsheetEngineError> {
@@ -3582,7 +3618,9 @@ fn retarget_formulas(
     target: &str,
     replacement: Option<&str>,
 ) -> Option<SheetModel> {
-    rewrite_expressions(sheet, |s| formula::retarget_sheet(s, lookup, target, replacement))
+    rewrite_expressions(sheet, |s| {
+        formula::retarget_sheet(s, lookup, target, replacement)
+    })
 }
 
 fn rewrite_expressions(
@@ -4554,7 +4592,11 @@ mod tests {
                 commands: vec![command],
             })
         };
-        let entry = |column, width, hidden| SheetColumnLayout { column, width, hidden };
+        let entry = |column, width, hidden| SheetColumnLayout {
+            column,
+            width,
+            hidden,
+        };
         let layout = |columns| SpreadsheetCommand::SetColumnLayout {
             sheet_id: "sheet-1".into(),
             columns,
@@ -4576,17 +4618,25 @@ mod tests {
             assert!(run(&mut engine, layout(vec![entry(0, None, false), invalid])).is_err());
             assert_eq!(entries(&engine), vec![a.clone(), b.clone()]);
         }
-        run(&mut engine, SpreadsheetCommand::InsertColumns {
-            sheet_id: "sheet-1".into(),
-            at: 1,
-            count: 2,
-        }).unwrap();
+        run(
+            &mut engine,
+            SpreadsheetCommand::InsertColumns {
+                sheet_id: "sheet-1".into(),
+                at: 1,
+                count: 2,
+            },
+        )
+        .unwrap();
         assert_eq!(entries(&engine), vec![a.clone(), entry(3, Some(234), true)]);
-        run(&mut engine, SpreadsheetCommand::DeleteColumns {
-            sheet_id: "sheet-1".into(),
-            at: 3,
-            count: 1,
-        }).unwrap();
+        run(
+            &mut engine,
+            SpreadsheetCommand::DeleteColumns {
+                sheet_id: "sheet-1".into(),
+                at: 3,
+                count: 1,
+            },
+        )
+        .unwrap();
         assert_eq!(entries(&engine), vec![a]);
         run(&mut engine, layout(vec![entry(0, None, false)])).unwrap();
         assert!(entries(&engine).is_empty());
@@ -7115,7 +7165,11 @@ mod tests {
                 }],
             })
             .unwrap();
-        assert!(engine.model().sheets[0].metadata.row_groups.iter().all(|g| g.collapsed));
+        assert!(engine.model().sheets[0]
+            .metadata
+            .row_groups
+            .iter()
+            .all(|g| g.collapsed));
         assert!(engine.model().sheets[0].metadata.column_groups[0].collapsed);
 
         engine
@@ -7147,8 +7201,16 @@ mod tests {
         assert_eq!(
             engine.model().sheets[0].metadata.row_groups,
             vec![
-                OutlineGroup { start: 1, end: 12, collapsed: false },
-                OutlineGroup { start: 2, end: 7, collapsed: true },
+                OutlineGroup {
+                    start: 1,
+                    end: 12,
+                    collapsed: false
+                },
+                OutlineGroup {
+                    start: 2,
+                    end: 7,
+                    collapsed: true
+                },
             ]
         );
         // Undo restores pre-insert bounds.
@@ -7156,8 +7218,16 @@ mod tests {
         assert_eq!(
             engine.model().sheets[0].metadata.row_groups,
             vec![
-                OutlineGroup { start: 1, end: 10, collapsed: false },
-                OutlineGroup { start: 2, end: 5, collapsed: true },
+                OutlineGroup {
+                    start: 1,
+                    end: 10,
+                    collapsed: false
+                },
+                OutlineGroup {
+                    start: 2,
+                    end: 5,
+                    collapsed: true
+                },
             ]
         );
 
@@ -7175,7 +7245,11 @@ mod tests {
             .unwrap();
         assert_eq!(
             engine.model().sheets[0].metadata.row_groups,
-            vec![OutlineGroup { start: 1, end: 10, collapsed: false }]
+            vec![OutlineGroup {
+                start: 1,
+                end: 10,
+                collapsed: false
+            }]
         );
         engine.undo().unwrap();
         assert_eq!(engine.model().sheets[0].metadata.row_groups.len(), 2);

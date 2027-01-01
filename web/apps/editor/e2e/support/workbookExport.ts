@@ -1,8 +1,8 @@
 import { expect, type APIRequestContext } from "@playwright/test";
 import type { SheetModel } from "@open-office/schema/artifact";
-import { deleteFixture } from "./fixtures.js";
+import { apiRoot, deleteFixture } from "./fixtures.js";
 
-const root = "http://127.0.0.1:8788/api/artifacts";
+const root = apiRoot + "/artifacts";
 
 export async function readXlsxSheets(request: APIRequestContext, buffer: Buffer, name = "导出复核.xlsx"): Promise<SheetModel[]> {
   const response = await request.post(root + "/import", {

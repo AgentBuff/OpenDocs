@@ -58,6 +58,7 @@ fn inventory(root: &Path) -> Result<Index> {
                     "open-office.db-wal" | "open-office.db-journal" | "open-office.db-shm" => {
                         return Err("发现 SQLite 伴随文件。请先正常停服，在完整离线副本中完成恢复和检查点，勿手动删除日志。".into());
                     }
+                    crate::write_lock::FILE_NAME if meta.is_file() && meta.len() == 0 => continue,
                     ".DS_Store" if meta.is_file() => continue,
                     _ => return Err("源目录含非标准项目，请使用仅含数据库、blobs 和可选 schema-backup 的离线副本".into()),
                 }

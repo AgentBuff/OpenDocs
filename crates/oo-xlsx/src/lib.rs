@@ -7,8 +7,8 @@
 //! import report; unsupported model attributes fail export instead of being silently discarded.
 
 mod archive;
-mod charts;
 mod arrays;
+mod charts;
 mod formula_names;
 mod media;
 mod pivots;
@@ -282,7 +282,7 @@ pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError
         sheets.push(parsed);
     }
 
-    let model = SpreadsheetModel {
+    let mut model = SpreadsheetModel {
         metadata: SpreadsheetMetadata {
             active_sheet_id: active_sheet_index
                 .and_then(|index| sheets.get(index).map(|sheet| sheet.id.clone())),
@@ -294,6 +294,24 @@ pub fn read_xlsx_with_report(bytes: &[u8]) -> Result<XlsxImportResult, XlsxError
     };
     ArtifactEnvelope::new("xlsx-adapter", ArtifactPayload::Spreadsheet(model.clone()))
         .validate()?;
+    if all_parts.iter().any(|s| s.starts_with("xl/pivotTables/")) {
+        pivots::read_native(
+            &mut archive,
+            &workbook_xml,
+            &workbook_rels_xml,
+            &model,
+            &mut consumed,
+        )?;
+        pivots::recover(
+            &mut archive,
+            &workbook_xml,
+            &relationships,
+            &workbook,
+            &mut model,
+            &mut consumed,
+            &mut embedded_unsupported,
+        )?;
+    }
     let mut ignored_parts = all_parts
         .into_iter()
         .filter(|part| !consumed.contains(part))
@@ -795,6 +813,11 @@ pub fn write_xlsx_with_projection(
             styles_xml(&styles, &differential_styles),
         ));
     }
+    let tables = WorksheetTables {
+        shared: shared_lookup,
+        styles: style_lookup,
+        differential_styles: differential_style_lookup,
+    };
     for (index, sheet) in model.sheets.iter().enumerate() {
         let sheet_notes: Vec<_> = notes.iter().filter(|n| n.sheet_id == sheet.id).collect();
         parts.push((
@@ -802,12 +825,13 @@ pub fn write_xlsx_with_projection(
             worksheet_xml(
                 sheet,
                 &model.sheets,
-                &shared_lookup,
-                &style_lookup,
-                &differential_style_lookup,
+                &tables,
                 !sheet_notes.is_empty(),
                 arrays,
-                filtered.get(&sheet.id).map(Vec::as_slice).unwrap_or_default(),
+                filtered
+                    .get(&sheet.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
             )?,
         ));
         let drawing = (!sheet.metadata.charts.is_empty() || !sheet.metadata.media.is_empty())
@@ -830,6 +854,7 @@ pub fn write_xlsx_with_projection(
         )?;
     }
 
+    pivots::package(model).append(&mut parts);
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, content) in parts {
         archive.start_file(name, SimpleFileOptions::default())?;
@@ -1812,11 +1837,13 @@ fn parse_worksheet_metadata(
                 let height = attr(&event, "ht").and_then(|value| value.parse::<f64>().ok());
                 // Only the filter hid this row. Reapply the filter from its
                 // criteria instead of creating a permanent manual hide.
-                let filtered = filter_markers && event.attributes().flatten().any(|a| {
-                    a.key.as_ref() == b"abf:filtered" && a.value.as_ref() == b"1"
-                });
-                let hidden = !filtered
-                    && attr(&event, "hidden").is_some_and(|v| v == "1" || v == "true");
+                let filtered = filter_markers
+                    && event
+                        .attributes()
+                        .flatten()
+                        .any(|a| a.key.as_ref() == b"abf:filtered" && a.value.as_ref() == b"1");
+                let hidden =
+                    !filtered && attr(&event, "hidden").is_some_and(|v| v == "1" || v == "true");
                 let outline_level = attr(&event, "outlineLevel")
                     .and_then(|value| value.parse::<u8>().ok())
                     .unwrap_or(0);
@@ -1924,8 +1951,7 @@ fn parse_worksheet_metadata(
             metadata.row_layout.push(entry);
         }
     }
-    metadata.auto_filter =
-        parse_filter_spec(bytes, differential_styles)?.or(metadata.auto_filter);
+    metadata.auto_filter = parse_filter_spec(bytes, differential_styles)?.or(metadata.auto_filter);
     metadata.sort = parse_sort_spec(bytes)?;
     metadata.data_validations = parse_data_validations(bytes)?;
     metadata.conditional_formats = parse_conditional_formats(bytes, differential_styles)?;
@@ -2082,15 +2108,13 @@ fn parse_filter_spec(
                                 XlsxError::InvalidPart("customFilter lessThan 不是数字".into())
                             })?)
                         }
-                        "lessThanOrEqual" => {
-                            oo_schema::FilterPredicate::LessThanOrEqual(raw.parse().map_err(
-                                |_| {
-                                    XlsxError::InvalidPart(
-                                        "customFilter lessThanOrEqual 不是数字".into(),
-                                    )
-                                },
-                            )?)
-                        }
+                        "lessThanOrEqual" => oo_schema::FilterPredicate::LessThanOrEqual(
+                            raw.parse().map_err(|_| {
+                                XlsxError::InvalidPart(
+                                    "customFilter lessThanOrEqual 不是数字".into(),
+                                )
+                            })?,
+                        ),
                         "equal" if raw.is_empty() => oo_schema::FilterPredicate::IsBlank,
                         "notEqual" if raw.is_empty() => oo_schema::FilterPredicate::IsNotBlank,
                         "equal" if raw.starts_with('*') && raw.ends_with('*') && raw.len() >= 2 => {
@@ -2104,9 +2128,7 @@ fn parse_filter_spec(
                             )
                         }
                         "equal" if raw.ends_with('*') && raw.len() >= 2 => {
-                            oo_schema::FilterPredicate::StartsWith(
-                                raw[..raw.len() - 1].to_string(),
-                            )
+                            oo_schema::FilterPredicate::StartsWith(raw[..raw.len() - 1].to_string())
                         }
                         "equal" if raw.starts_with('*') && raw.len() >= 2 => {
                             oo_schema::FilterPredicate::EndsWith(raw[1..].to_string())
@@ -2288,8 +2310,8 @@ fn parse_data_validations(bytes: &[u8]) -> Result<Vec<oo_schema::DataValidationR
                         "dataValidation 多区域 sqref".into(),
                     ));
                 }
-                let has_ab_ns =
-                    attr(&event, "ab").as_deref() == Some("urn:agentbuff:spreadsheet:validation:v1");
+                let has_ab_ns = attr(&event, "ab").as_deref()
+                    == Some("urn:agentbuff:spreadsheet:validation:v1");
                 let ab_attr = |name: &[u8]| -> Option<String> {
                     if !has_ab_ns {
                         return None;
@@ -2447,14 +2469,14 @@ fn parse_data_validations(bytes: &[u8]) -> Result<Vec<oo_schema::DataValidationR
                                 XlsxError::InvalidPart("textLength validation formula1".into())
                             })?)
                         };
-                        let max: Option<u32> = if !draft.has_second || draft.second.trim().is_empty()
-                        {
-                            None
-                        } else {
-                            Some(draft.second.trim().parse().map_err(|_| {
-                                XlsxError::InvalidPart("textLength validation formula2".into())
-                            })?)
-                        };
+                        let max: Option<u32> =
+                            if !draft.has_second || draft.second.trim().is_empty() {
+                                None
+                            } else {
+                                Some(draft.second.trim().parse().map_err(|_| {
+                                    XlsxError::InvalidPart("textLength validation formula2".into())
+                                })?)
+                            };
                         oo_schema::DataValidationKind::TextLength {
                             min,
                             max,
@@ -2462,9 +2484,10 @@ fn parse_data_validations(bytes: &[u8]) -> Result<Vec<oo_schema::DataValidationR
                         }
                     }
                     "custom" if draft.unique => oo_schema::DataValidationKind::Unique,
-                    "custom" => {
-                        oo_schema::DataValidationKind::CustomFormula(format!("={}", formula_names::decode(&draft.first)))
-                    }
+                    "custom" => oo_schema::DataValidationKind::CustomFormula(format!(
+                        "={}",
+                        formula_names::decode(&draft.first)
+                    )),
                     other => {
                         return Err(XlsxError::UnsupportedFeature(format!(
                             "data validation type {other}"
@@ -2874,7 +2897,7 @@ fn parse_worksheet(
             Event::Start(event) if event.local_name().as_ref() == b"f" => {
                 if let Some(cell) = current.as_mut() {
                     cell.formula_type = attr(&event, "t");
-                    cell.array_ref=attr(&event,"ref");
+                    cell.array_ref = attr(&event, "ref");
                     cell.formula_index = attr(&event, "si").and_then(|value| value.parse().ok());
                 }
                 text_field = Some(CellTextField::Formula)
@@ -2882,7 +2905,7 @@ fn parse_worksheet(
             Event::Empty(event) if event.local_name().as_ref() == b"f" => {
                 if let Some(cell) = current.as_mut() {
                     cell.formula_type = attr(&event, "t");
-                    cell.array_ref=attr(&event,"ref");
+                    cell.array_ref = attr(&event, "ref");
                     cell.formula_index = attr(&event, "si").and_then(|value| value.parse().ok());
                 }
             }
@@ -3264,7 +3287,7 @@ fn workbook_relationships_xml(
     sheet_count: usize,
     has_shared_strings: bool,
     has_styles: bool,
-    dynamic:bool,
+    dynamic: bool,
 ) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
@@ -3313,16 +3336,25 @@ fn shared_strings_xml(shared: &BTreeMap<String, usize>) -> String {
 
 const FILTER_NS: &str = "urn:agentbuff:spreadsheet:filter:v1";
 
+struct WorksheetTables<'a> {
+    shared: HashMap<&'a str, usize>,
+    styles: HashMap<String, usize>,
+    differential_styles: HashMap<String, usize>,
+}
+
 fn worksheet_xml(
     sheet: &SheetModel,
     sheets: &[SheetModel],
-    shared: &HashMap<&str, usize>,
-    styles: &HashMap<String, usize>,
-    differential_styles: &HashMap<String, usize>,
+    tables: &WorksheetTables<'_>,
     has_notes: bool,
     arrays: &BTreeMap<oo_spreadsheet::CellAddress, GridRange>,
     filtered: &[[u32; 2]],
 ) -> Result<String, XlsxError> {
+    let WorksheetTables {
+        shared,
+        styles,
+        differential_styles,
+    } = tables;
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
     );
@@ -3387,7 +3419,10 @@ fn worksheet_xml(
         let mut cols = cols.into_iter().peekable();
         while let Some((start, col)) = cols.next() {
             let mut end = start;
-            while cols.next_if(|(idx, next)| *idx == end + 1 && *next == col).is_some() {
+            while cols
+                .next_if(|(idx, next)| *idx == end + 1 && *next == col)
+                .is_some()
+            {
                 end += 1;
             }
             let _ = write!(xml, "<col min=\"{}\" max=\"{}\"", start + 1, end + 1);
@@ -3414,7 +3449,10 @@ fn worksheet_xml(
     if filtered.is_empty() {
         xml.push_str("<sheetData>");
     } else {
-        let _ = write!(xml, r#"<sheetData xmlns:abf="{FILTER_NS}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="abf">"#);
+        let _ = write!(
+            xml,
+            r#"<sheetData xmlns:abf="{FILTER_NS}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="abf">"#
+        );
     }
     let mut rows = std::collections::BTreeMap::<u32, Vec<&CellModel>>::new();
     for cell in &sheet.cells {
@@ -3434,7 +3472,10 @@ fn worksheet_xml(
     // Keep very large sparse sheets within the XML part budget. Mark all
     // materialized rows; emit extra empty row records for ordinary lists.
     const MAX_EMPTY_FILTER_ROWS: usize = 100_000;
-    let excluded = filtered.iter().map(|&[a, b]| b.saturating_sub(a) as usize).sum::<usize>();
+    let excluded = filtered
+        .iter()
+        .map(|&[a, b]| b.saturating_sub(a) as usize)
+        .sum::<usize>();
     if excluded <= MAX_EMPTY_FILTER_ROWS {
         for &[start, end] in filtered {
             for row in start..end.min(1_048_576) {
@@ -3442,7 +3483,12 @@ fn worksheet_xml(
             }
         }
     }
-    let layouts: BTreeMap<_, _> = sheet.metadata.row_layout.iter().map(|l| (l.row, l)).collect();
+    let layouts: BTreeMap<_, _> = sheet
+        .metadata
+        .row_layout
+        .iter()
+        .map(|l| (l.row, l))
+        .collect();
     for (row, cells) in rows {
         let index = filtered.partition_point(|&[_, end]| end <= row);
         let filtered_out = filtered.get(index).is_some_and(|&[first, _]| first <= row);
@@ -3582,14 +3628,12 @@ fn worksheet_xml(
                 }
                 oo_schema::FilterPredicate::FillColor(_)
                 | oo_schema::FilterPredicate::FontColor(_) => {
-                    let cell_color = if matches!(
-                        column.predicate,
-                        oo_schema::FilterPredicate::FillColor(_)
-                    ) {
-                        "1"
-                    } else {
-                        "0"
-                    };
+                    let cell_color =
+                        if matches!(column.predicate, oo_schema::FilterPredicate::FillColor(_)) {
+                            "1"
+                        } else {
+                            "0"
+                        };
                     if let Some(style) = color_filter_dxf(&column.predicate) {
                         let key = serde_json::to_string(&style).unwrap_or_default();
                         if let Some(dxf_id) = differential_styles.get(&key) {
@@ -3925,7 +3969,8 @@ fn append_data_validations(xml: &mut String, rules: &[oo_schema::DataValidationR
     let _ = write!(xml, "<dataValidations count=\"{}\">", rules.len());
     for rule in rules {
         let mut is_unique = false;
-        let (kind, op_attr, first, second): (&str, &str, String, Option<String>) = match &rule.kind {
+        let (kind, op_attr, first, second): (&str, &str, String, Option<String>) = match &rule.kind
+        {
             oo_schema::DataValidationKind::List(values) => (
                 "list",
                 "",
@@ -4017,11 +4062,19 @@ fn append_data_validations(xml: &mut String, rules: &[oo_schema::DataValidationR
                     column_name(rule.range.start_column),
                     rule.range.start_row + 1
                 );
-                ("custom", "", format!("COUNTIF({abs_range},{top_left})<=1"), None)
+                (
+                    "custom",
+                    "",
+                    format!("COUNTIF({abs_range},{top_left})<=1"),
+                    None,
+                )
             }
-            oo_schema::DataValidationKind::CustomFormula(formula) => {
-                ("custom", "", formula_names::encode(formula.trim_start_matches('=')).into_owned(), None)
-            }
+            oo_schema::DataValidationKind::CustomFormula(formula) => (
+                "custom",
+                "",
+                formula_names::encode(formula.trim_start_matches('=')).into_owned(),
+                None,
+            ),
         };
         let allow_blank = if rule.allow_blank { "1" } else { "0" };
         let error = rule
@@ -4743,15 +4796,28 @@ mod tests {
         let mut model = fixture_model();
         let sheet = &mut model.sheets[0];
         sheet.metadata.auto_filter = Some(oo_schema::FilterSpec {
-            range: GridRange { start_row: 0, end_row: 4, start_column: 0, end_column: 3 },
+            range: GridRange {
+                start_row: 0,
+                end_row: 4,
+                start_column: 0,
+                end_column: 3,
+            },
             columns: vec![oo_schema::FilterColumn {
                 column: 1,
                 predicate: oo_schema::FilterPredicate::IsNotBlank,
             }],
         });
         sheet.metadata.row_layout = vec![
-            oo_schema::SheetRowLayout { row: 2, height: Some(36.0), hidden: false },
-            oo_schema::SheetRowLayout { row: 3, height: None, hidden: true },
+            oo_schema::SheetRowLayout {
+                row: 2,
+                height: Some(36.0),
+                hidden: false,
+            },
+            oo_schema::SheetRowLayout {
+                row: 3,
+                height: None,
+                hidden: true,
+            },
         ];
         let bytes = write_xlsx(&model).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
@@ -4759,7 +4825,8 @@ mod tests {
         std::io::Read::read_to_string(
             &mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(),
             &mut xml,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(xml.contains(r#"<sheetPr filterMode="1"/>"#));
         assert!(xml.contains(r#"<row r="1">"#));
         assert!(xml.contains(r#"<row r="2">"#));
@@ -4767,8 +4834,14 @@ mod tests {
         assert!(xml.contains(r#"<row r="4" hidden="1">"#));
         assert!(xml.contains(r#"<row r="5" hidden="1" abf:filtered="1">"#));
         let imported = read_xlsx(&bytes).unwrap();
-        assert_eq!(imported.sheets[0].metadata.row_layout, model.sheets[0].metadata.row_layout);
-        assert_eq!(imported.sheets[0].metadata.auto_filter, model.sheets[0].metadata.auto_filter);
+        assert_eq!(
+            imported.sheets[0].metadata.row_layout,
+            model.sheets[0].metadata.row_layout
+        );
+        assert_eq!(
+            imported.sheets[0].metadata.auto_filter,
+            model.sheets[0].metadata.auto_filter
+        );
     }
 
     #[test]
@@ -4776,23 +4849,67 @@ mod tests {
         use oo_schema::SheetColumnLayout as Layout;
         let mut model = fixture_model();
         let meta = &mut model.sheets[0].metadata;
-        meta.column_groups = vec![oo_schema::OutlineGroup { start: 1, end: 3, collapsed: true }];
+        meta.column_groups = vec![oo_schema::OutlineGroup {
+            start: 1,
+            end: 3,
+            collapsed: true,
+        }];
         meta.column_layout = vec![
-            Layout { column: 0, width: Some(145), hidden: false },
-            Layout { column: 1, width: Some(55), hidden: true },
-            Layout { column: 2, width: Some(300), hidden: false },
-            Layout { column: 20, width: None, hidden: true },
-            Layout { column: 21, width: None, hidden: true },
+            Layout {
+                column: 0,
+                width: Some(145),
+                hidden: false,
+            },
+            Layout {
+                column: 1,
+                width: Some(55),
+                hidden: true,
+            },
+            Layout {
+                column: 2,
+                width: Some(300),
+                hidden: false,
+            },
+            Layout {
+                column: 20,
+                width: None,
+                hidden: true,
+            },
+            Layout {
+                column: 21,
+                width: None,
+                hidden: true,
+            },
         ];
         let restored = read_xlsx(&write_xlsx(&model).unwrap()).unwrap();
-        assert_eq!(restored.sheets[0].metadata.column_layout, model.sheets[0].metadata.column_layout);
-        assert_eq!(restored.sheets[0].metadata.column_groups, model.sheets[0].metadata.column_groups);
+        assert_eq!(
+            restored.sheets[0].metadata.column_layout,
+            model.sheets[0].metadata.column_layout
+        );
+        assert_eq!(
+            restored.sheets[0].metadata.column_groups,
+            model.sheets[0].metadata.column_groups
+        );
         let xml = br#"<worksheet><dimension ref="A1:B3"/><cols><col min="2" max="4" width="9.140625" customWidth="1"/><col min="7" max="7" hidden="1"/></cols></worksheet>"#;
         let meta = parse_worksheet_metadata(xml, &[]).unwrap();
         assert_eq!(meta.column_count, Some(7));
         assert_eq!(meta.column_layout.len(), 4);
-        assert_eq!(meta.column_layout[2], Layout { column: 3, width: Some(64), hidden: false });
-        assert_eq!(meta.column_layout[3], Layout { column: 6, width: None, hidden: true });
+        assert_eq!(
+            meta.column_layout[2],
+            Layout {
+                column: 3,
+                width: Some(64),
+                hidden: false
+            }
+        );
+        assert_eq!(
+            meta.column_layout[3],
+            Layout {
+                column: 6,
+                width: None,
+                hidden: true
+            }
+        );
     }
 
     #[test]
@@ -4916,10 +5033,14 @@ mod tests {
             formula,
             ..Default::default()
         };
-        let imported = raw_cell_to_model(raw(Some("_xlfn.XMATCH(1,A1:A2)".into())), &[], &[]).unwrap();
+        let imported =
+            raw_cell_to_model(raw(Some("_xlfn.XMATCH(1,A1:A2)".into())), &[], &[]).unwrap();
         assert_eq!(imported.formula.as_deref(), Some("=XMATCH(1,A1:A2)"));
         assert!(imported.value.is_none());
-        assert!(matches!(raw_cell_to_model(raw(None), &[], &[]), Err(XlsxError::UnsupportedCellType(_))));
+        assert!(matches!(
+            raw_cell_to_model(raw(None), &[], &[]),
+            Err(XlsxError::UnsupportedCellType(_))
+        ));
     }
 
     #[test]
@@ -4933,10 +5054,13 @@ mod tests {
         }];
         let bytes = write_xlsx(&model).unwrap();
         let mut archive = ImportArchive::new(Cursor::new(&bytes)).unwrap();
-        let xml = String::from_utf8(read_part(&mut archive,"xl/worksheets/sheet1.xml").unwrap()).unwrap();
-        assert!(xml.contains("<f>_xlfn.ISOWEEKNUM(WORKDAY.INTL(DATE(2020,12,31),1,1))+_xlfn.DAYS(10,7)</f>"));
+        let xml = String::from_utf8(read_part(&mut archive, "xl/worksheets/sheet1.xml").unwrap())
+            .unwrap();
+        assert!(xml.contains(
+            "<f>_xlfn.ISOWEEKNUM(WORKDAY.INTL(DATE(2020,12,31),1,1))+_xlfn.DAYS(10,7)</f>"
+        ));
         let imported = read_xlsx(&bytes).unwrap();
-        assert_eq!(imported.sheets[0].cells,model.sheets[0].cells);
+        assert_eq!(imported.sheets[0].cells, model.sheets[0].cells);
     }
 
     #[test]
@@ -5475,8 +5599,18 @@ mod tests {
             id: "sheet-1".into(),
             name: "Sheet 1".into(),
             cells: vec![
-                CellModel { row: 0, column: 0, value: Some(Value::from("名称")), ..Default::default() },
-                CellModel { row: 1, column: 0, value: Some(Value::from("Alpha")), ..Default::default() },
+                CellModel {
+                    row: 0,
+                    column: 0,
+                    value: Some(Value::from("名称")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 1,
+                    column: 0,
+                    value: Some(Value::from("Alpha")),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
@@ -5502,7 +5636,10 @@ mod tests {
                 },
                 oo_schema::FilterColumn {
                     column: 3,
-                    predicate: oo_schema::FilterPredicate::Between { min: 10.0, max: 50.0 },
+                    predicate: oo_schema::FilterPredicate::Between {
+                        min: 10.0,
+                        max: 50.0,
+                    },
                 },
                 oo_schema::FilterColumn {
                     column: 4,
@@ -5534,7 +5671,12 @@ mod tests {
         sheet.metadata.data_validations = vec![
             oo_schema::DataValidationRule {
                 id: "dv-range".into(),
-                range: GridRange { start_row: 1, start_column: 0, end_row: 5, end_column: 0 },
+                range: GridRange {
+                    start_row: 1,
+                    start_column: 0,
+                    end_row: 5,
+                    end_column: 0,
+                },
                 kind: oo_schema::DataValidationKind::ListRange("=A1:A10".into()),
                 allow_blank: true,
                 multiple: true,
@@ -5544,7 +5686,12 @@ mod tests {
             },
             oo_schema::DataValidationRule {
                 id: "dv-len".into(),
-                range: GridRange { start_row: 1, start_column: 1, end_row: 5, end_column: 1 },
+                range: GridRange {
+                    start_row: 1,
+                    start_column: 1,
+                    end_row: 5,
+                    end_column: 1,
+                },
                 kind: oo_schema::DataValidationKind::TextLength {
                     min: Some(2),
                     max: Some(10),
@@ -5558,7 +5705,12 @@ mod tests {
             },
             oo_schema::DataValidationRule {
                 id: "dv-op".into(),
-                range: GridRange { start_row: 1, start_column: 2, end_row: 5, end_column: 2 },
+                range: GridRange {
+                    start_row: 1,
+                    start_column: 2,
+                    end_row: 5,
+                    end_column: 2,
+                },
                 kind: oo_schema::DataValidationKind::WholeNumber {
                     min: 5,
                     max: 5,
@@ -5572,7 +5724,12 @@ mod tests {
             },
             oo_schema::DataValidationRule {
                 id: "dv-unique".into(),
-                range: GridRange { start_row: 1, start_column: 3, end_row: 5, end_column: 3 },
+                range: GridRange {
+                    start_row: 1,
+                    start_column: 3,
+                    end_row: 5,
+                    end_column: 3,
+                },
                 kind: oo_schema::DataValidationKind::Unique,
                 allow_blank: true,
                 multiple: false,
@@ -5582,12 +5739,22 @@ mod tests {
             },
         ];
         sheet.metadata.row_groups = vec![
-            oo_schema::OutlineGroup { start: 1, end: 5, collapsed: false },
-            oo_schema::OutlineGroup { start: 2, end: 3, collapsed: true },
+            oo_schema::OutlineGroup {
+                start: 1,
+                end: 5,
+                collapsed: false,
+            },
+            oo_schema::OutlineGroup {
+                start: 2,
+                end: 3,
+                collapsed: true,
+            },
         ];
-        sheet.metadata.column_groups = vec![
-            oo_schema::OutlineGroup { start: 1, end: 3, collapsed: true },
-        ];
+        sheet.metadata.column_groups = vec![oo_schema::OutlineGroup {
+            start: 1,
+            end: 3,
+            collapsed: true,
+        }];
         model.sheets.push(sheet);
 
         let bytes = write_xlsx(&model).unwrap();
@@ -5595,13 +5762,31 @@ mod tests {
         let restored = &imported.sheets[0].metadata;
         assert_eq!(restored.auto_filter, model.sheets[0].metadata.auto_filter);
         assert_eq!(restored.row_groups, model.sheets[0].metadata.row_groups);
-        assert_eq!(restored.column_groups, model.sheets[0].metadata.column_groups);
+        assert_eq!(
+            restored.column_groups,
+            model.sheets[0].metadata.column_groups
+        );
         assert!(restored.row_layout.is_empty());
         assert_eq!(restored.data_validations.len(), 4);
-        assert_eq!(restored.data_validations[0].kind, model.sheets[0].metadata.data_validations[0].kind);
-        assert_eq!(restored.data_validations[0].option_colors, model.sheets[0].metadata.data_validations[0].option_colors);
-        assert_eq!(restored.data_validations[1].kind, model.sheets[0].metadata.data_validations[1].kind);
-        assert_eq!(restored.data_validations[2].kind, model.sheets[0].metadata.data_validations[2].kind);
-        assert_eq!(restored.data_validations[3].kind, oo_schema::DataValidationKind::Unique);
+        assert_eq!(
+            restored.data_validations[0].kind,
+            model.sheets[0].metadata.data_validations[0].kind
+        );
+        assert_eq!(
+            restored.data_validations[0].option_colors,
+            model.sheets[0].metadata.data_validations[0].option_colors
+        );
+        assert_eq!(
+            restored.data_validations[1].kind,
+            model.sheets[0].metadata.data_validations[1].kind
+        );
+        assert_eq!(
+            restored.data_validations[2].kind,
+            model.sheets[0].metadata.data_validations[2].kind
+        );
+        assert_eq!(
+            restored.data_validations[3].kind,
+            oo_schema::DataValidationKind::Unique
+        );
     }
 }

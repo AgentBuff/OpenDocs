@@ -2295,23 +2295,27 @@
   .mm-footer__hint { display: none; }
   .mm-header { padding: 0 8px; gap: 4px; }
   .mm-header__title { min-width: 80px; flex: 1; }
+  .mm-header .oo-editor-identity__name, .mm-header .oo-editor-identity__tenant { display: none; }
   .mm-header .editor__star { display: grid; flex-shrink: 0; }
   .mm-header .editor__spacer { display: none; }
 }
 
-@media (max-width: 650px) {
+@media (max-width: 800px) {
   .mm-header {
     display: grid;
-    grid-template-columns: 30px 30px 1fr auto auto;
+    grid-template-columns: 30px 30px minmax(0, 1fr) auto auto auto;
     grid-template-rows: 36px 36px;
     flex-basis: 80px;
     padding: 2px 8px;
   }
   .mm-header .editor__topbar-sep { display: none; }
   .mm-header__title { width: 100%; max-width: none; min-width: 0; }
-  .mm-header__status { grid-row: 2; grid-column: 1 / -1; padding-left: 6px; justify-self: start; }
-  .mm-header .editor__topbar-actions { grid-row: 2; grid-column: 1 / -1; justify-self: end; gap: 3px; }
-  .mm-header .mindmap-presence-list { grid-row: 1; grid-column: 5; max-width: 92px; overflow: hidden; }
+  .mm-header__status { grid-row: 1; grid-column: 5; }
+  .mm-header .editor__topbar-actions { grid-row: 2; grid-column: 1 / -1; justify-self: stretch; justify-content: space-between; gap: 2px; }
+  .mm-header .mindmap-presence-list { grid-row: 1; grid-column: 6; max-width: 22vw; }
+}
+
+@media (max-width: 650px) {
   .mm-toolbar { padding-inline: 6px; }
   .mm-footer { padding-inline: 6px; white-space: nowrap; }
   .mm-footer__right { gap: 3px; }
@@ -2327,8 +2331,21 @@
   .mm-find-popover__row { gap: 4px; }
   .mm-find-popover input { flex: 1; min-width: 0; }
   .mm-find-popover button { white-space: nowrap; padding-inline: 6px; }
-  .mm-header__status { max-width: calc(100% - 164px); }
-  .mm-header__status span { overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-width: 480px) {
+  .mm-header__revision, .mm-header .oo-editor-identity__caret, .mm-header .ab-ask-agent-spark { display: none; }
+  .mm-header .oo-editor-identity, .mm-header .editor__share-btn { margin-left: 0; }
+  .mm-header .oo-editor-identity__trigger { padding: 2px; }
+  .mm-header .editor__share-btn, .mm-header .ab-ask-agent-btn { padding-inline: 6px; }
+  .mm-header .scene-review-button { padding: 6px; gap: 0; font-size: 0; position: relative; }
+  .mm-header .scene-review-button b {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    font-size: 10px;
+    background: var(--oo-color-surface);
+  }
 }
 
 .mm-print-page { display: none; }

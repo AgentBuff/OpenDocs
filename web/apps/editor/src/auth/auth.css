@@ -353,3 +353,15 @@
     display: none;
   }
 }
+
+.oo-auth-expired-title {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 650;
+}
+
+.oo-auth-primary-btn:disabled {
+  cursor: not-allowed;
+  background: #e4e4e7;
+  color: #52525b;
+}

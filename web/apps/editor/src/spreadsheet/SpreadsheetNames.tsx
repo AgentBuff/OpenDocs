@@ -12,30 +12,37 @@ export interface NamesProps {
   save?: (before: Named | null, after: Named | null) => Promise<boolean>;
 }
 
-export function NameBox({book,sheetId,selected,locate,save,label,manage,bounds}: NamesProps & {
-  label:string; manage:()=>void; bounds:{rows:number; columns:number};
+export function NameBox({book,sheetId,selected,save,label,manage,goTo}: NamesProps & {
+  label:string; manage:()=>void; goTo:(address:string,signal:AbortSignal)=>Promise<void>;
 }) {
   const [draft, setDraft] = useState<string>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const names = useMemo(() => visibleNames(book.metadata.namedRanges, sheetId), [book,sheetId]);
   const active = selected && names.find(n => n.sheetId === sheetId && rangeRef(n.range) === rangeRef(selected));
-  function close() { setError(""); setDraft(undefined); }
+  const pending=useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(()=>()=>pending.current?.abort(),[]);
+  function close() { pending.current?.abort(); setError(""); setDraft(undefined); }
+  async function jump(text:string) {
+    pending.current?.abort();
+    const controller=new AbortController();
+    pending.current=controller;
+    try {
+      await goTo(text,controller.signal);
+      if (!controller.signal.aborted) {
+        close();
+        document.querySelector<HTMLElement>(".ss .ss-grid__viewport")?.focus({preventScroll:true});
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "定位失败，请重试。");
+    }
+  }
   async function enter() {
     if (busy) return;
     const name = draft?.trim() ?? "";
     if (!name) return close();
-    const named = matchingName(names, name);
-    if (named) { close(); locate(named); return; }
-    const range = namedAddress(name);
-    if (range) {
-      if (range.endRow >= bounds.rows || range.endColumn >= bounds.columns)
-        return setError("地址超出现有工作表，请先添加行列。");
-      close();
-      locate({sheetId,range});
-      return;
-    }
-    if (!selected || !save) return setError("请输入当前表的地址或已有名称。");
+    if (matchingName(names,name) || /[!$:,，、;]/.test(name) || /^[a-z]{1,4}\d+$/i.test(name)) return jump(name);
+    if (!selected || !save) return setError("请输入地址或已有名称。");
     const issue = nameIssue(name,null,book.metadata.namedRanges);
     if (issue) return setError(issue);
     setBusy(true);
@@ -54,14 +61,15 @@ export function NameBox({book,sheetId,selected,locate,save,label,manage,bounds}:
       <button type="button" className="ss__formula-cell" aria-label="名称框" title="输入地址定位，或为选区命名"
         onClick={()=>setDraft(active?.name ?? label)}>{active?.name ?? label}</button> :
       <input aria-label="名称框" autoFocus value={draft} readOnly={busy} onFocus={e=>e.target.select()}
-        onChange={e=>{setDraft(e.target.value);setError("");}}
+        onChange={e=>{pending.current?.abort();setDraft(e.target.value);setError("");}}
         onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing){e.preventDefault();void enter();}}}/>}
     <button type="button" disabled={busy} aria-label="打开名称管理器" title="名称管理器" onClick={()=>{close();manage();}}>▾</button>
     {draft !== undefined && <div className="ss-name-box__menu" onMouseDown={e=>e.preventDefault()}>
       {error && <div role="alert">{error}</div>}
       <p>{save && selected ? "输入新名称并回车，为当前选区命名" : "输入名称或地址定位"}</p>
-      {names.map(n=><button type="button" key={n.name} disabled={busy} onClick={()=>{close();locate(n);}}>
-        <strong>{n.name}</strong><span>{rangeRef(n.range)}</span>
+      <p>定位示例　B2:D8、A:A、明细!C3</p>
+      {names.map(n=><button type="button" key={n.name} disabled={busy} onClick={()=>void jump(n.name)}>
+        <strong>{n.name}</strong><span>{n.sheetId!==sheetId && book.sheets.find(s=>s.id===n.sheetId)?.name+"!"}{rangeRef(n.range)}</span>
       </button>)}
     </div>}
   </div>;

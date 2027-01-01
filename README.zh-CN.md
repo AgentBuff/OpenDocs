@@ -26,6 +26,8 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
+Office 已内置共享界面包的[源码快照](CONTRIBUTING.md#更新共享界面包)，独立构建不需要先编译其他产品。
+
 先启动 AgentBuff Core 身份服务（默认 <http://127.0.0.1:18000>），再打开 [AgentBuff Office](http://127.0.0.1:5174/)。前端自动构建 WASM，代理到本机 8787 端口。请使用已获 `office` 权限的租户账号登录。请勿公开转发本机端口。
 
 联调时，[Core 控制台](http://127.0.0.1:5170/) 和 [Studio](http://127.0.0.1:5175/) 使用同一登录会话。Studio 内嵌草稿服务单独部署，使用独立数据目录。旧版 15176 网关仅供历史版本使用。详见[启动与迁移](RELEASE.md)、[配置](.env.example)和[安全边界](SECURITY.md)。

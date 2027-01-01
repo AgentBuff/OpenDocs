@@ -1,7 +1,13 @@
-//! Standard cells remain usable in other readers. Only AgentBuff understands
-//! this versioned worksheet extension. It is not an Excel pivot cache.
+//! The extension preserves the exact editor definition, including layout
+//! features with no mapping to a native SpreadsheetML table.
+mod native;
+mod reader;
+mod recover;
 use super::*;
+pub(super) use native::package;
 use oo_schema::SpreadsheetPivot;
+pub(super) use reader::{read_native, shares_drawing_links};
+pub(super) use recover::recover;
 
 const URI: &str = "urn:agentbuff:docs:spreadsheet:pivots:v1";
 
@@ -130,3 +136,6 @@ mod tests {
         .unwrap());
     }
 }
+
+#[cfg(test)]
+mod native_tests;

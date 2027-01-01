@@ -1,3 +1,6 @@
+import { offlineMarker, revokeOfflineOwner } from "./auth/offlineOwner.js";
+import { isDirectoryExpiry } from "./runtime/directoryAccess.js";
+import { accountStorage } from "./auth/accountStorage.js";
 import { authFetch, getCurrentActorId } from "./auth/index.js";
 /** 后端 API 的客户端封装。 */
 
@@ -20,10 +23,12 @@ export type ArtifactMeta = DocumentMeta;
 
 import { cacheRead, cachedRead, forgetCachedRead } from "./runtime/offlineReadCache.js";
 const typedArtifactApi = new ArtifactApiClient({ fetcher: authFetch });
-function rememberMeta(value: unknown): ArtifactMeta {
-  const meta = parseArtifactMeta(value, "artifact meta");
-  cacheRead(`meta:${meta.id}`, meta);
-  return meta;
+function rememberMeta(storage = accountStorage()) {
+  return (value: unknown): ArtifactMeta => {
+    const meta = parseArtifactMeta(value, "artifact meta");
+    if (storage === accountStorage()) cacheRead(`meta:${meta.id}`, meta, storage);
+    return meta;
+  };
 }
 
 /** 一批可重放的编辑变更，按服务端 revision 严格排序。 */
@@ -301,7 +306,18 @@ export const api = {
       : { cache: "no-store" }));
   },
   documentAccess: async (id: string) => {
-    const data = await request<{ artifactId: string; title: string; kind: string; security: unknown; watermark?: string; enforcedWatermark?: boolean; role: "owner" | "editor" | "viewer" }>(`/api/artifacts/${encodeURIComponent(id)}/access`, { cache: "no-store" });
+    const storage = accountStorage();
+    const invalidate = () => {
+      if (storage !== accountStorage() || !offlineMarker(id)) return;
+      revokeOfflineOwner(id);
+      forgetCachedRead(`meta:${id}`, storage);
+      forgetCachedRead("artifact-list", storage);
+    };
+    const data = await request<{ artifactId: string; title: string; kind: string; security: unknown; watermark?: string; enforcedWatermark?: boolean; role: "owner" | "editor" | "viewer" }>(`/api/artifacts/${encodeURIComponent(id)}/access`, { cache: "no-store" }).catch(reason => {
+      if (reason instanceof ApiRequestError && ([401, 403, 404].includes(reason.status) || isDirectoryExpiry(reason))) invalidate();
+      throw reason;
+    });
+    if (data.enforcedWatermark || data.role !== "owner") invalidate();
     if (data.enforcedWatermark !== undefined && (typeof data.enforcedWatermark !== "boolean" || (data.enforcedWatermark && !data.watermark))) throw new Error("强制水印信息无效");
     if (data.artifactId !== id || (data.watermark !== undefined && typeof data.watermark !== "string") || typeof data.title !== "string" || !["owner","editor","viewer"].includes(data.role)) throw new Error("文档访问信息无效");
     return { ...data, kind: asArtifactKind(data.kind, "access.kind"), security: parseFileSecurity(data.security) };
@@ -330,13 +346,15 @@ export const api = {
       method: "PUT", headers: {"content-type":"application/json"}, body: JSON.stringify({requestId,approve}),
     }),
   transferOwnership: async (plan: OwnershipPreview, transactionId: string) => {
+    const storage = accountStorage();
     await request<void>(`/api/artifacts/${encodeURIComponent(plan.artifactId)}/ownership`, {
       method: "PUT", headers: { "content-type": "application/json", "x-transaction-id": transactionId,
         "If-Match": `"${plan.revision}"` }, body: JSON.stringify(plan),
     });
-    forgetCachedRead("artifact-list");
-    forgetCachedRead(`meta:${plan.artifactId}`);
-    try { localStorage.removeItem("open-office:offline-snapshot:v1:" + encodeURIComponent(plan.artifactId)); }
+    revokeOfflineOwner(plan.artifactId);
+    forgetCachedRead("artifact-list", storage);
+    forgetCachedRead(`meta:${plan.artifactId}`, storage);
+    try { storage.removeItem("open-office:offline-snapshot:v1:" + encodeURIComponent(plan.artifactId)); }
     catch { /* Private storage may be unavailable. */ }
   },
   sharingDirectory: (id: string) =>
@@ -405,7 +423,7 @@ export const api = {
   linkTarget: (id: string) => typedArtifactApi.linkTarget(id),
   // Shared hits and excerpts must never enter the owner-only offline cache.
   searchArtifacts: (query: ArtifactSearchQuery, signal?: AbortSignal) => typedArtifactApi.searchArtifacts(query, signal),
-  listArtifacts: () => cachedRead("artifact-list", async () => (await typedArtifactApi.listArtifacts()).map(rememberMeta), value => {
+  listArtifacts: () => cachedRead("artifact-list", async storage => (await typedArtifactApi.listArtifacts()).map(rememberMeta(storage)), value => {
     if (!Array.isArray(value)) throw new Error("文件列表缓存无效");
     return value.map(item => parseArtifactMeta(item, "cached artifact"));
   }),
@@ -444,7 +462,7 @@ export const api = {
   listDocuments: () =>
     api.listArtifacts().then((artifacts) => artifacts.filter((artifact) => artifact.kind === "document")),
 
-  getMeta: (id: string) => cachedRead(`meta:${id}`, () => request<unknown>(`/api/artifacts/${id}`).then(rememberMeta), value => {
+  getMeta: (id: string) => cachedRead(`meta:${id}`, () => request<unknown>(`/api/artifacts/${id}`).then(value => parseArtifactMeta(value, "artifact meta")), value => {
     const meta = parseArtifactMeta(value, "cached artifact meta");
     if (meta.id !== id) throw new Error("文件信息缓存与当前文档不符");
     return meta;
@@ -456,7 +474,7 @@ export const api = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind, title, template, folderId, ...space }),
-    }).then(rememberMeta),
+    }).then(rememberMeta()),
 
   /** 重命名或收藏。 */
   patch: (id: string, changes: { title?: string; expectedTitle?: string; starred?: boolean }) =>
@@ -464,12 +482,19 @@ export const api = {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(changes),
-    }).then(rememberMeta),
+    }).then(rememberMeta()),
 
   /** 新的版本化 Artifact 快照入口；网络 JSON 先经过结构校验再交给业务层。 */
-  getArtifact: async (id: string, protectionVersion?: number) =>
-    parseSnapshot(await request<unknown>(`/api/artifacts/${id}/snapshot`, protectionVersion === undefined ? undefined :
-      { cache: "no-store", headers: { "x-spreadsheet-protection-version": String(protectionVersion) } })),
+  getArtifact: async (id: string, protectionVersion?: number, reportCopy?: (allow: boolean) => void) => {
+    const response = await authFetch(`/api/artifacts/${id}/snapshot`, {
+      cache: "no-store",
+      headers: protectionVersion === undefined ? undefined : { "x-spreadsheet-protection-version": String(protectionVersion) },
+    });
+    await checkResponse(response);
+    const snapshot = parseSnapshot(await response.json());
+    if (snapshot.artifact.kind === "spreadsheet") reportCopy?.(response.headers.get("x-office-offline-copy") === "owner");
+    return snapshot;
+  },
 
   getHistoryState: (id: string) =>
     request<DocumentHistoryState>(`/api/artifacts/${id}/history`),
@@ -517,13 +542,14 @@ export const api = {
     parseSnapshot(await request<unknown>(`/api/artifacts/${id}/revisions/${version}`)),
 
   copyRevision: async (id: string, version: number, kind: ArtifactKind, transactionId = randomId()) => {
+    const remember = rememberMeta();
     const data = await request<unknown>(`/api/artifacts/${id}/revisions/${version}/copy`, {
       method: "POST",
       headers: { "x-transaction-id": transactionId },
     });
     const copy = parseArtifactMeta(data, "revision copy");
     if (copy.kind !== kind || copy.id === id) throw new Error("返回的副本与所选文件不一致。");
-    return rememberMeta(copy);
+    return remember(copy);
   },
 
   restoreSnapshot: (id: string, version: number, expectedVersion: number, transactionId = randomId()) =>
@@ -618,9 +644,11 @@ export const api = {
   },
 
   remove: async (id: string) => {
+    const storage = accountStorage();
     await request<void>(`/api/artifacts/${id}`, { method: "DELETE" });
-    forgetCachedRead(`meta:${id}`);
-    forgetCachedRead("artifact-list");
+    revokeOfflineOwner(id);
+    forgetCachedRead(`meta:${id}`, storage);
+    forgetCachedRead("artifact-list", storage);
   },
 };
 
@@ -722,7 +750,7 @@ export interface PrivateColumn {
   maskRules?: PrivacyMask[];
   columnMoves?: Array<{at: number; count: number; insert: boolean}>;
   axisRevision?: number; sheetId: string; column: number; wholeRow?: boolean; publicHeader?: boolean; hiddenRows: number[]; assignedRows?: number[]; assignments?: RowAssignment[] }
-export interface SpreadsheetPolicy { version: number; storageEncrypted?: boolean; rules: SpreadsheetRule[]; privateColumns?: PrivateColumn[]; collectionSheetId?: string }
+export interface SpreadsheetPolicy { version: number; cellWriteMode?: "ss-cell-v1"; storageEncrypted?: boolean; rules: SpreadsheetRule[]; privateColumns?: PrivateColumn[]; collectionSheetId?: string }
 function validPrivateColumn(c: PrivateColumn) {
   return c && typeof c.sheetId === "string" && !!c.sheetId && Number.isSafeInteger(c.column) && c.column >= 0 && c.column < 16384
     && (c.inputPolicy === undefined || (c.wholeRow && c.inputPolicy && typeof c.inputPolicy.paused === "boolean"

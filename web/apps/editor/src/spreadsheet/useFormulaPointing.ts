@@ -1,11 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { columnToLetters, rangeRef, type CellCoordinate } from "@open-office/spreadsheet-ui";
 import type { GridRange } from "@open-office/schema/artifact";
-import { canPoint, cycleReference, referenceHighlights, sheetPrefix } from "./formulaReferences.js";
+import { rangeEditor, referenceAxis, tokenAt, type Extent, type Grip } from "./formulaRangeEdit.js";
+import { canAppendReference, canPoint, cycleReference, referenceHighlights, sheetPrefix } from "./formulaReferences.js";
 
 import type { GridTravel } from "./gridNavigation.js";
 import { MAX_COLUMNS, MAX_ROWS } from "./sheetDimensions.js";
 
+const hiddenReference = "引用范围包含不可见的单元格，已保留原公式";
 type Axis = "row" | "column" | "cell";
 type Pick = {
   axis: Axis;
@@ -16,9 +18,17 @@ type Pick = {
   prefix: string;
   suffix: string;
   value: string;
-  pointer: number | null;
+  gesture?: {
+    id: number; original: string; start: number; end: number; previous: Pick | null;
+    invalid: boolean;
+  };
   source: string;
 };
+
+function isFormulaField(field: EventTarget | null, value: string): field is HTMLInputElement {
+  return field instanceof HTMLInputElement && !field.readOnly && field.value === value &&
+    field.matches(".ss-grid__editor,.ss__formula-input");
+}
 
 function coordinate(node: Element | null) {
   const target = node?.closest<HTMLElement>("[data-cell]");
@@ -48,9 +58,20 @@ export function useFormulaPointing(
   origin: CellCoordinate,
   travel: GridTravel,
   visible: (range: GridRange) => boolean,
-  source?: { id: string; name: string },
+  source: { id: string; name: string } | undefined,
+  notify: (message: string) => void,
 ) {
   const pick = useRef<Pick | null>(null);
+  const formula = !!value?.trimStart().startsWith("=");
+  const [textMode, setTextMode] = useState(false);
+  useLayoutEffect(() => {
+    if (!formula) setTextMode(false);
+  }, [formula]);
+  const drag = useRef<{
+    pointer: number; field: HTMLInputElement; value: string; source: string;
+    axis: Axis; from: number; suffix: string; original: string; start: number; end: number;
+    edit: ReturnType<typeof rangeEditor>;
+  } | null>(null);
   const frame = useRef<number>();
   function stopScroll() {
     if (frame.current !== undefined) cancelAnimationFrame(frame.current);
@@ -64,23 +85,30 @@ export function useFormulaPointing(
     [sheet?.name, sheet?.id, value, sourceId]);
   const [reveal, setReveal] = useState<CellCoordinate | null>(null);
   useLayoutEffect(() => {
-    if (pick.current && pick.current.value !== value) {
+    if (drag.current && (drag.current.value !== value || drag.current.source !== sourceId)) {
+      drag.current = null;
+      stopScroll();
+      setHighlight(null);
+    }
+    if (pick.current && (pick.current.value !== value ||
+        (pick.current.gesture && pick.current.source !== sourceId))) {
       stopScroll();
       pick.current = null;
       setHighlight(null);
       setReveal(null);
     }
-  }, [value]);
+  }, [value, sourceId]);
 
-  function target(element: HTMLElement) {
+  function target(element: HTMLElement, grip = false, modifier = false) {
     const field = document.activeElement;
-    if (!value || !(field instanceof HTMLInputElement) || field.readOnly || field.value !== value ||
-        !field.matches(".ss-grid__editor,.ss__formula-input") || !element.closest(".ss")?.contains(field)) return null;
+    if (!value || !isFormulaField(field, value) || !element.closest(".ss")?.contains(field)) return null;
     const start = field.selectionStart ?? value.length, end = field.selectionEnd ?? start;
     const last = pick.current;
     const replace = last && last.field === field && value === last.value && start === end &&
       end === value.length - last.suffix.length ? last : null;
-    return replace || canPoint(value, start, end) ? { field, start, end, replace } : null;
+    const append = modifier && start === end && canAppendReference(value, start);
+    return grip || append || replace || canPoint(value, start, end)
+      ? { field, start, end, replace: append ? null : replace, append } : null;
   }
 
   // Moving from the inline editor to the persistent formula bar keeps the
@@ -103,7 +131,15 @@ export function useFormulaPointing(
 
   function keyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.altKey || event.nativeEvent.isComposing || !value) return;
+    if (event.key === "F2" && formula && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (!isFormulaField(event.target, value)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) setTextMode(mode => !mode);
+      return;
+    }
     if (event.key.startsWith("Arrow")) {
+      if (textMode) return;
       const edit = target(event.currentTarget);
       if (!edit || edit.start !== edit.end) return;
       const prior = edit.replace?.source === sourceId ? edit.replace : null;
@@ -116,7 +152,7 @@ export function useFormulaPointing(
       const p: Pick = {
         axis: prior?.axis ?? "cell", focus, lock: prior?.lock ?? 0,
         anchor: event.shiftKey && prior ? prior.anchor : focus,
-        field: edit.field, source: sourceId, pointer: null, value,
+        field: edit.field, source: sourceId, value,
         prefix: edit.replace?.prefix ?? value.slice(0, edit.start),
         suffix: edit.replace?.suffix ?? value.slice(edit.end),
       };
@@ -128,8 +164,7 @@ export function useFormulaPointing(
     }
     if (event.key !== "F4" || event.shiftKey || event.ctrlKey || event.metaKey) return;
     const field = event.target;
-    if (!(field instanceof HTMLInputElement) || field.readOnly || field.value !== value ||
-        !field.matches(".ss-grid__editor,.ss__formula-input")) return;
+    if (!isFormulaField(field, value)) return;
     const next = cycleReference(value, field.selectionStart ?? 0, field.selectionEnd ?? 0);
     if (!next) return;
     event.preventDefault();
@@ -169,7 +204,11 @@ export function useFormulaPointing(
     const text = (source ? sheetPrefix(source.name) : "") + token;
     const next = prefix + text + suffix;
     if (next !== field.value) {
-      field.setRangeText(text, prefix.length, field.value.length - suffix.length, "end");
+      // A new argument adds a comma before the selected address. The suffix
+      // may itself begin with a comma, so compute offsets from its length.
+      const end = field.value.length - suffix.length;
+      const start = Math.min(prefix.length, end);
+      field.setRangeText(prefix.slice(start) + text, start, end, "end");
       // Programmatic range replacement does not scroll the text like typing.
       // Once the editor reaches a neighbour, keep the new reference visible.
       if (!suffix) field.scrollLeft = field.scrollWidth;
@@ -180,10 +219,48 @@ export function useFormulaPointing(
       prev.startColumn === range.startColumn && prev.endColumn === range.endColumn ? prev : range);
     return true;
   };
-  function start(event: PointerEvent<HTMLDivElement>) {
+  // Preserve the entire draft (including a selection or an appended comma)
+  // until release. Returning to visible cells can resume the same gesture.
+  function restorePick(p: Pick) {
+    const before = p.gesture;
+    if (!before) return;
+    if (p.value !== before.original) {
+      p.value = before.original;
+      p.field.value = before.original;
+      change(before.original);
+    }
+    p.field.setSelectionRange(before.start, before.end);
+    setHighlight(null);
+  }
+  function underGrip(grid: HTMLDivElement, x: number, y: number) {
+    const node = document.elementsFromPoint(x, y).find(item => item.matches("[data-cell]") && grid.contains(item));
+    return coordinate(node ?? null);
+  }
+  function start(event: PointerEvent<HTMLDivElement>, bounds: Extent) {
     if (!value || event.button !== 0 || !event.isPrimary) return;
-    const edit = target(event.currentTarget);
+    const grip = (event.target as HTMLElement).dataset.refGrip as Grip | undefined;
+    const edit = target(event.currentTarget, !!grip, event.ctrlKey || event.metaKey);
     if (!edit) return;
+    if (grip) {
+      event.preventDefault();
+      event.stopPropagation();
+      const index = Number((event.target as HTMLElement).dataset.refIndex);
+      const item = highlights[index];
+      const down = underGrip(event.currentTarget, event.clientX, event.clientY);
+      if (!item || !down || !visible(item.range)) return;
+      const token = tokenAt(item.tokens, edit.start, edit.end);
+      stopScroll();
+      pick.current = null;
+      setHighlight(null);
+      setReveal(null);
+      drag.current = {
+        pointer: event.pointerId, field: edit.field, value, original: value, source: sourceId,
+        axis: referenceAxis(token.text), from: token.index, suffix: value.slice(token.index + token.text.length),
+        start: edit.start, end: edit.end, edit: rangeEditor(token.text, item.range, grip, down, bounds),
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
     const node = gridTarget(event.target as Element,event.clientX,event.clientY);
     if (!node || edit.field === node) return;
     const col = node.closest<HTMLElement>(".ss-grid__colhead-cell");
@@ -196,6 +273,7 @@ export function useFormulaPointing(
       if (node.closest('[data-access="hidden"]')) {
         event.preventDefault();
         event.stopPropagation();
+        notify(hiddenReference);
       }
       return;
     }
@@ -204,33 +282,62 @@ export function useFormulaPointing(
     event.currentTarget.setPointerCapture(event.pointerId);
     const { field, start, end, replace } = edit;
     const p: Pick = {
-      field, value, pointer: event.pointerId, source: sourceId,
+      field, value, source: sourceId,
+      gesture: { id: event.pointerId, original: value, start, end, previous: pick.current, invalid: false },
       axis, focus: cell, lock: replace?.axis === axis ? replace.lock : 0,
       anchor: replace && replace.axis === axis && replace.source === sourceId && event.shiftKey ? replace.anchor : cell,
-      prefix: replace ? replace.prefix : value.slice(0, start),
+      prefix: replace ? replace.prefix : value.slice(0, start) + (edit.append ? "," : ""),
       suffix: replace ? replace.suffix : value.slice(end),
     };
     stopScroll();
     if (update(p, cell)) pick.current = p;
+    else notify(hiddenReference);
   }
   function move(event: PointerEvent<HTMLDivElement>, viewport: HTMLDivElement | null) {
-    const p = pick.current;
-    if (!viewport || p?.pointer !== event.pointerId) return;
+    const resizing = drag.current;
+    const p = resizing ?? pick.current;
+    const pointer = resizing?.pointer ?? pick.current?.gesture?.id;
+    if (!viewport || !p || pointer !== event.pointerId || p.source !== sourceId) return;
     stopScroll();
     const { currentTarget: grid, clientX, clientY } = event;
     // Pointer capture sends movement to the grid. Hit-test again as the virtual
     // rows move under a stationary pointer, including when it leaves the grid.
     function tick() {
       frame.current = undefined;
-      if (!viewport || !p || p !== pick.current || p.pointer === null || !grid.isConnected ||
-          p.field !== document.activeElement || p.field.value !== p.value) return;
+      if (!viewport || !p || p !== (drag.current ?? pick.current) || (!resizing && !pick.current?.gesture) ||
+          !grid.isConnected || p.field !== document.activeElement || p.field.readOnly || p.field.value !== p.value) return;
       const rect = viewport.getBoundingClientRect();
       const right = rect.left + viewport.clientWidth, bottom = rect.top + viewport.clientHeight;
       const x = Math.max(rect.left + 1, Math.min(clientX, right - 2));
       const y = Math.max(rect.top + 1, Math.min(clientY, bottom - 2));
-      const node = gridTarget(document.elementFromPoint(x, y),x,y);
-      const cell = coordinate(node);
-      if (cell && grid.contains(node)) update(p, cell);
+      if (resizing) {
+        const cell = underGrip(grid, x, y);
+        const preview = cell && resizing.edit(cell);
+        const { field, from, suffix, original } = resizing;
+        // An invalid destination must not leave a partially dragged reference
+        // pointing at the last visible row on the way to a hidden row.
+        const allowed = preview && visible(preview.range);
+        const text = allowed ? preview.text : original.slice(from, original.length - suffix.length);
+        const next = original.slice(0, from) + text + suffix;
+        if (next !== field.value) {
+          field.setRangeText(text, from, field.value.length - suffix.length, "end");
+          const caret = next.length - suffix.length;
+          if (allowed) field.setSelectionRange(caret, caret);
+          else field.setSelectionRange(resizing.start, resizing.end);
+          resizing.value = next;
+          change(next);
+          setHighlight(allowed ? preview.range : null);
+        }
+      } else if (pick.current?.gesture) {
+        const current = pick.current;
+        const node = gridTarget(document.elementFromPoint(x, y),x,y);
+        const cell = node?.closest("[data-ref-grip]") ? underGrip(grid, x, y) : coordinate(node);
+        if (grid.contains(node) && (cell || node?.closest('[data-access="hidden"],[data-ref-grip]'))) {
+          const before = pick.current.gesture;
+          before.invalid = !cell || !update(current, cell);
+          if (before.invalid) restorePick(current);
+        }
+      }
       const dx = p.axis === "row" ? 0 : clientX < rect.left + 8 ? -1 : clientX > right - 8 ? 1 : 0;
       const dy = p.axis === "column" ? 0 : clientY < rect.top + 8 ? -1 : clientY > bottom - 8 ? 1 : 0;
       if (!dx && !dy) return;
@@ -242,12 +349,46 @@ export function useFormulaPointing(
     tick();
   }
   function end(event: PointerEvent<HTMLDivElement>) {
-    const p = pick.current;
-    if (p?.pointer === event.pointerId) {
-      p.pointer = null;
+    // A first-writer claim can hide the preview after the last pointermove.
+    // Recheck at release, even if the pointer did not move again.
+    const hidden = highlight && !visible(highlight);
+    const d = drag.current;
+    if (d?.pointer === event.pointerId) {
+      drag.current = null;
       stopScroll();
+      setHighlight(null);
+      if ((hidden || event.type !== "pointerup") && d.source === sourceId && d.field === document.activeElement &&
+          isFormulaField(d.field, d.value) && d.value !== d.original) {
+        d.field.value = d.original;
+        d.field.setSelectionRange(d.start, d.end);
+        change(d.original);
+        if (hidden && event.type === "pointerup") notify(hiddenReference);
+      }
+    }
+    const p = pick.current;
+    if (p?.gesture?.id === event.pointerId) {
+      stopScroll();
+      const before = p.gesture;
+      if (p.field !== document.activeElement || !isFormulaField(p.field, p.value) || p.source !== sourceId) {
+        pick.current = null;
+        setHighlight(null);
+        return;
+      }
+      if (before.invalid || hidden || event.type !== "pointerup") {
+        restorePick(p);
+        pick.current = before.previous;
+        if (event.type === "pointerup") notify(hiddenReference);
+        return;
+      }
+      p.gesture = undefined;
+      // Chromium may reset the caret between a modified pointerdown and
+      // pointerup. Resume keyboard expansion just before the original suffix.
+      const caret = p.value.length - p.suffix.length;
+      p.field.setSelectionRange(caret, caret);
     }
   }
-  return { start, move, end, highlights: highlights.filter(item => visible(item.range)),
-    reveal: pick.current?.source === sourceId ? reveal : null, highlight: pick.current?.source === sourceId ? highlight : null, prepareSheet, keyDown };
+  return { start, move, end, formula, textMode, highlights: highlights.flatMap((item, index) => visible(item.range) ? [{...item, index}] : []),
+    reveal: pick.current?.source === sourceId ? reveal : null,
+    highlight: (drag.current ?? pick.current)?.source === sourceId && highlight && visible(highlight) ? highlight : null,
+    prepareSheet, keyDown };
 }

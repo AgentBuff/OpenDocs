@@ -1,0 +1,370 @@
+/* ============================================================================
+ * @agentbuff/tokens — 3-Theme Parity
+ *   1. light (纯净白) — Neutral Nova crisp light
+ *   2. dark  (深邃黑) — Neutral Matte Obsidian
+ *   3. soft  (柔光暖) — Low-Glare Warm Rice-Paper
+ *
+ * Supports both [data-theme="light|dark|soft"] and legacy .oo-theme--* classes.
+ * 5-tier Quiet / affectUI shadow ladder:
+ *   --ab-shadow-plane | --ab-shadow-xs | --ab-shadow-rest | --ab-shadow-frame
+ *   --ab-shadow-toast | --ab-shadow-popover | --ab-shadow-dialog
+ * ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+ * 1. 纯净白 (light) — Default Theme
+ * ---------------------------------------------------------------------------- */
+:root,
+:root[data-theme="light"],
+[data-theme="light"],
+.oo-theme-root,
+.oo-theme--light,
+.oo-theme--office-light {
+  color-scheme: light;
+  --ab-theme-mode: light;
+
+  /* Surfaces & Canvas (Quiet: calm canvas + pure white content plane) */
+  --ab-bg-canvas: #f6f6f7;
+  --ab-bg-stage: #ffffff;
+  --ab-bg-surface: #ffffff;
+  --ab-bg-surface-raised: #ffffff;
+  --ab-bg-popover: #ffffff;
+  --ab-bg-input: #ffffff;
+  --ab-bg-subtle: #f5f5f5;
+  --ab-bg-muted: #f5f5f5;
+  --ab-bg-hover: #efefef;
+  --ab-bg-active: #e7e7ea;
+  --ab-bg-accent: #f5f5f5;
+  --ab-bg-accent-hover: #ececef;
+  --ab-bg-selection: #e4e4e7;
+  --ab-bg-code: #171717;
+  --ab-bg-code-subtle: #f4f4f6;
+  --ab-bg-overlay: rgba(0, 0, 0, 0.22);
+
+  /* Foreground / Ink (Neutral Nova) */
+  --ab-fg: #0a0a0a;
+  --ab-fg-secondary: #52525b;
+  --ab-fg-muted: #737373;
+  --ab-fg-subtle: #a1a1aa;
+  --ab-fg-disabled: rgba(10, 10, 10, 0.42);
+  --ab-fg-inverse: #fafafa;
+  --ab-text-primary: var(--ab-fg);
+  --ab-text-secondary: var(--ab-fg-secondary);
+  --ab-text-muted: var(--ab-fg-muted);
+
+  /* Primary Interactive Accent (Neutral Nova #171717) */
+  --ab-primary: #171717;
+  --ab-primary-hover: #2c2c2c;
+  --ab-primary-active: #0a0a0a;
+  --ab-primary-fg: #fafafa;
+  --ab-primary-soft: rgba(23, 23, 23, 0.07);
+  --ab-primary-soft-hover: rgba(23, 23, 23, 0.12);
+
+  /* Borders & Crisp Focus Ring */
+  --ab-border: #e5e5e5;
+  --ab-border-subtle: #efefef;
+  --ab-border-strong: #d4d4d4;
+  --ab-border-input: #e5e5e5;
+  --ab-input: var(--ab-border-input);
+  --ab-border-focus: #171717;
+  --ab-ring: #a1a1aa;
+  --ab-ring-focus: rgba(161, 161, 170, 0.45);
+  --ab-ring-halo: var(--ab-ring-focus);
+  --ab-focus-ring: 0 0 0 3px var(--ab-ring-halo);
+  --ab-hairline-ring: rgba(0, 0, 0, 0.09);
+
+  /* Semantic Status Palette */
+  --ab-success: #168053;
+  --ab-success-bg: #eaf7f0;
+  --ab-success-border: #cdebd9;
+
+  --ab-warning: #b45309;
+  --ab-warning-bg: #fdf4e5;
+  --ab-warning-border: #f3dcba;
+
+  --ab-danger: #dc2626;
+  --ab-danger-hover: #b91c1c;
+  --ab-danger-bg: #fef2f2;
+  --ab-danger-border: #fecaca;
+  --ab-danger-fg: #ffffff;
+
+  --ab-info: #0284c7;
+  --ab-info-bg: #f0f9ff;
+  --ab-info-border: #bae6fd;
+
+  /* Table & Controls */
+  --ab-table-header-bg: #f7f7f8;
+  --ab-table-row-hover: #f5f5f7;
+  --ab-table-divider: #efefef;
+  --ab-scrollbar-thumb: #d4d4d8;
+  --ab-switch-track-off: #d4d4d8;
+  --ab-switch-thumb: #ffffff;
+
+  /* 5-Tier Quiet / affectUI Shadow Ladder (0.5px crisp ring + soft elevation) */
+  --ab-shadow-plane:
+    0 0 1px rgba(0, 0, 0, 0.025),
+    -1px 0 6px rgba(0, 0, 0, 0.03);
+  --ab-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --ab-shadow-sm:
+    0 1px 3px rgba(0, 0, 0, 0.08),
+    0 1px 2px -1px rgba(0, 0, 0, 0.08);
+  --ab-shadow-sm-rest:
+    0 1px 3px rgba(0, 0, 0, 0.10),
+    0 1px 2px -1px rgba(0, 0, 0, 0.10);
+  --ab-shadow-rest: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --ab-shadow-frame:
+    0 0 0 0.5px rgba(0, 0, 0, 0.10),
+    0 1px 1px -1px rgba(0, 0, 0, 0.10),
+    0 1px 2px rgba(0, 0, 0, 0.05);
+  --ab-shadow-toast:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 4px 12px -2px rgba(0, 0, 0, 0.10),
+    0 1px 3px rgba(0, 0, 0, 0.06);
+  --ab-shadow-popover:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 8px 24px -6px rgba(0, 0, 0, 0.14),
+    0 2px 6px -2px rgba(0, 0, 0, 0.06);
+  --ab-shadow-dialog:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 24px 48px -12px rgba(0, 0, 0, 0.18),
+    0 4px 12px -4px rgba(0, 0, 0, 0.06);
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. 深邃黑 (dark) — Pure Neutral Matte Obsidian
+ * ---------------------------------------------------------------------------- */
+:root[data-theme="dark"],
+[data-theme="dark"],
+.oo-theme--dark,
+.oo-theme--office-dark {
+  color-scheme: dark;
+  --ab-theme-mode: dark;
+
+  /* Surfaces & Canvas */
+  --ab-bg-canvas: #121214;
+  --ab-bg-stage: #17171a;
+  --ab-bg-surface: #1c1c1f;
+  --ab-bg-surface-raised: #222226;
+  --ab-bg-popover: #242428;
+  --ab-bg-input: rgba(255, 255, 255, 0.045);
+  --ab-bg-subtle: #222226;
+  --ab-bg-muted: #26262a;
+  --ab-bg-hover: rgba(255, 255, 255, 0.06);
+  --ab-bg-active: #2a2a30;
+  --ab-bg-accent: #38383f;
+  --ab-bg-accent-hover: rgba(255, 255, 255, 0.08);
+  --ab-bg-selection: rgba(255, 255, 255, 0.18);
+  --ab-bg-code: #0d0d0f;
+  --ab-bg-code-subtle: #222226;
+  --ab-bg-overlay: rgba(0, 0, 0, 0.56);
+
+  /* Foreground / Ink */
+  --ab-fg: #fafafa;
+  --ab-fg-secondary: #a1a1aa;
+  --ab-fg-muted: #8a8a93;
+  --ab-fg-subtle: #71717a;
+  --ab-fg-disabled: rgba(250, 250, 250, 0.42);
+  --ab-fg-inverse: #111113;
+  --ab-text-primary: var(--ab-fg);
+  --ab-text-secondary: var(--ab-fg-secondary);
+  --ab-text-muted: var(--ab-fg-muted);
+
+  /* Primary Interactive Accent (Matte White #f4f4f5 w/ #111113 ink) */
+  --ab-primary: #f4f4f5;
+  --ab-primary-hover: #ffffff;
+  --ab-primary-active: #e4e4e7;
+  --ab-primary-fg: #111113;
+  --ab-primary-soft: rgba(255, 255, 255, 0.09);
+  --ab-primary-soft-hover: rgba(255, 255, 255, 0.14);
+
+  /* Borders & Crisp Focus Ring */
+  --ab-border: rgba(255, 255, 255, 0.10);
+  --ab-border-subtle: rgba(255, 255, 255, 0.06);
+  --ab-border-strong: rgba(255, 255, 255, 0.20);
+  --ab-border-input: rgba(255, 255, 255, 0.15);
+  --ab-input: var(--ab-border-input);
+  --ab-border-focus: rgba(255, 255, 255, 0.36);
+  --ab-ring: #737373;
+  --ab-ring-focus: rgba(255, 255, 255, 0.22);
+  --ab-ring-halo: var(--ab-ring-focus);
+  --ab-focus-ring: 0 0 0 3px var(--ab-ring-halo);
+  --ab-hairline-ring: rgba(255, 255, 255, 0.13);
+
+  /* Semantic Status Palette */
+  --ab-success: #4ade80;
+  --ab-success-bg: #16291f;
+  --ab-success-border: rgba(74, 222, 128, 0.22);
+
+  --ab-warning: #fbbf24;
+  --ab-warning-bg: #2b2313;
+  --ab-warning-border: rgba(251, 191, 36, 0.24);
+
+  --ab-danger: #f87171;
+  --ab-danger-hover: #ef4444;
+  --ab-danger-bg: #2e191b;
+  --ab-danger-border: rgba(248, 113, 113, 0.26);
+  --ab-danger-fg: #111113;
+
+  --ab-info: #38bdf8;
+  --ab-info-bg: rgba(56, 189, 248, 0.12);
+  --ab-info-border: rgba(56, 189, 248, 0.24);
+
+  /* Table & Controls */
+  --ab-table-header-bg: #19191d;
+  --ab-table-row-hover: rgba(255, 255, 255, 0.04);
+  --ab-table-divider: rgba(255, 255, 255, 0.07);
+  --ab-scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --ab-switch-track-off: #2e2e34;
+  --ab-switch-thumb: #fafafa;
+
+  /* 5-Tier Shadow Ladder (Dark: white 12–14% 0.5px ring + 3–4× deep shadow) */
+  --ab-shadow-plane:
+    0 0 1px rgba(255, 255, 255, 0.06),
+    -1px 0 8px rgba(0, 0, 0, 0.36);
+  --ab-shadow-xs: none;
+  --ab-shadow-sm: none;
+  --ab-shadow-sm-rest:
+    0 1px 3px rgba(0, 0, 0, 0.42),
+    0 1px 2px -1px rgba(0, 0, 0, 0.36);
+  --ab-shadow-rest: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --ab-shadow-frame:
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 1px 2px rgba(0, 0, 0, 0.40);
+  --ab-shadow-toast:
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 4px 12px -2px rgba(0, 0, 0, 0.42),
+    0 1px 3px rgba(0, 0, 0, 0.25);
+  --ab-shadow-popover:
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 12px 32px -8px rgba(0, 0, 0, 0.60);
+  --ab-shadow-dialog:
+    0 0 0 0.5px rgba(255, 255, 255, 0.14),
+    0 24px 48px -12px rgba(0, 0, 0, 0.65);
+}
+
+/* ----------------------------------------------------------------------------
+ * 3. 柔光暖 (soft) — Low-Glare Warm Rice-Paper Eye-Comfort Theme
+ * ---------------------------------------------------------------------------- */
+:root[data-theme="soft"],
+[data-theme="soft"],
+.oo-theme--soft,
+.oo-theme--office-soft {
+  color-scheme: light;
+  --ab-theme-mode: soft;
+
+  /* Surfaces & Canvas */
+  --ab-bg-canvas: #f1ede4;
+  --ab-bg-stage: #faf7f1;
+  --ab-bg-surface: #fffdf9;
+  --ab-bg-surface-raised: #fffdf9;
+  --ab-bg-popover: #fffdf9;
+  --ab-bg-input: #fffdf9;
+  --ab-bg-subtle: #f4efe6;
+  --ab-bg-muted: #f4efe6;
+  --ab-bg-hover: #ece6da;
+  --ab-bg-active: #e5ded0;
+  --ab-bg-accent: #efe9dd;
+  --ab-bg-accent-hover: #e7e0d2;
+  --ab-bg-selection: #e5dfd3;
+  --ab-bg-code: #231f1a;
+  --ab-bg-code-subtle: #f2ece1;
+  --ab-bg-overlay: rgba(27, 23, 20, 0.24);
+
+  /* Foreground / Ink */
+  --ab-fg: #231f1a;
+  --ab-fg-secondary: #5a5349;
+  --ab-fg-muted: #8c8478;
+  --ab-fg-subtle: #a89f92;
+  --ab-fg-disabled: rgba(35, 31, 26, 0.40);
+  --ab-fg-inverse: #fffdf9;
+  --ab-text-primary: var(--ab-fg);
+  --ab-text-secondary: var(--ab-fg-secondary);
+  --ab-text-muted: var(--ab-fg-muted);
+
+  /* Primary Interactive Accent (Matte Espresso #38322b) */
+  --ab-primary: #38322b;
+  --ab-primary-hover: #26211c;
+  --ab-primary-active: #1b1714;
+  --ab-primary-fg: #fffdf9;
+  --ab-primary-soft: rgba(56, 50, 43, 0.08);
+  --ab-primary-soft-hover: rgba(56, 50, 43, 0.13);
+
+  /* Borders & Crisp Focus Ring */
+  --ab-border: #e5dfd3;
+  --ab-border-subtle: #efeae0;
+  --ab-border-strong: #c9c0b0;
+  --ab-border-input: #dfd8ca;
+  --ab-input: var(--ab-border-input);
+  --ab-border-focus: #38322b;
+  --ab-ring: #9b9284;
+  --ab-ring-focus: rgba(56, 50, 43, 0.18);
+  --ab-ring-halo: var(--ab-ring-focus);
+  --ab-focus-ring: 0 0 0 3px var(--ab-ring-halo);
+  --ab-hairline-ring: rgba(45, 38, 28, 0.11);
+
+  /* Semantic Status Palette */
+  --ab-success: #1f7a52;
+  --ab-success-bg: #eaf4ee;
+  --ab-success-border: #cde4d5;
+
+  --ab-warning: #a66318;
+  --ab-warning-bg: #faf1e1;
+  --ab-warning-border: #ecd9b5;
+
+  --ab-danger: #b83b44;
+  --ab-danger-hover: #9e2d36;
+  --ab-danger-bg: #f9ecec;
+  --ab-danger-border: #efc9cb;
+  --ab-danger-fg: #fffdf9;
+
+  --ab-info: #0369a1;
+  --ab-info-bg: #eef5f9;
+  --ab-info-border: #c9dfec;
+
+  /* Table & Controls */
+  --ab-table-header-bg: #f4efe6;
+  --ab-table-row-hover: #f6f1e8;
+  --ab-table-divider: #ede7db;
+  --ab-scrollbar-thumb: #d6cec0;
+  --ab-switch-track-off: #d6cec0;
+  --ab-switch-thumb: #fffdf9;
+
+  /* 5-Tier Shadow Ladder (Warm stone 0.5px ring) */
+  --ab-shadow-plane:
+    0 0 1px rgba(45, 38, 28, 0.04),
+    -1px 0 6px rgba(45, 38, 28, 0.04);
+  --ab-shadow-xs: 0 1px 2px rgba(45, 38, 28, 0.05);
+  --ab-shadow-sm:
+    0 1px 3px rgba(45, 38, 28, 0.08),
+    0 1px 2px -1px rgba(45, 38, 28, 0.06);
+  --ab-shadow-sm-rest:
+    0 1px 3px rgba(45, 38, 28, 0.12),
+    0 1px 2px -1px rgba(45, 38, 28, 0.08);
+  --ab-shadow-rest: 0 1px 2px rgba(45, 38, 28, 0.05);
+  --ab-shadow-frame:
+    0 0 0 0.5px rgba(45, 38, 28, 0.12),
+    0 1px 1px -1px rgba(45, 38, 28, 0.09),
+    0 1px 2px rgba(45, 38, 28, 0.05);
+  --ab-shadow-toast:
+    0 0 0 0.5px rgba(45, 38, 28, 0.10),
+    0 4px 12px -2px rgba(45, 38, 28, 0.10),
+    0 1px 3px rgba(45, 38, 28, 0.06);
+  --ab-shadow-popover:
+    0 0 0 0.5px rgba(45, 38, 28, 0.10),
+    0 8px 24px -6px rgba(45, 38, 28, 0.14),
+    0 2px 6px -2px rgba(45, 38, 28, 0.06);
+  --ab-shadow-dialog:
+    0 0 0 0.5px rgba(45, 38, 28, 0.10),
+    0 24px 48px -12px rgba(45, 38, 28, 0.18),
+    0 4px 12px -4px rgba(45, 38, 28, 0.06);
+}
+
+/* Global subtle selection & scrollbars */
+::selection {
+  background: var(--ab-bg-selection);
+  color: var(--ab-fg);
+}
+
+:where([data-theme], .oo-theme-root) * {
+  scrollbar-color: var(--ab-scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}

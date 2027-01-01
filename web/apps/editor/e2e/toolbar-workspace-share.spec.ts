@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import jsQR from "jsqr";
@@ -6,7 +7,7 @@ import { checkedControl, checkedGuard } from "./support/toolbarChecks.js";
 const root = "http://127.0.0.1:8788/api/artifacts";
 const button = (target: Page | Locator, name: string) => target.getByRole("button", { name, exact: true });
 const account = () => "reader-" + randomUUID().slice(0,8);
-const as = (id: string) => ({ "x-oo-user":id });
+const as = (id: string) => (actorHeaders(id));
 const mark = (editor:string, area:string,...labels:string[]) => labels.forEach(label=>checkedControl(editor,area,label));
 const kinds = [
   ["document","文档","文档"],
@@ -38,12 +39,12 @@ async function openShare(page: Page, label: string) {
 
 for (const [kind,label,editor] of kinds) test(editor+"分享二维码解码、只读、编辑、撤权和无快照写入",async({page,request,browser},info)=>{
   test.setTimeout(90000);
-  const guest=account();
+  const guest=await fixtureMember(account());
   const created=await request.post(root,{data:{kind,title:"协作样例 · "+label}});
   expect(created.status()).toBe(201);
   const {id}=await created.json();
   const url=root+"/"+id;
-  const peer=await browser.newPage({extraHTTPHeaders:as(guest)});
+  const peer=await browser.newPage(actorSession(as(guest)));
   try {
     await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
     await page.goto("/?doc="+id+"&space=private&token=local#selection");
@@ -111,7 +112,7 @@ for (const [kind,label,editor] of kinds) test(editor+"分享二维码解码、�
 });
 
 test("通知分页、未读筛选、单条与本页已读、从提及定位讨论、撤权清除",async({page,request},info)=>{
-  const guest=account();
+  const guest=await fixtureMember(account());
   const {id}=await (await request.post(root,{data:{kind:"spreadsheet",title:"项目预算"}})).json();
   const url=root+"/"+id;
   const grant=url+"/collaborators/"+guest;
@@ -129,7 +130,7 @@ test("通知分页、未读筛选、单条与本页已读、从提及定位讨�
   try {
     expect((await request.put(grant,{data:{role:"editor"}})).status()).toBe(204);
     for(let i=1;i<=11;i++) await create(i);
-    await page.setExtraHTTPHeaders(as(guest));
+    await signInAs(page, as(guest));
     await page.goto("/");
     await expect(button(page,"协作通知")).toHaveAttribute("title","有未读通知");
     await open();
@@ -196,13 +197,13 @@ test("通知分页、未读筛选、单条与本页已读、从提及定位讨�
 });
 
 test("提及通知打开文档审阅和只读讨论，回复通知返回原讨论",async({page,request},info)=>{
-  const guest=account(), owner=account();
+  const guest=await fixtureMember(account()), owner=account();
   const {id}=await (await request.post(root,{headers:as(owner),data:{kind:"document",title:"新产品介绍"}})).json();
   const url=root+"/"+id;
   const transactionId=randomUUID();
   const threadId=randomUUID();
   const open=async(user:string,preview:string)=>{
-    await page.setExtraHTTPHeaders(as(user));
+    await signInAs(page, as(user));
     await page.goto("/");
     await button(page,"协作通知").click();
     const inbox=page.getByRole("dialog",{name:"协作通知"});
@@ -237,7 +238,7 @@ test("提及通知打开文档审阅和只读讨论，回复通知返回原讨�
 });
 
 test("窄屏通知进入白板原讨论，回复提及使用单一收件条目",async({page,request},info)=>{
-  const guest=account(), owner=account();
+  const guest=await fixtureMember(account()), owner=account();
   const {id}=await (await request.post(root,{headers:as(owner),data:{kind:"whiteboard",title:"设计走查"}})).json();
   const url=root+"/"+id;
   const threadId=randomUUID();
@@ -245,7 +246,7 @@ test("窄屏通知进入白板原讨论，回复提及使用单一收件条目",
     expect((await request.put(url+"/collaborators/"+guest,{headers:as(owner),data:{role:"editor"}})).status()).toBe(204);
     expect((await request.post(url+"/reviews",{headers:as(owner),data:{threadId,messageId:randomUUID(),body:"核对主图",mentions:[guest],
       anchor:{version:1,revision:1,x:123,y:23}}})).status()).toBe(201);
-    await page.setExtraHTTPHeaders(as(guest));
+    await signInAs(page, as(guest));
     await page.setViewportSize({width:390,height:844});
     await page.goto("/");
     for (const width of [320,390]) {
@@ -253,6 +254,18 @@ test("窄屏通知进入白板原讨论，回复提及使用单一收件条目",
       for (const layout of ["顶部横向导航","左侧纵向导航"]) {
         await expect(button(page,"协作通知")).toBeInViewport();
         await expect(button(page,"打开工具箱")).toBeInViewport({ratio:1});
+        if (process.env.SHEET_TEST_KEY) {
+          const product = page.getByRole("button", {name:/^切换应用，当前/});
+          const tenant = page.getByRole("button", {name:/^切换工作区，当前/});
+          const account = page.getByRole("button", {name:/^账号菜单，/});
+          for (const control of [product, tenant, account]) await expect(control).toBeInViewport({ratio:1});
+          await tenant.click();
+          await expect(page.getByRole("listbox", {name:"切换工作区"})).toBeInViewport({ratio:1});
+          await tenant.click();
+          await account.click();
+          await expect(page.getByRole("dialog", {name:"工作区设置"})).toBeInViewport({ratio:1});
+          await account.click();
+        }
         const tools = page.locator(".topbar-actions");
         expect(await tools.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
         await button(page,"切换为" + layout).click();
@@ -377,19 +390,30 @@ test("另一个窗口先保存后，冲突会重新读取组织范围并要求�
   } finally {await request.delete(url);}
 });
 
-test("未接入组织的所有者只看到自己授权过的成员", async ({page,request})=>{
+test("无本地组织的所有者按成员 ID 查找，拒绝向其他租户授权", async ({page,request})=>{
   const headers=as(account());
   const guest=account();
   const make=async()=> (await (await request.post(root,{headers,data:{kind:"document",title:"常用成员"}})).json()).id;
   const first=await make(), second=await make();
   try {
-    expect((await request.put(root+"/"+first+"/collaborators/"+guest,{headers,data:{role:"viewer"}})).status()).toBe(204);
-    await page.setExtraHTTPHeaders(headers);
+    const grant = () => request.put(root+"/"+first+"/collaborators/"+guest, { headers, data: {role:"viewer"} });
+    if (process.env.SHEET_TEST_KEY) expect((await grant()).status()).toBe(403);
+    await fixtureMember(guest);
+    expect((await grant()).status()).toBe(204);
+    await signInAs(page, headers);
     await page.goto("/?doc="+second);
     const share=await openShare(page,"文档");
     await button(share,"选择成员").click();
     await expect(share.getByText("成员目录")).toBeVisible();
     await expect(share.getByRole("combobox",{name:"按范围授权"})).toHaveCount(0);
+    const search = share.getByRole("searchbox", {name:"搜索成员"});
+    if (process.env.SHEET_TEST_KEY) {
+      await search.fill("other-tenant-only");
+      await expect(share.getByText("未找到匹配成员")).toBeVisible();
+      const denied = await request.put(root+"/"+second+"/collaborators/other-tenant-only", {headers,data:{role:"editor"}});
+      expect(denied.status()).toBe(403);
+    }
+    await search.fill(guest);
     await button(share,"选择成员 "+guest).click();
     await button(share,"保存权限").click();
     await expect(button(share,"调整权限 "+guest)).toBeVisible();
@@ -439,7 +463,7 @@ for (const [kind,label,editor] of kinds) test(editor+"转交所有权的确认�
   const title="设计评审 · "+editor+" "+account();
   const {id}=await (await request.post(root,{data:{kind,title}})).json();
   const url=root+"/"+id;
-  const peer=await browser.newPage({extraHTTPHeaders:headers});
+  const peer=await browser.newPage(actorSession(headers));
   const check=async(user:string,role:string)=>{
     const response=await request.get(url+"/access",{headers:as(user)});
     expect((await response.json()).role).toBe(role);
@@ -514,7 +538,7 @@ for (const [kind,label,editor] of kinds) test(editor+"转交所有权的确认�
 });
 
 test("转交预览列出移出的空间，成员加入后旧确认失效，窄屏可重新确认",async({page,request},info)=>{
-  const user=account(), guest=account();
+  const user=account(), guest=await fixtureMember(account());
   const headers=as(user), spaceUrl=root+"/spaces";
   const team=await (await request.post(spaceUrl,{headers,data:{name:"项目资料"}})).json();
   const space=spaceUrl+"/"+team.id;
@@ -527,7 +551,7 @@ test("转交预览列出移出的空间，成员加入后旧确认失效，窄�
   };
   try {
     expect((await request.put(url+"/collaborators/"+guest,{headers,data:{role:"editor"}})).status()).toBe(204);
-    await page.setExtraHTTPHeaders(headers);
+    await signInAs(page, headers);
     await page.goto("/?doc="+id);
     const share=await openShare(page,"文档");
     const dialog=page.getByRole("dialog",{name:"转交所有权"});
@@ -559,12 +583,12 @@ test("转交预览列出移出的空间，成员加入后旧确认失效，窄�
 });
 
 test("转交已成功但响应丢失时重试同一请求，不重复发送通知",async({page,request})=>{
-  const owner=account(), guest=account(), headers=as(owner);
+  const owner=account(), guest=await fixtureMember(account()), headers=as(owner);
   const {id}=await (await request.post(root,{headers,data:{kind:"document",title:"接收一次"}})).json();
   const url=root+"/"+id;
   try {
     await request.put(url+"/collaborators/"+guest,{headers,data:{role:"viewer"}});
-    await page.setExtraHTTPHeaders(headers);
+    await signInAs(page, headers);
     const keys:string[]=[];
     await page.route("**/api/artifacts/"+id+"/ownership",async route=>{
       if(route.request().method()!=="PUT") return route.continue();
@@ -595,10 +619,9 @@ test("转交已成功但响应丢失时重试同一请求，不重复发送通�
 });
 
 test("跨组织转交必须由目录审批人批准，所有者复核后旧窗口降权", async ({page,request,browser})=>{
-  test.skip(process.env.OO_TRUST_USER_HEADER!=="1","需要隔离身份");
   const {id}=await (await request.post(root,{data:{kind:"document",title:"跨组织交接"}})).json();
   const url=root+"/"+id;
-  const reviewer=await browser.newPage({extraHTTPHeaders:as("pm-01")});
+  const reviewer=await browser.newPage(actorSession(as("pm-01")));
   const target="outside-01";
   try {
     for (const [user,role] of [["pm-01","editor"],[target,"viewer"]])

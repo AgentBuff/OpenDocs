@@ -1437,12 +1437,22 @@ export class ArtifactApiClient {
 
   async submitTransaction(
     transaction: ArtifactCommandEnvelope,
+    options?: { cellProtectionVersion: number },
   ): Promise<ArtifactTransactionResult> {
+    let validator = String(transaction.baseRevision);
+    if (options) {
+      const version = options.cellProtectionVersion;
+      if (!Number.isSafeInteger(version) || version < 0 || transaction.origin !== "local" ||
+          transaction.commands.length !== 1 || transaction.commands[0]?.typeId !== "spreadsheet.setCell") {
+        throw new Error("单格提交条件无效");
+      }
+      validator = `ss-cell-v1:${version}:${transaction.baseRevision}`;
+    }
     const value = await this.request(`/api/artifacts/${encodeURIComponent(transaction.artifactId)}/transactions`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "if-match": `"${transaction.baseRevision}"`,
+        "if-match": `"${validator}"`,
         "x-transaction-id": transaction.transactionId,
       },
       body: JSON.stringify(transaction),

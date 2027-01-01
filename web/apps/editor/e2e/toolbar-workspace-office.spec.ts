@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "./support/officeIdentity.js";
 import { defaultImageTransform, type DocumentCommand, type SnapshotEnvelope } from "@open-office/schema/artifact";
 import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -181,10 +182,9 @@ test("在线 PDF 转换完成时重查复制权限，带强制水印时拒绝无
   request,
   browser,
 }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需本机多身份测试服务");
   const id = await uploadPdf(page),
     url = pdfRoot + "/" + id;
-  const viewer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "office-reader" } });
+  const viewer = await browser.newPage(actorSession(actorHeaders("office-reader")));
   try {
     expect(
       (await request.put(url + "/collaborators/office-reader", { data: { role: "viewer" } })).ok(),

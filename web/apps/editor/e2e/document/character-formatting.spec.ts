@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { expect, test } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
@@ -175,11 +176,10 @@ test("在光标处设置字符间距，输入前版本不变，输入后保留�
 });
 
 test("编辑者写入字符格式，查看者实时收到变更及撤销且不能提交", async ({ request, page, browser }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const { body, url, button, commit, read, remove } = await setup(page, request);
-  const viewer = "read-" + crypto.randomUUID();
-  const headers = { "x-oo-user": viewer };
-  const reader = await browser.newPage({ extraHTTPHeaders: headers });
+  const viewer = await fixtureMember("read-" + crypto.randomUUID());
+  const headers = actorHeaders(viewer);
+  const reader = await browser.newPage(actorSession(headers));
   try {
     const share = await request.put(url + "/collaborators/" + viewer, { data: { role: "viewer" } });
     expect(share.ok()).toBeTruthy();

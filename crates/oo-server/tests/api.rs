@@ -40,7 +40,7 @@ impl TestApp {
             router: build_router(AppState {
                 pool: pool.clone(),
                 store,
-                write_lock: Arc::new(tokio::sync::Mutex::new(())),
+                write_lock: Default::default(),
                 presence: Arc::new(tokio::sync::Mutex::new(
                     oo_server::presence::PresenceStore::default(),
                 )),
@@ -3229,7 +3229,10 @@ async fn spreadsheet_grid_projection_is_bounded_and_windowed() {
         .await;
     assert_eq!(status, StatusCode::OK, "结构投影:{structure}");
     let structure_sheets = structure["data"]["sheets"].as_array().unwrap();
-    let sparse = structure_sheets.iter().find(|sheet| sheet["id"] == "s1").unwrap();
+    let sparse = structure_sheets
+        .iter()
+        .find(|sheet| sheet["id"] == "s1")
+        .unwrap();
     assert_eq!(sparse["metadata"]["rowCount"], 201);
     assert_eq!(sparse["metadata"]["columnCount"], 301);
     assert!(structure_sheets
@@ -3405,7 +3408,11 @@ async fn spreadsheet_merge_sort_and_projection_semantics() {
     );
     let filtered = proj["data"]["filteredOutRows"].as_array().unwrap();
     // Header row 0 stays visible for condition filters; row 1 (value 20 <= 25) is filtered out.
-    assert_eq!(filtered, &[1], "表头第 0 行保留，值为 20 的第 1 行被筛选排除");
+    assert_eq!(
+        filtered,
+        &[1],
+        "表头第 0 行保留，值为 20 的第 1 行被筛选排除"
+    );
 }
 
 #[tokio::test]
@@ -4062,7 +4069,10 @@ async fn spreadsheet_export_and_extended_formulas() {
     assert_eq!(html_status, StatusCode::OK);
     let html = String::from_utf8(html_bytes.to_vec()).unwrap();
     assert!(html.contains("<title>销售统计表</title>"), "{html}");
-    assert!(html.contains(r#"<td style="text-align:right">300</td>"#), "{html}");
+    assert!(
+        html.contains(r#"<td style="text-align:right">300</td>"#),
+        "{html}"
+    );
 
     let (xlsx_status, xlsx_bytes) = app
         .send(get(&format!("/api/artifacts/{id}/export/xlsx")))
@@ -4759,14 +4769,16 @@ mod scene_reviews;
 #[path = "api/presentation_locks.rs"]
 mod presentation_locks;
 
+#[path = "api/spreadsheet_cell_condition.rs"]
+mod spreadsheet_cell_condition;
 #[path = "api/spreadsheet_cell_history.rs"]
 mod spreadsheet_cell_history;
-#[path = "api/spreadsheet_privacy.rs"]
-mod spreadsheet_privacy;
-#[path = "api/spreadsheet_mentions.rs"]
-mod spreadsheet_mentions;
 #[path = "api/spreadsheet_filter_views.rs"]
 mod spreadsheet_filter_views;
+#[path = "api/spreadsheet_mentions.rs"]
+mod spreadsheet_mentions;
+#[path = "api/spreadsheet_privacy.rs"]
+mod spreadsheet_privacy;
 
 #[path = "api/collection_form.rs"]
 mod collection_form;
@@ -4779,3 +4791,9 @@ mod cloud_files;
 
 #[path = "api/spreadsheet_presence.rs"]
 mod spreadsheet_presence;
+
+#[path = "api/spreadsheet_snapshot.rs"]
+mod spreadsheet_snapshot;
+
+#[path = "api/output_permissions.rs"]
+mod output_permissions;

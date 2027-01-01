@@ -1,0 +1,20 @@
+{
+  "name": "@agentbuff/tokens",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme": "./src/theme.ts",
+    "./css": "./src/index.css",
+    "./index.css": "./src/index.css",
+    "./style.css": "./src/index.css",
+    "./tokens.css": "./src/tokens.css",
+    "./themes.css": "./src/themes.css",
+    "./compat.css": "./src/compat.css"
+  }
+}

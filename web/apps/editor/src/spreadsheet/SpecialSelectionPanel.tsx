@@ -6,6 +6,7 @@ import { Select } from "@open-office/ui";
 import { areaSize } from "./selectionGeometry.js";
 import { kinds, specialSelection, typeNames, type ResultKind, type SpecialKind,
   type SpecialOptions, type SpecialContext } from "./specialSelection.js";
+import { workbookLocation } from "./workbookLocation.js";
 import { matchingName, visibleNames } from "./namedRanges.js";
 import type { SearchHighlight, SearchInput } from "./spreadsheetSearch.js";
 
@@ -13,7 +14,8 @@ export type Locator={
   snapshot?:SnapshotEnvelope;
   bounds:GridBounds;
   focus:CellCoordinate;
-  apply(areas:GridRange[]):void;
+  boundsFor(sheetId:string):GridBounds;
+  apply(sheetId:string,areas:GridRange[]):void;
 };
 
 type Props=Pick<SearchInput,"policy"|"protection"|"revision"|"personal"|"project"|"areas"> & {
@@ -49,24 +51,36 @@ export function SpecialSelectionPanel({model,active,revision,policy,protection,p
   const [loaded,load]=useState<Result>();
   const [submitted,submit]=useState<Query>();
   const runOnce=useRef(quick);
-  const sheet=model.sheets.find(s=>s.id===active);
-  const local=personal.get(active)?.spec;
+  const {boundsFor}=locator;
   const selectionKey=JSON.stringify(areas ?? []);
   const selection=useMemo<GridRange[]>(()=>JSON.parse(selectionKey),[selectionKey]);
   const target=kind==="address" || (!byFocus.includes(kind) && scope==="custom");
   const allowNames=!policy?.privateColumns?.length && !policy?.rules.some(r=>r.defaultAccess==="hidden");
   const snapshot=allowNames && (kind==="dependents" || kind==="precedents") ? locator.snapshot:undefined;
   const names=useMemo(()=>allowNames ?
-    visibleNames(model.metadata.namedRanges,active).filter(n=>n.sheetId===active) : [],[allowNames,model.metadata.namedRanges,active]);
+    visibleNames(model.metadata.namedRanges,active).filter(n=>kind==="address"
+      ? model.sheets.some(s=>s.id===n.sheetId && s.metadata.visibility==="visible") : n.sheetId===active)
+    : [],[allowNames,model,active,kind]);
   const address=target ? text.trim() : "";
-  const named=matchingName(names,address);
-  const resultSheet=protection?.collectionSheetId===active;
+  const location=useMemo(()=>{
+    if (kind==="address" && address) {
+      try { return workbookLocation(model,active,address,allowNames); }
+      catch (e) {return {error:e instanceof Error ? e.message : "无效的引用位置。"};}
+    }
+    const named=matchingName(names,address);
+    return {sheet:model.sheets.find(s=>s.id===active),address:named ? rangeRef(named.range):address};
+  },[kind,model,active,address,allowNames,names]);
+  const sheet=location.sheet;
+  const remote=sheet && sheet.id!==active;
+  const extent=useMemo(()=>remote ? boundsFor(sheet.id) : bounds,[remote,sheet,boundsFor,bounds]);
+  const local=sheet && personal.get(sheet.id)?.spec;
+  const resultSheet=!!sheet && protection?.collectionSheetId===sheet.id;
   const query=useMemo<Query|undefined>(()=>{
     if (!sheet || (target && !address)) return;
-    return {context:{sheet,revision,project,snapshot,personal:local,policy,bounds,focus,selection,resultSheet},
-      options:{kind,indirect,scope:byFocus.includes(kind) ? "used":scope,address:named ? rangeRef(named.range):address,types,same,editable}};
-  },[sheet,revision,project,local,policy,bounds.rows,bounds.columns,focus.row,focus.column,selection,resultSheet,
-    target,kind,scope,address,named,types,same,editable,snapshot,indirect]);
+    return {context:{sheet,revision,project,snapshot,personal:local,policy,bounds:extent,focus,selection,resultSheet},
+      options:{kind,indirect,scope:byFocus.includes(kind) ? "used":scope,address:location.address,types,same,editable}};
+  },[sheet,revision,project,local,policy,extent.rows,extent.columns,focus.row,focus.column,selection,resultSheet,
+    target,kind,scope,address,location.address,types,same,editable,snapshot,indirect]);
   useEffect(()=>{
     if (!query) return;
     const controller=new AbortController();
@@ -81,11 +95,11 @@ export function SpecialSelectionPanel({model,active,revision,policy,protection,p
   const result=loaded?.query===query ? loaded : undefined;
   const data=result?.data;
   useLayoutEffect(()=>{
-    if (!data?.areas.length || quick) return;
+    if (!data?.areas.length || quick || remote) return;
     highlight({sheetId:active,keys:new Set(),areas:data.areas});
     return ()=>highlight(undefined);
-  },[highlight,data,active,quick]);
-  function apply(ranges:GridRange[]) {locator.apply(ranges);close();}
+  },[highlight,data,active,quick,remote]);
+  function apply(ranges:GridRange[]) {if (sheet) {locator.apply(sheet.id,ranges);close();}}
   useEffect(()=>{
     if (!result) return;
     const enter=submitted===result.query || runOnce.current;
@@ -106,7 +120,7 @@ export function SpecialSelectionPanel({model,active,revision,policy,protection,p
         <option value="custom">指定范围</option>
       </Select></label>}
     {target ? <label className="ss-locate__field">引用位置
-      <input aria-label="引用位置" autoFocus className="ss__find-query" value={text} placeholder="A1, C3:D8, F:F 或本表名称"
+      <input aria-label="引用位置" autoFocus className="ss__find-query" value={text} placeholder={kind==="address" ? "A1, C3:D8 或 明细!F:F" : "A1, C3:D8, F:F 或本表名称"}
         onKeyDown={event=>{
           if (event.key==="Enter" && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -129,7 +143,8 @@ export function SpecialSelectionPanel({model,active,revision,policy,protection,p
     {!readonly && <label><input type="checkbox" checked={editable} onChange={e=>setEditable(e.target.checked)}/>仅选可编辑单元格</label>}
     <small>{hint}</small>
     <div className="ss-locate__summary" role="status">
-      {result?.error || (!query ? "可输入多个地址，用逗号分隔。" : !data ? "正在定位…" : !data.count ?
+      {remote && <span>目标工作表 · {sheet.name}</span>}
+      {location.error || result?.error || (!query ? "可输入多个地址，用逗号分隔。" : !data ? "正在定位…" : !data.count ?
         "未找到符合条件的可见单元格" : <>
           <strong>{data.count.toLocaleString("zh-CN")} 个单元格 · {data.areas.length} 个区域</strong>
           <span>{data.preview.join("、")}{data.areas.length>4?"…":""}</span>

@@ -47,7 +47,7 @@ impl TestApp {
             router: build_router(AppState {
                 pool: pool.clone(),
                 store: store.clone(),
-                write_lock: Arc::new(tokio::sync::Mutex::new(())),
+                write_lock: Default::default(),
                 presence: Arc::new(tokio::sync::Mutex::new(
                     oo_server::presence::PresenceStore::default(),
                 )),
@@ -309,6 +309,60 @@ async fn snapshot_reads_stay_consistent_during_edits_undo_and_redo() {
 }
 
 #[tokio::test]
+async fn live_sheet_snapshot_does_not_skip_integrity_or_version_checks() {
+    let app = TestApp::new().await;
+    let (status, created) = app
+        .json(
+            Request::post("/api/artifacts")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"kind":"spreadsheet"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = created["id"].as_str().unwrap();
+    let stream = app
+        .router
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/artifacts/{id}/event-stream?sinceRevision=1"))
+                .header("authorization", bearer(DEFAULT_TEST_USER))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let snapshot = || {
+        Request::get(format!("/api/artifacts/{id}/snapshot"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(app.json(snapshot()).await.0, StatusCode::OK);
+    let key = db::get_artifact_blob_keys(&app.pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .snapshot_key;
+    let bytes = app.store.get(&key).await.unwrap();
+    let mut artifact: ArtifactEnvelope = serde_json::from_slice(&bytes).unwrap();
+    // Retain the open stream and its validated head throughout. Replacing
+    // bytes without the registry and changing a registered revision both fail.
+    app.store.put(&key, b"invalid").await.unwrap();
+    assert_eq!(
+        app.json(snapshot()).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    artifact.revision += 1;
+    seed_snapshot(&app, &key, &artifact).await;
+    assert_eq!(
+        app.json(snapshot()).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    drop(stream);
+}
+
+#[tokio::test]
 async fn snapshot_load_still_rejects_a_corrupt_revision_pointer() {
     let app = TestApp::new().await;
     let (status, created) = app
@@ -359,7 +413,7 @@ async fn persistent_router(data_dir: &std::path::Path) -> axum::Router {
     build_router(AppState {
         pool,
         store,
-        write_lock: Arc::new(tokio::sync::Mutex::new(())),
+        write_lock: Default::default(),
         presence: Arc::new(tokio::sync::Mutex::new(
             oo_server::presence::PresenceStore::default(),
         )),

@@ -34,6 +34,26 @@ describe("agent-facing SDK adapter", () => {
     expect(() => buildTransaction({ artifactId: "a-1", actorId: "agent", baseRevision: 0, commands: [] })).toThrow("至少");
   });
 
+  it("uses a strict revision by default and only opts local single-cell requests into a policy check", async () => {
+    const validators: (string | null)[] = [];
+    const sdk = new OpenOfficeSdk({ fetcher: async (_, init) => {
+      validators.push(new Headers(init?.headers).get("if-match"));
+      throw new Error("captured request");
+    } });
+    const remote = buildTransaction({
+      artifactId: "a-1", actorId: "grid", baseRevision: 7, transactionId: "t", intentId: "i",
+      commands: [{ commandId: "a", typeId: "spreadsheet.setCell",
+        payload: { type: "setCell", sheetId: "s", row: 0, column: 0, value: "text" } }],
+    });
+    const local = { ...remote, origin: "local" as const };
+    await expect(sdk.submit(local)).rejects.toThrow("captured request");
+    await expect(sdk.submit(local, { cellProtectionVersion: 0 })).rejects.toThrow("captured request");
+    await expect(sdk.submit(remote, { cellProtectionVersion: 0 })).rejects.toThrow("单格提交条件无效");
+    await expect(sdk.submit(local, { cellProtectionVersion: -1 })).rejects.toThrow("单格提交条件无效");
+    await expect(sdk.submit({ ...local, commands: [...local.commands, ...local.commands] }, { cellProtectionVersion: 1 })).rejects.toThrow("单格提交条件无效");
+    expect(validators).toEqual(['"7"', '"ss-cell-v1:0:7"']);
+  });
+
   it("reads bounded context and carries citation refs through one typed facade", async () => {
     const calls: string[] = [];
     const sdk = new OpenOfficeSdk({

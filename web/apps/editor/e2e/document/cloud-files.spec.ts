@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import type { SnapshotEnvelope } from "@open-office/schema/artifact";
@@ -267,13 +268,12 @@ test("跨文件多选时后一个版本改变，清理首个暂存副本，刷�
 });
 
 test("来源在选择后关闭复制权限，拒绝跨账号复制且保留原文", async ({ request, browser }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要支持测试身份的隔离服务");
   const dest = await createDocumentFixture(request, "共享文档");
   const title = "共享资料-" + dest.artifactId.slice(-8);
   const source = await createDocumentFixture(request, title);
-  const peer = "copy-" + dest.artifactId.slice(-8);
+  const peer = await fixtureMember("copy-" + dest.artifactId.slice(-8));
   const page = await browser.newPage({
-    extraHTTPHeaders: { "x-oo-user": peer },
+    ...actorSession(actorHeaders(peer)),
     viewport: { width: 1440, height: 960 },
   });
   try {

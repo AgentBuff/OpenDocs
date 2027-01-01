@@ -27,14 +27,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-pub async fn private_response(mut response: axum::response::Response) -> axum::response::Response {
-    response.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("private, no-store"),
-    );
-    response
-}
-
 #[derive(sqlx::FromRow)]
 struct Link {
     id: String,
@@ -250,7 +242,7 @@ pub async fn manage(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     management(&state, &user, &id).await
 }
 
@@ -296,8 +288,7 @@ async fn commit(
         snapshot,
         envelope,
         Default::default(),
-        Some(update),
-        None,
+        spreadsheet_support::CommitMode::Collection(update),
     )
     .await?;
     Ok(())
@@ -323,7 +314,7 @@ pub async fn configure(
     headers: HeaderMap,
     Json(input): Json<Configure>,
 ) -> Result<Json<Value>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     owner(&state, &user, &id).await?;
     let tx = transaction(&headers)?;
     if let Some(record) = db::get_artifact_transaction(&state.pool, &id, &tx).await? {
@@ -476,7 +467,7 @@ pub async fn view(
     user: CurrentUser,
     Path(form_id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let link = by_id(&state, &form_id).await?;
     let access = allowed(&link, &user)?;
     if !open(&access) {
@@ -531,7 +522,7 @@ pub async fn answer(
     headers: HeaderMap,
     Json(body): Json<Answers>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let link = by_id(&state, &form_id).await?;
     let access = allowed(&link, &user)?;
     let tx = transaction(&headers)?;
@@ -613,7 +604,7 @@ pub(crate) async fn reminder_title(
     user: &CurrentUser,
     id: &str,
 ) -> Result<Option<String>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let link = match by_id(state, id).await {
         Ok(l) => l,
         Err(AppError::NotFound(_)) => return Ok(None),
@@ -662,7 +653,7 @@ pub async fn read_response(
     user: CurrentUser,
     Path((id, response)): Path<(String, String)>,
 ) -> Result<Json<Value>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let (link, access, row, revision) = owned_row(&state, &user, &id, &response).await?;
     let snap = head(&state, &link.artifact_id).await?;
     let sheet = link.sheet(grid(&snap)?)?;
@@ -689,7 +680,7 @@ pub async fn revise(
     headers: HeaderMap,
     Json(input): Json<Revision>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let (link, access, row, current) = owned_row(&state, &user, &id, &response).await?;
     let tx = transaction(&headers)?;
     if let Some(previous) = edit_replay(&state, &id, &tx).await? {

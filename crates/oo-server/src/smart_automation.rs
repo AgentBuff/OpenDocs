@@ -209,7 +209,7 @@ pub(crate) async fn flush_due(state: &AppState) -> Result<(), AppError> {
     if !pending {
         return Ok(());
     }
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let mut tx = state.pool.begin().await?;
     sqlx::query("INSERT INTO artifact_notifications(artifact_id,recipient,event,smart_sheet,smart_preview,smart_rule,smart_day,created_at)
       SELECT a.id,COALESCE(NULLIF(d.recipient,''),a.owner_id),'smartDue',d.sheet,d.preview,d.rule,d.due,?

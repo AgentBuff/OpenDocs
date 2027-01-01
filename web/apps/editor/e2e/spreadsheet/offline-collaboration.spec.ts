@@ -19,7 +19,7 @@ async function editRemote(request: APIRequestContext, id: string, column: number
 }
 async function open(page: Page, id: string) {
   page.on("dialog", dialog => void dialog.accept());
-  await page.goto(`/?doc=${id}`); await expect(page.locator("[data-cell='0:0']")).toBeVisible();
+  await page.goto(`./?doc=${id}`); await expect(page.locator("[data-cell='0:0']")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-offline-shell", "ready");
 }
 async function enter(page: Page, text: string, column = 0) {
@@ -48,7 +48,7 @@ test.describe("Spreadsheet canonical offline collaboration", () => {
     await expect(page.locator("[data-cell='0:0']")).toBeVisible();
     await enter(page, "local value"); await enter(page, "=SUM(3,4)", 1);
     await page.reload(); await expect(page.locator("[data-cell='0:0']")).toHaveText("local value"); await expect(page.locator("[data-cell='0:1']")).toHaveText("7");
-    await page.close(); const reopened = await context.newPage(); await reopened.goto(`/?doc=${id}`);
+    await page.close(); const reopened = await context.newPage(); await reopened.goto(`./?doc=${id}`);
     await expect(reopened.locator("[data-cell='0:0']")).toHaveText("local value");
     const copy = await verifyOfflinePanel(reopened, id, "spreadsheet", "local value", 3);
     expect(JSON.stringify(copy.payload.data)).toContain("=SUM(3,4)");
@@ -245,11 +245,13 @@ test.describe("Spreadsheet canonical offline collaboration", () => {
     await editRemote(request, id, 1, "福田店", 1);
     await open(page, id);
     const original = await snapshot(request, id);
-    const peer = await browser.newPage(sheetSession(viewer));
+    const session = sheetSession(viewer);
+    session.storageState.origins[0].origin = new URL(page.url()).origin;
+    const peer = await browser.newPage(session);
     const before = ["南山店", "福田店", "", ""];
     const after = ["", "", "南山店", "福田店"];
     try {
-      await peer.goto(`/?doc=${id}&shared=1`);
+      await peer.goto(`./?doc=${id}&shared=1`);
       await expect(peer.getByRole("main", { name: "只读表格" })).toBeVisible();
       await expect(secondRow(peer)).toHaveText(before);
       let navigations = 0;

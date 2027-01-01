@@ -1,3 +1,4 @@
+import { actorHeaders, hasTestIdentities } from "./support/officeIdentity.js";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import {
@@ -15,9 +16,9 @@ test("另存 PDF 到个人文件保留原件与权限隔离，重开可继续替
   const original = pdfRoot + "/" + (await uploadPdf(page, source));
   let copy = "";
   try {
-    const peer = { headers: { "x-oo-user": "pdf-copy-reader" } };
+    const peer = { headers: actorHeaders("pdf-copy-reader") };
     const snapshot = await (await request.get(original + "/snapshot")).json();
-    if (process.env.OO_TRUST_USER_HEADER === "1") {
+    if (hasTestIdentities) {
       expect(
         (
           await request.put(original + "/collaborators/pdf-copy-reader", {
@@ -44,7 +45,7 @@ test("另存 PDF 到个人文件保留原件与权限隔离，重开可继续替
     copy = pdfRoot + "/" + id;
     expect(copy).not.toBe(original);
     await expect(panel).toContainText("副本已保存到个人文件");
-    if (process.env.OO_TRUST_USER_HEADER === "1") {
+    if (hasTestIdentities) {
       for (const path of ["/snapshot", "/source", "/access"])
         expect([403, 404]).toContain(
           (await request.get(copy + path, peer)).status(),

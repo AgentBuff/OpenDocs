@@ -63,18 +63,18 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 34px;
-  padding: 0 13px;
-  border: 1px solid var(--oo-color-border);
+  height: var(--ab-control-h, 36px);
+  padding: 0 16px;
+  border: 1px solid var(--ab-input, var(--oo-color-border));
   border-radius: var(--ab-radius-md, 10px);
-  background: var(--oo-color-surface);
-  color: var(--oo-color-text-secondary);
-  font-size: 13px;
-  font-weight: 550;
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  font-size: 13.5px;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   text-decoration: none;
-  box-shadow: var(--oo-shadow-1);
+  box-shadow: var(--ab-shadow-xs, var(--oo-shadow-1));
   transition:
     background var(--oo-motion-fast) var(--oo-motion-ease),
     border-color var(--oo-motion-fast) var(--oo-motion-ease),
@@ -84,9 +84,9 @@ button {
 }
 
 .btn:hover:not(:disabled) {
-  border-color: var(--oo-color-accent-border, var(--oo-color-border-strong));
-  background: var(--oo-color-surface-hover);
-  color: var(--oo-color-text);
+  border-color: var(--ab-border-strong, var(--oo-color-border-strong));
+  background: var(--ab-bg-hover, var(--oo-color-surface-hover));
+  color: var(--ab-text-primary, var(--oo-color-text));
 }
 
 .btn:active:not(:disabled) {
@@ -95,7 +95,7 @@ button {
 
 .btn:focus-visible {
   outline: none;
-  box-shadow: var(--oo-focus-ring);
+  box-shadow: var(--ab-ring-halo, var(--oo-focus-ring));
 }
 
 .btn:disabled {
@@ -105,7 +105,7 @@ button {
 
 .btn--primary {
   background: var(--oo-color-accent-fill, var(--oo-color-accent));
-  border-color: var(--oo-color-accent-fill, var(--oo-color-accent));
+  border-color: transparent;
   color: var(--oo-color-text-inverse);
   box-shadow: none;
 }
@@ -113,7 +113,7 @@ button {
 .btn--primary:hover:not(:disabled) {
   color: var(--oo-color-text-inverse);
   background: var(--oo-color-accent-hover);
-  border-color: var(--oo-color-accent-hover);
+  border-color: transparent;
   box-shadow: var(--oo-shadow-1);
 }
 

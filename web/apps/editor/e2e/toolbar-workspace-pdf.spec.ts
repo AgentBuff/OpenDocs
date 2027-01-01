@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import jsQR from "jsqr";
 import { test, expect, type Page } from "@playwright/test";
@@ -335,10 +336,10 @@ test("PDF 伪装文件、非法选区、协作者和原件权限边界", async (
         })
       ).status(),
     ).toBe(400);
-    if (process.env.OO_TRUST_USER_HEADER === "1") {
-      const headers = { "x-oo-user": "pdf-reader" };
+    if (hasTestIdentities) {
+      const headers = actorHeaders("pdf-reader");
       expect((await request.put(url + "/collaborators/pdf-reader", { data: { role: "viewer" } })).ok()).toBe(true);
-      const peer = await browser.newPage({ extraHTTPHeaders: headers });
+      const peer = await browser.newPage(actorSession(headers));
       try {
         await peer.goto("/?doc=" + id + "&shared=1");
         await expect(peer.locator(".pdf-paper[data-ready=true]")).toBeVisible();
@@ -404,11 +405,10 @@ test("PDF 跨页反向选字逐页保存，框选扫描区域并刷新", async (
 });
 
 test("禁下载只请求单页图片，强制水印写入像素，撤权后在旧窗口拒绝翻页", async ({ browser, page, request }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需本机多身份测试服务");
   const id = await uploadPdf(page);
   const url = pdfRoot + "/" + id;
-  const headers = { "x-oo-user": "restricted-pdf" };
-  const peer = await browser.newPage({extraHTTPHeaders: headers});
+  const headers = actorHeaders("restricted-pdf");
+  const peer = await browser.newPage(actorSession(headers));
   const paths: string[] = [];
   peer.on("request", r => paths.push(new URL(r.url()).pathname));
   try {
@@ -485,10 +485,9 @@ test("从第三页反向选择到首页，按页保存中间页文字并重开",
 });
 
 test("受限预览单页失败可重试，始终不请求原件", async ({ browser, page, request }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需本机多身份测试服务");
   const id = await uploadPdf(page);
   const url = pdfRoot + "/" + id;
-  const peer = await browser.newPage({extraHTTPHeaders:{"x-oo-user":"preview-retry"}});
+  const peer = await browser.newPage(actorSession(actorHeaders("preview-retry")));
   try {
     expect((await request.put(url+"/collaborators/preview-retry",{data:{role:"viewer"}})).ok()).toBe(true);
     const policy = await (await request.get(url+"/security")).json();

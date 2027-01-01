@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import { checkedControl } from "./support/toolbarChecks.js";
@@ -16,12 +17,12 @@ const button = (page: Page, name: string) => page.getByRole("button", { name, ex
 
 for (const [kind, editor, format] of editors) test(editor + "安全设置、查看者复制限制、水印与权限更新", async ({ page, request, browser }, info) => {
   test.setTimeout(90000);
-  const guest = "reader-" + randomUUID().slice(0, 8);
-  const headers = { "x-oo-user": guest };
+  const guest = await fixtureMember("reader-" + randomUUID().slice(0, 8));
+  const headers = actorHeaders(guest);
   const canDiscuss = kind !== "presentation" && kind !== "mindmap";
   const { id } = await (await request.post(root, { data: { kind, title: "春季提案 · " + editor } })).json();
   const url = root + "/" + id;
-  const peer = await browser.newPage({ extraHTTPHeaders: headers });
+  const peer = await browser.newPage(actorSession(headers));
   const read = async () => (await request.get(url + "/security")).json();
   const mark = (...labels: string[]) => labels.forEach(label => checkedControl(editor, "安全设置", label));
   try {
@@ -88,7 +89,9 @@ for (const [kind, editor, format] of editors) test(editor + "安全设置、查�
     for (const [name, value] of Object.entries(style)) {
       await expect(tile).toHaveCSS(name === "fontSize" ? "font-size" : name, value);
     }
+    const download = button(peer, kind === "document" ? "下载 DOCX" : "下载 Excel");
     await expect(peer.locator("a[download]:visible")).toHaveCount(0);
+    if (kind === "document" || kind === "spreadsheet") await expect(download).toHaveCount(0);
     for (const event of ["copy", "cut", "dragstart", "contextmenu"]) {
       expect(await peer.evaluate(type => document.body.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })), event)).toBe(false);
     }
@@ -163,7 +166,13 @@ for (const [kind, editor, format] of editors) test(editor + "安全设置、查�
     await expect(tile).toHaveCount(0);
     if (canDiscuss) await expect(button(peer, "发送回复")).toHaveCount(0);
     expect(await peer.evaluate(() => document.body.dispatchEvent(new Event("copy", { bubbles: true, cancelable: true })))).toBe(true);
-    if (kind === "document" || kind === "spreadsheet") await expect(peer.locator("a[download]").first()).toBeVisible();
+    if (kind === "document" || kind === "spreadsheet") {
+      const received = peer.waitForEvent("download");
+      await (process.env.SHEET_TEST_KEY ? download : peer.locator("a[download]").first()).click();
+      const file = await received;
+      expect(file.suggestedFilename()).toMatch(new RegExp("[.]" + format + "$"));
+      expect(await file.failure()).toBeNull();
+    }
     expect(await (await request.get(url + "/snapshot")).json()).toEqual(before);
   } finally {
     await request.delete(url);
@@ -198,8 +207,8 @@ test("安全设置并发修改后要求重新读取，旧窗口不能覆盖新�
 test("空间水印与文件设置叠加，保留账号，查看者搜索不返回受限正文", async ({ page, request }) => {
   test.setTimeout(60000);
   const owner = "team-" + randomUUID().slice(0, 8);
-  const guest = "member-" + randomUUID().slice(0, 8);
-  const headers = { "x-oo-user": owner }, reader = { "x-oo-user": guest };
+  const guest = await fixtureMember("member-" + randomUUID().slice(0, 8));
+  const headers = actorHeaders(owner), reader = actorHeaders(guest);
   const teams = root + "/spaces";
   const space = (await (await request.post(teams, { headers, data: { name: "协作安全" } })).json()).id;
   const change = async (action: object) => {
@@ -227,7 +236,7 @@ test("空间水印与文件设置叠加，保留账号，查看者搜索不返�
     };
     await edit(false,true);
     expect(await search()).toEqual([]);
-    await page.setExtraHTTPHeaders(reader);
+    await signInAs(page, reader);
     await page.goto("/?doc=" + id);
     const tile = page.locator(".space-watermark span").first();
     await expect(tile).toHaveText("项目组 · " + guest);

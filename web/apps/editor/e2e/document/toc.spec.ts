@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { DocumentCommand, PageColumns, SnapshotEnvelope } from "@open-office/schema/artifact";
 import { createDocumentFixture, deleteFixture, openDocument, readArtifactRevision } from "../support/fixtures.js";
@@ -216,11 +217,10 @@ test("修改目录、撤销和重做，标题改名与升降级后即时刷新�
 });
 
 test("远端改动目录时保留本地草稿，阻止过期覆盖", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const file = await createDocumentFixture(request, "目录协作");
   const id = file.artifactId;
-  const writer = "writer-" + crypto.randomUUID();
-  const other = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": writer } });
+  const writer = await fixtureMember("writer-" + crypto.randomUUID());
+  const other = await browser.newPage(actorSession(actorHeaders(writer)));
   try {
     expect((await request.put(base + id + "/collaborators/" + writer, { data: { role: "editor" } })).ok()).toBe(true);
     await openDocument(page, id);

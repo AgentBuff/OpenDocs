@@ -95,7 +95,12 @@ fn operator_error_f64(label: &str, min: f64, max: f64, operator: ValidationOpera
     }
 }
 
-fn check_text_length(len: u32, min: Option<u32>, max: Option<u32>, operator: ValidationOperator) -> bool {
+fn check_text_length(
+    len: u32,
+    min: Option<u32>,
+    max: Option<u32>,
+    operator: ValidationOperator,
+) -> bool {
     match operator {
         ValidationOperator::Between => len >= min.unwrap_or(0) && len <= max.unwrap_or(u32::MAX),
         ValidationOperator::NotBetween => len < min.unwrap_or(0) || len > max.unwrap_or(u32::MAX),
@@ -231,8 +236,7 @@ pub(super) fn check_writes(
         if rules.is_empty() {
             continue;
         }
-        let mut previous: BTreeMap<_, _> =
-            before.iter().map(|c| ((c.row, c.column), c)).collect();
+        let mut previous: BTreeMap<_, _> = before.iter().map(|c| ((c.row, c.column), c)).collect();
         let mut calculator = None;
         let mut cache = RuleEvalCache::default();
         for cell in after {
@@ -420,9 +424,7 @@ fn check_cell<'a>(
             }
             Kind::Decimal { min, max, operator } => {
                 if !check_operator_f64(number()?, *min, *max, *operator) {
-                    return Err(rejected(&operator_error_f64(
-                        "数值", *min, *max, *operator,
-                    )));
+                    return Err(rejected(&operator_error_f64("数值", *min, *max, *operator)));
                 }
             }
             Kind::Date {
@@ -847,9 +849,24 @@ mod tests {
             id: "options".into(),
             name: "Options".into(),
             cells: vec![
-                CellModel { row: 0, column: 0, value: Some(json!("待办")), ..Default::default() },
-                CellModel { row: 2, column: 0, value: Some(json!("进行中")), ..Default::default() },
-                CellModel { row: 3, column: 0, formula: Some("=\"已完成\"".into()), ..Default::default() },
+                CellModel {
+                    row: 0,
+                    column: 0,
+                    value: Some(json!("待办")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 2,
+                    column: 0,
+                    value: Some(json!("进行中")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 3,
+                    column: 0,
+                    formula: Some("=\"已完成\"".into()),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
@@ -920,26 +937,39 @@ mod tests {
             name: "Main".into(),
             cells: vec![
                 // Pre-existing duplicates in B1 and B2 before rule added
-                CellModel { row: 0, column: 1, value: Some(json!("DUP")), ..Default::default() },
-                CellModel { row: 1, column: 1, value: Some(json!(" dup ")), ..Default::default() },
+                CellModel {
+                    row: 0,
+                    column: 1,
+                    value: Some(json!("DUP")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 1,
+                    column: 1,
+                    value: Some(json!(" dup ")),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
-        uniq_sheet.metadata.data_validations.push(DataValidationRule {
-            id: "dv-unique".into(),
-            range: GridRange {
-                start_row: 0,
-                start_column: 1,
-                end_row: 10,
-                end_column: 1,
-            },
-            kind: Kind::Unique,
-            allow_blank: true,
-            multiple: false,
-            warning_only: false,
-            error_message: Some("该区域不允许录入重复项".into()),
-            option_colors: BTreeMap::new(),
-        });
+        uniq_sheet
+            .metadata
+            .data_validations
+            .push(DataValidationRule {
+                id: "dv-unique".into(),
+                range: GridRange {
+                    start_row: 0,
+                    start_column: 1,
+                    end_row: 10,
+                    end_column: 1,
+                },
+                kind: Kind::Unique,
+                allow_blank: true,
+                multiple: false,
+                warning_only: false,
+                error_message: Some("该区域不允许录入重复项".into()),
+                option_colors: BTreeMap::new(),
+            });
         let mut uniq = SpreadsheetEngine::new(
             SpreadsheetModel {
                 sheets: vec![uniq_sheet],

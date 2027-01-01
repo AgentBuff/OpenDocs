@@ -206,7 +206,12 @@ def stage(data, destination, binaries, version, offline, backup):
         shutil.copytree(data / "blobs", destination / "blobs")
     if backup is not None:
         recover_unregistered(destination, backup, data)
-    verify_objects(destination)
+    # Never let a rebuild tool implicitly migrate an old unbound directory
+    # to Core tenant storage. Only rehearse/switch an existing v36 + 0040 pair.
+    if version == 36:
+        verify_directory(destination, version)
+    else:
+        verify_objects(destination)
     before = snapshot_count(destination)
     for name, args in [("migrate-artifact-schema", ["--apply"]),
                        ("rebuild-asset-references", ["--apply"]),
@@ -227,17 +232,22 @@ def verify_directory(data, version, expected_count=None):
             raise SystemExit("数据库校验失败，未切换目录")
         # The repository skips 0007. max(version) alone misses gaps.
         migrations = dict(db.execute("SELECT version,success FROM _sqlx_migrations"))
-        if migrations != {n: 1 for n in range(1, 38) if n != 7}:
-            raise SystemExit("需要配套的数据库迁移 0037")
-    print(f"校验完成，{count} 个 v{version} 快照，数据库 0037")
+        last = 40 if version == 36 else 37
+        if migrations != {n: 1 for n in range(1, last + 1) if n != 7}:
+            raise SystemExit(f"需要配套的数据库迁移 {last:04d}")
+        if version == 36:
+            for table in ("artifacts", "artifact_folders", "artifact_spaces"):
+                if db.execute(f"SELECT 1 FROM {table} WHERE tenant_id IS NULL OR trim(tenant_id)='' LIMIT 1").fetchone():
+                    raise SystemExit("存在未绑定租户的记录，未切换目录")
+    print(f"校验完成，{count} 个 v{version} 快照，数据库 {last:04d}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, help="Docs 数据目录（非 Studio 数据库）")
     parser.add_argument("--bin-dir", type=Path, required=True)
-    parser.add_argument("--schema-version", type=int, choices=(33, 34, 35), default=33,
-                        help="目标快照版本。旧版启动器默认使用 33，升级到 34 或 35 须显式指定")
+    parser.add_argument("--schema-version", type=int, choices=(33, 34, 35, 36), default=33,
+                        help="目标快照版本。默认 33，34 或 35 须显式指定，36 仅接受现有 v36 和 0040 的配套目录")
     parser.add_argument("--port", type=int, default=18787)
     parser.add_argument("--trusted-backup", type=Path,
                         help="仅对缺少校验登记的历史数据，用独立可信冷备逐字节核对后在副本补登记")
@@ -255,8 +265,8 @@ def main():
         parser.error("请先独立备份并处理符号链接")
     trusted = args.trusted_backup
     if trusted is not None:
-        if args.verify or args.schema_version not in (34, 35):
-            parser.error("可信备份补登记仅用于 v34 或 v35 升级演练或切换")
+        if args.verify or args.schema_version not in (34, 35, 36):
+            parser.error("可信备份补登记仅用于 v34、v35 或 v36 演练或切换")
         if trusted.is_symlink() or not (trusted / "blobs").is_dir() or any(p.is_symlink() for p in trusted.rglob("*")):
             parser.error("可信备份需要独立的普通数据目录，不能含有符号链接")
         trusted = trusted.resolve()
@@ -266,7 +276,8 @@ def main():
     version = args.schema_version
     metadata = binaries / "BUILD.txt"
     if metadata.is_file() or args.bin_dir.name.startswith("docs-v"):
-        if not metadata.is_file() or f"snapshot={version}" not in metadata.read_text().splitlines():
+        lines = metadata.read_text().splitlines() if metadata.is_file() else []
+        if [line for line in lines if line.startswith("snapshot=")] != [f"snapshot={version}"]:
             parser.error("制品快照版本与目标版本不符")
     if args.verify:
         check_stopped(data, args.port)

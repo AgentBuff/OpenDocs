@@ -13,7 +13,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::artifact_routes::load_artifact;
+use crate::artifact_routes::{load_artifact, OutputAccess, Role};
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::AppState;
@@ -166,13 +166,13 @@ pub async fn artifact_projection(
     headers: HeaderMap,
     Query(query): Query<ArtifactProjectionQuery>,
 ) -> Result<Response, AppError> {
-    let (_meta, artifact) = load_artifact(&state, &user, &id).await?;
+    let (meta, artifact, mut access) = OutputAccess::load(&state, &user, &id, None).await?;
     if kind == "documentPrint" {
-        crate::artifact_security::require_copy(&state, &user, &_meta).await?;
+        crate::artifact_security::require_copy(&state, &user, &meta).await?;
     }
     // The same revision can have different projections after a permission change.
     let mut headers = headers;
-    if kind == "spreadsheet" && _meta.owner_id != user.id {
+    if kind == "spreadsheet" && meta.owner_id != user.id {
         headers.remove(header::IF_NONE_MATCH);
     }
     let (projection, data) = match (kind.as_str(), &artifact.payload) {
@@ -252,7 +252,10 @@ pub async fn artifact_projection(
                         // the caller's visible sparse data without sending its payload.
                         let mut metadata = sheet.metadata.clone();
                         let mut rows = metadata.row_count.unwrap_or(0).max(metadata.freeze.rows);
-                        let mut columns = metadata.column_count.unwrap_or(0).max(metadata.freeze.columns);
+                        let mut columns = metadata
+                            .column_count
+                            .unwrap_or(0)
+                            .max(metadata.freeze.columns);
                         for layout in &metadata.column_layout {
                             columns = columns.max(layout.column.saturating_add(1));
                         }
@@ -294,7 +297,8 @@ pub async fn artifact_projection(
             };
             let viewport = query.spreadsheet.viewport()?;
             if let Some(grid) =
-                crate::spreadsheet_imports::linked_grid(&state, &user, &_meta, model).await?
+                crate::spreadsheet_imports::linked_grid(&state, &user, &meta, model, &mut access)
+                    .await?
             {
                 let data = grid
                     .project(sheet_id, viewport)
@@ -315,6 +319,10 @@ pub async fn artifact_projection(
                     header::CACHE_CONTROL,
                     HeaderValue::from_static("private, no-store"),
                 );
+                let guard = state.write_lock.lock().await?;
+                access
+                    .verify(&guard, &state, &user, &meta, Role::Viewer, false)
+                    .await?;
                 return Ok(response);
             }
             let data = oo_spreadsheet::projection::project_grid(model, sheet_id, viewport)

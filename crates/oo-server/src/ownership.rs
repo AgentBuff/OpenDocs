@@ -187,7 +187,7 @@ pub async fn put(
         .oidc
         .require_recipient(&headers, &user, &plan.user_id)
         .await?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     // An acknowledged transfer removes the caller's ownership. Check exact
     // transaction replays first without exposing the current owner's metadata.
@@ -350,7 +350,7 @@ pub async fn request(
         .oidc
         .require_recipient(&headers, &user, &plan.user_id)
         .await?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     if plan.external.is_none() || plan.owner_id != user.id {
         return Err(AppError::Forbidden);
@@ -440,7 +440,7 @@ pub async fn decide(
     Path(id): Path<String>,
     Json(decision): Json<Decision>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let (review, grant) = reviewable(&mut tx, &id, &user.id)
         .await?

@@ -251,8 +251,8 @@ export class OpenOfficeSdk {
     return buildTransaction(input);
   }
 
-  submit(input: TransactionInput | ArtifactCommandEnvelope): Promise<ArtifactTransactionResult> {
-    return this.api.submitTransaction(isEnvelope(input) ? input : buildTransaction(input));
+  submit(input: TransactionInput | ArtifactCommandEnvelope, options?: { cellProtectionVersion: number }): Promise<ArtifactTransactionResult> {
+    return this.api.submitTransaction(isEnvelope(input) ? input : buildTransaction(input), options);
   }
 
   /** Create a cursor-aware, at-least-once event consumer for one artifact. */

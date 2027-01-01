@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::convert::Infallible;
 use std::time::Duration;
 
-use crate::artifact_routes::{authorize, load_artifact, load_canonical_artifact, Role};
+use crate::artifact_routes::{authorized_head, load_artifact, LiveHeads, Role};
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::{db, AppState};
@@ -98,32 +98,46 @@ pub struct EventStreamQuery {
 /// presence snapshots are intentionally transient and never enter history.
 pub async fn stream(
     State(state): State<AppState>,
+    axum::Extension(heads): axum::Extension<LiveHeads>,
     user: CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<EventStreamQuery>,
     closing: Option<axum::Extension<tokio::sync::watch::Receiver<bool>>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Sse<impl futures_core::Stream<Item = Result<Event, Infallible>>>, AppError> {
-    let (_, mut artifact) = load_canonical_artifact(&state, &user, &id).await?;
-    let mut revision = query.since_revision.unwrap_or(artifact.revision);
+    let (meta, blobs) = authorized_head(&state, &user, &id, Role::Viewer).await?;
+    let updates = (meta.kind == db::ArtifactKind::Spreadsheet).then(|| heads.sheet_updates(&meta));
+    let mut head = heads.read(&state, &meta, &blobs).await?;
+    let mut revision = query.since_revision.unwrap_or(head.artifact().revision);
     let token = crate::auth::extract_bearer(&headers)
         .ok_or(AppError::Unauthorized)?
         .to_owned();
     let output = async_stream::stream! {
         let mut last_presence = String::new();
+        let mut deferred_since = None;
         let mut last_access = None;
         loop {
             if closing.as_ref().is_some_and(|signal| *signal.borrow()) { break; }
             if state.oidc.require_active(&token, &user.id, &user.tenant_id).await.is_err() {
                 break;
             }
-            let Ok(meta) = authorize(&state, &user, &id, Role::Viewer).await else { break; };
-            if meta.version as u64 != artifact.revision {
-                let Ok((_, next)) = load_canonical_artifact(&state, &user, &id).await else { break; };
-                artifact = next;
+            let Ok((meta, blobs)) = authorized_head(&state, &user, &id, Role::Viewer).await else { break; };
+            if meta.version as u64 != head.artifact().revision {
+                let Ok(next) = heads.read(&state,&meta,&blobs).await else { break; };
+                head = next;
             }
-            let current_revision = artifact.revision;
-            let Ok(presence) = crate::presence::current_page(&state, &user, &meta, &artifact).await else { break; };
+            let current_revision = head.artifact().revision;
+            let presence = match crate::presence::current_page(&state, &user, &meta, head.artifact()).await {
+                Ok(page) => page,
+                // Another editor committed between the head and policy reads.
+                // Publish nothing from the mismatched pair. Recheck membership,
+                // permissions and the new head without dropping the SSE cursor.
+                Err(AppError::VersionConflict) => {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    continue;
+                }
+                Err(_) => break,
+            };
             // Permissions can change without a workbook revision. Send just the
             // caller's version stamps, including on reconnect, before other data.
             if let Some(scope @ (version, security, role)) = presence.spreadsheet_access {
@@ -138,7 +152,21 @@ pub async fn stream(
                     }
                 }
             }
-            if current_revision > revision {
+            // Delay only revision hints. Keep access, presence and identity
+            // checks running even if a busy spreadsheet never goes idle.
+            let defer = if presence.restricted && current_revision > revision {
+                updates.as_ref().and_then(|u| u.pending_publication(current_revision))
+            } else {
+                None
+            };
+            let defer = defer.filter(|_| {
+                deferred_since.get_or_insert_with(tokio::time::Instant::now).elapsed()
+                    < Duration::from_millis(800)
+            });
+            if defer.is_none() {
+                deferred_since = None;
+            }
+            if current_revision > revision && defer.is_none() {
                 let notice = if presence.restricted {
                     // Restricted users may refresh the filtered snapshot, but must
                     // never receive entity IDs or coordinates of private changes.
@@ -158,7 +186,18 @@ pub async fn stream(
                     yield Ok(Event::default().event("presence").data(encoded));
                 }
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Keep the periodic recheck for access changes, external commits,
+            // long-running write bursts and transient presence. A local batch
+            // finishing during the interval can wake this stream sooner.
+            let interval = Duration::from_millis(500);
+            let interval = deferred_since.map_or(interval, |at| {
+                interval.min(Duration::from_millis(800).saturating_sub(at.elapsed()))
+            });
+            if let Some(updates) = &updates {
+                let _ = tokio::time::timeout(interval, updates.newer_than(defer.unwrap_or(current_revision))).await;
+            } else {
+                tokio::time::sleep(interval).await;
+            }
         }
     };
     Ok(Sse::new(output).keep_alive(

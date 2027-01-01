@@ -1056,13 +1056,12 @@ function WorkspaceContents({ onOpen }: Props) {
           {/* 分段悬浮岛顶栏 */}
           <header className={`stage-topbar${navLayout === "top" ? " is-top-nav" : ""}`}>
             <div className="topbar-left-group">
-              {navLayout === "top" && (
-                <ProductSwitcher
-                  currentProduct="office"
-                  enabledProducts={enabledProducts}
-                  tenantId={actor?.tenantId}
-                />
-              )}
+              <ProductSwitcher
+                className="topbar-product"
+                currentProduct="office"
+                enabledProducts={enabledProducts}
+                tenantId={actor?.tenantId}
+              />
 
               <div className="topbar-island topbar-context-island">
                 {navLayout === "side" && sidebarCollapsed && (

@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "./support/officeIdentity.js";
 import { expect, test, type Page } from "@playwright/test";
 import { insertFixture } from "./support/insertFixture.js";
 import { checkedControl, checkedGuard } from "./support/toolbarChecks.js";
@@ -13,7 +14,7 @@ test("幻灯片多人同页自动锁定，允许异页保存，结束输入后�
   test.setTimeout(75000);
   const file = await insertFixture(request, page, "presentation");
   const url = root + file.id;
-  const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "design-01" }, viewport: { width: 1440, height: 960 } });
+  const peer = await browser.newPage({ ...actorSession(actorHeaders("design-01")), viewport: { width: 1440, height: 960 } });
   const readLocks = async () => (await (await request.get(url + "/presence")).json()).slideLocks as { slideId: string; mine: boolean }[];
   try {
     await file.commit(() => start(page, "创建首张幻灯片").click());
@@ -94,7 +95,7 @@ test("幻灯片编辑心跳续期，断网超时后自动释放，不产生内�
 
 test("头像尚未更新时抢先尝试进入同一文本框，只允许持锁人输入", async ({ page, request, browser }) => {
   const file = await insertFixture(request, page, "presentation");
-  const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "design-02" } });
+  const peer = await browser.newPage(actorSession(actorHeaders("design-02")));
   try {
     await file.commit(() => start(page, "创建首张幻灯片").click());
     await file.commit(() => start(page, "文本框").click());

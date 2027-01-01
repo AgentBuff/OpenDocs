@@ -46,7 +46,6 @@ export default defineConfig({
     fs: {
       allow: [
         searchForWorkspaceRoot(process.cwd()),
-        fileURLToPath(new URL("../../../../packages", import.meta.url)),
         fileURLToPath(new URL("../../../shared/diagram-shapes.json", import.meta.url)),
         fileURLToPath(new URL("../../../shared/document-styles.json", import.meta.url)),
         fileURLToPath(new URL("../../../shared/document-shapes.json", import.meta.url)),

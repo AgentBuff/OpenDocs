@@ -13,6 +13,7 @@ import { cellContent, gridCellStyles, inRange, COL_WIDTH } from "./spreadsheetCe
 import type { SpreadsheetParticipant } from "@open-office/schema/api";
 import { memberColor } from "./SpreadsheetPresence.js";
 import { DEFAULT_ROWS, DEFAULT_COLUMNS, MAX_ROWS, MAX_COLUMNS } from "./sheetDimensions.js";
+import { referenceAxis, type Grip } from "./formulaRangeEdit.js";
 import type { useFormulaPointing } from "./useFormulaPointing.js";
 import { authFetch } from "../auth/index.js";
 import { SpreadsheetReviewPreview, type CellReview, type ReviewTarget } from "./SpreadsheetReviewPreview.js";
@@ -1446,9 +1447,27 @@ export function SpreadsheetGrid({
       borderRightWidth: visible.endColumn === Math.min(g.endColumn, totalColumns - 1) ? 2 : 0 };
   };
   const rangeOverlays = (top: boolean, left: boolean) => <>
-    {pointing?.highlights.map(({range, color}, i) => order.spans(range,top?frozenRowList:renderRows).map(span=>{
+    {pointing?.highlights.map(({range, color, tokens, index}) => order.spans(range, top ? frozenRowList : renderRows).map(span => {
       const box = rangeBox(span, top, left);
-      return box && <div key={i+":"+span.startRow} aria-hidden="true" className="ss-grid__reference" style={{ ...box, color }} />;
+      if (!box) return null;
+      const grips: Grip[] = [];
+      // A sorted view can split one contiguous source range into disjoint
+      // strips. Only expose handles where an actual range boundary is drawn.
+      if (!order.changed) {
+        const axis = referenceAxis(tokens[0].text);
+        const n = box.borderTopWidth, s = box.borderBottomWidth;
+        const w = box.borderLeftWidth, e = box.borderRightWidth;
+        if (axis !== "column") { if (n) grips.push("top"); if (s) grips.push("bottom"); }
+        if (axis !== "row") { if (w) grips.push("left"); if (e) grips.push("right"); }
+        if (n && w) grips.push("nw");
+        if (n && e && axis !== "row") grips.push("ne");
+        if (s && w && axis !== "column") grips.push("sw");
+        if (s && e && axis === "cell") grips.push("se");
+      }
+      return <div key={index+":"+span.startRow} aria-hidden="true" className="ss-grid__reference" style={{ ...box, color }}>
+        {grips.map(grip => <span key={grip} data-ref-index={index} data-ref-grip={grip}
+          title={grip.length === 2 ? "拖动调整公式引用范围" : "拖动移动公式引用范围"} />)}
+      </div>;
     }))}
     {peers.map(peer => {
     const g = peer.grid;
@@ -1577,7 +1596,7 @@ export function SpreadsheetGrid({
     <div
       className={`ss-grid${showGridlines ? "" : " ss-grid--no-gridlines"}`}
       onPointerDownCapture={event => {
-        pointing?.start(event);
+        pointing?.start(event, { rows: totalRows, columns: totalColumns });
         if (!(event.target as Element).closest(".ss-grid-chart")) chartTools?.actions.current?.clear();
       }}
       onPointerMoveCapture={event => pointing?.move(event, viewportRef.current)}

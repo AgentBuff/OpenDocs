@@ -102,6 +102,7 @@ test("本人草稿遇到同格更新时关闭，撤权后移除下拉选项及�
     await choice.click();
     await expect(choice).toHaveAttribute("aria-selected","true");
     await sheet.write("运营");
+    await expect(page.locator(".ss__status").getByText("不保存离线副本", {exact: true})).toBeVisible();
     await expect(cell).toHaveText("运营");
     await expect(dialog).toHaveCount(0);
     await open.click();

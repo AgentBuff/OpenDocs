@@ -39,16 +39,26 @@ pub async fn submit_transaction(
     body: String,
 ) -> Result<Json<TransactionCommit>, AppError> {
     let prepared = transaction_kernel::prepare(&headers, &id, &body)?;
+    let _write_guard = state.write_lock.lock().await?;
+    commit_locked(state.clone(), user, id, prepared).await
+}
+
+/// Caller holds the Office write lock across authorization and persistence.
+pub(crate) async fn commit_locked(
+    state: AppState,
+    user: CurrentUser,
+    id: String,
+    prepared: transaction_kernel::PreparedTransaction,
+) -> Result<Json<TransactionCommit>, AppError> {
     let history = presentation_history_operation(&prepared.envelope)?;
 
-    let _write_guard = state.write_lock.lock().await;
     let (meta, snapshot) =
         transaction_kernel::load_target(&state, &user, &id, ArtifactKind::Presentation).await?;
     if let Some(replay) = transaction_kernel::replay_if_committed(
         &state,
-        &id,
+        &user,
         &meta,
-        &prepared.transaction_id,
+        transaction_kernel::Replay::Commands(&prepared.envelope),
         presentation_invalidation_from_keys,
     )
     .await?

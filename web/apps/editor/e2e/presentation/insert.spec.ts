@@ -1,3 +1,4 @@
+import { actorHeaders, fixtureMember, hasTestIdentities } from "../support/officeIdentity.js";
 import { expect, test } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { createDocumentFixture, deleteFixture } from "../support/fixtures.js";
@@ -101,9 +102,9 @@ test("链接、在线文档与附件在编辑和放映时可访问，不推进�
       await opened.close();
       await expect(slide.getByRole("link")).toHaveCount(3);
     }
-    if (process.env.OO_TRUST_USER_HEADER === "1") {
-      const viewer = "ppt-" + crypto.randomUUID();
-      const headers = { "x-oo-user": viewer };
+    if (hasTestIdentities) {
+      const viewer = await fixtureMember("ppt-" + crypto.randomUUID());
+      const headers = actorHeaders(viewer);
       expect((await request.put(api + id + "/collaborators/" + viewer, { data: { role: "viewer" } })).ok()).toBeTruthy();
       const asset = api + id + "/assets/" + withFile.assets[0]!.assetId;
       expect(await (await request.get(asset, { headers })).body()).toEqual(contents);

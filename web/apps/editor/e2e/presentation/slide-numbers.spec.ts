@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { expect, test } from "@playwright/test";
 import type { PresentationDeck } from "@open-office/schema/artifact";
 import { insertFixture } from "../support/insertFixture.js";
@@ -117,9 +118,8 @@ test("幻灯片自动页码批量跳过首页、保留原编号，复制移动�
 });
 
 test("协作者占用目标页时阻止批量添加，远端提交后旧页码草稿不能覆盖新版本", async ({ page, request, browser }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要多身份服务");
   const file = await insertFixture(request, page, "presentation");
-  const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "design-01" } });
+  const peer = await browser.newPage(actorSession(actorHeaders("design-01")));
   const url = api + "/" + file.id;
   const dialog = page.getByRole("dialog", { name: "页脚页码" });
   const all = dialog.getByRole("button", { name: "应用到全部" });

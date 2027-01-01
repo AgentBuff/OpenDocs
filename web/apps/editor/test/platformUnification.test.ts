@@ -9,7 +9,7 @@ import {
 } from "../src/runtime/officeBase.js";
 import { resolveAllowedStudioOrigins } from "../src/studioBridge.js";
 import { parseAbUri } from "@agentbuff/shell";
-import { buildOfficeAgentContext } from "../src/runtime/agentContext.js";
+import { buildOfficeAgentContext, clearLegacyOfficeSelection } from "../src/runtime/agentContext.js";
 
 describe("Office gateway subpath & API prefixing", () => {
   afterEach(() => {
@@ -32,17 +32,18 @@ describe("Office gateway subpath & API prefixing", () => {
     expect(stripOfficeApiPrefix("/office/api/artifacts/1")).toBe("/api/artifacts/1");
   });
 
-  it("skips root Service Worker registration under /office gateway subpath", async () => {
+  it("limits the gateway worker to the Office path and keeps document URLs", async () => {
     vi.resetModules();
-    window.history.replaceState(null, "", "/office/");
+    window.history.replaceState(null, "", "/office?doc=123#A1");
     delete document.documentElement.dataset.offlineShell;
-    const register = vi.fn();
+    const register = vi.fn().mockRejectedValue(new Error('registration denied'));
     vi.stubGlobal("isSecureContext", true);
     vi.stubGlobal("navigator", { serviceWorker: { register } });
     const { registerOfflineShell } = await import("../src/offline/registerOfflineShell.js");
     await registerOfflineShell();
-    expect(register).not.toHaveBeenCalled();
-    expect(document.documentElement.dataset.offlineShell).toBe("skipped-subpath");
+    expect(register).toHaveBeenCalledWith("/office/oo-offline-worker.js", { scope: "/office/", updateViaCache: "none" });
+    expect(location.pathname + location.search + location.hash).toBe("/office/?doc=123#A1");
+    expect(document.documentElement.dataset.offlineShell).toBe("unavailable");
     vi.unstubAllGlobals();
   });
 });
@@ -84,4 +85,19 @@ describe("Multi-format AgentContextBridge URIs", () => {
       expect(payload.kind).toBe(item.format);
     }
   });
+});
+
+it("removes only old Office handoffs from shared storage", () => {
+  const key = "agentbuff.pending_agent_context";
+  try {
+    localStorage.setItem(key, JSON.stringify({ app: "office", selectionText: "DEMO-2027" }));
+    clearLegacyOfficeSelection();
+    expect(localStorage.getItem(key)).toBeNull();
+    const other = JSON.stringify({ app: "frame", title: "Frame" });
+    localStorage.setItem(key, other);
+    clearLegacyOfficeSelection();
+    expect(localStorage.getItem(key)).toBe(other);
+  } finally {
+    localStorage.removeItem(key);
+  }
 });

@@ -19,7 +19,7 @@ pub(crate) fn display_number(n: f64, code: &str, system: DateSystem) -> Option<S
         | "yyyy/mm/dd"
         | "yyyy-mm-dd hh:mm:ss"
         | "m/d/yy h:mm" => {
-            if n < 0. || n >= 2_958_466. {
+            if !(0.0..2_958_466.0).contains(&n) {
                 return Some("########".into());
             }
             let with_time = code.contains(':');

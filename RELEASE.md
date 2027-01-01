@@ -4,13 +4,15 @@
 
 ## 从源码启动
 
-当前共享源码使用 AgentBuff Core OIDC 和数据库 0039。第 47 至 49 号 Studio 包使用数据库 0037。两条线都使用 v35 文档快照。请始终使用配套源码、程序与独立数据目录。
+当前共享源码使用 AgentBuff Core OIDC、数据库 0040 和 v36 Artifact 快照。第 47 至 49 号 Studio 冻结包仍使用数据库 0037 和 v35 Artifact 快照。请始终使用配套源码、程序与独立数据目录，不要将当前 Core 程序直接指向 Studio 冻结包或未经迁移的旧目录。
 
 [本机封版分支](.dev-data/0.1.0-studio-freeze/README.md)为 `release/0.1.0-studio`，提交 `04671a6`。[第 49 号运行包](.dev-data/0.1.0-studio-49/README.md)包含配套网关和启动脚本。第 47 号的粘贴网关缺少目标权限复核，升级须同时更新前端和网关。不要用下方 Core 的启动命令替换 Studio 配套服务。
 
 准备稳定版 Rust（建议 1.96）、wasm-pack 0.15、Node.js 22.22.2 或 24.15 以上的 LTS 补丁版本、pnpm 10.33.0。安装依赖和首次构建需要联网。每个终端从仓库根目录开始。
 
 在终端一启动服务，默认数据目录是 ./data。下面的示例使用新的预览目录。
+
+同一目录的所有写入进程须使用带[进程间写锁](web/quality/shared-delivery.md#2027-01-01-同机双进程协作)的配套版本。升级前停掉所有旧写入进程并备份。旧版不识别写锁，混用会有覆盖同一版本快照的风险。运行时保留数据目录下的空文件 `.oo-write.lock`，不要删除或替换。当前仅在同机本地文件系统验证双进程。
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -46,9 +48,11 @@ python3 web/scripts/fonts/verify.py
 
 普通库完成版本升级后，可按[旧库复制和回退说明](crates/oo-server/ENCRYPTED-STORAGE.md#从普通库创建加密副本)离线创建独立加密目录。需要单独构建加密版 API，配置独立密钥。普通服务和 Studio 冻结包不能直接接管加密目录。上线前核对权限、快照、附件、导出和重启读写。
 
-### Core 离线演练
+### Core 离线演练（历史 0039 / v35 租户归属工具）
 
-在独立的 v35 冷备上执行，原程序和原目录保持不变。支持数据库 0037、0038 和 0039，要求原库已完成 SQLite 检查点。使用当前 Core 源码编译的工具。清单须由有权限核对账号和租户归属的人员确认，不能只凭同名账号或数字相同推断身份。
+下方命令是 `ab7885c` 对应的历史演练，不适用于当前 0040 / v36 迁移器。`stage-core-tenants.py` 仍校验 0039 和 v35 输出，不得用当前源码编译的迁移器直接运行这一步。
+
+在独立的 v35 冷备上使用 `ab7885c` 配套工具演练，原程序和原目录保持不变。历史支持的输入数据库为 0037、0038 和 0039，要求原库已完成 SQLite 检查点。当前 0040 / v36 的离线升级参见[迁移说明](crates/oo-server/migrations/README.md#0040-个人筛选视图)，须在完成归属核对的独立副本上另行验证，不能据此认为 0040 冷备已经被旧租户工具支持。清单须由有权限核对账号和租户归属的人员确认，不能只凭同名账号或数字相同推断身份。
 
 ```bash
 cargo build --locked -p oo-server --bin migrate-artifact-schema
@@ -122,7 +126,9 @@ python3 -I scripts/upgrade-studio-docs.py ./upgrade-copy \
 
 ## 发布前验收
 
-在干净检出中安装依赖和字体，准备 rustfmt、Clippy、cargo-audit。进入 web 之前的命令在根目录执行。
+在干净检出中安装依赖和字体，准备 rustfmt、Clippy、cargo-audit。进入 web 之前的命令在根目录执行。Office 已包含[共享界面包源码](CONTRIBUTING.md#更新共享界面包)。独立验收使用锁文件安装，不需要访问相邻的 `packages` 目录。
+
+发布前核对 `scripts/release-check.mjs` 的 `needsReview`。2027-01-01 的本地检查列出 `webpki-root-certs 1.0.12` 使用的 `CDLA-Permissive-2.0`，仍待人工复核。
 
 ```bash
 node scripts/release-check.mjs
@@ -132,15 +138,19 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked -p oo-server --bins
 node --test scripts/test-release-restore.mjs scripts/studio-pair.test.mjs
 cd web
+pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm architecture:check
+pnpm contract:check
 pnpm check:tencent-ribbon
 node --test scripts/toolbar-evidence.test.mjs scripts/p1-results.test.mjs
 pnpm test
 pnpm build
 pnpm exec playwright install chromium
-OO_TRUST_USER_HEADER=1 pnpm test:e2e --project=chromium
+pnpm test:e2e --project=chromium
 ```
+
+表格与协作专项在 `pnpm build` 后使用产物目录、临时签名身份、独立密钥及加密库。按[独立构建记录](web/quality/standalone-build.md)执行，与普通浏览器检查错开端口。该项已加入质量工作流，仍需查看目标提交的远端结果。
 
 在 `web` 目录运行 `pnpm test:e2e:p1` 可单独验证 [P1 逐项清单](web/quality/0.1.0-p1.md)关联的测试文件。该指令对本地测试进程启用隔离身份，关闭自动重试。候选版本仍要运行上面的完整浏览器测试。
 
@@ -168,6 +178,8 @@ node scripts/p1-results.mjs "$reports/plan.json" "$reports/run.json"
 
 [封版评估](web/quality/0.1.0-readiness.md)区分本地验证、菜单对照和双端同内容执行。恢复演练只操作临时目录，测试停机备份、迁移副本、历史版本、原件与附件、DOCX 导出再导入和独立回退副本。升级和回退后分别重发原事务与过期写入，检查事务幂等、版本冲突和历史完整性。真实升级还需用受支持的旧版本数据和原程序单独演练。
 
+当前源码的恢复演练使用本机临时签名身份或独立的 Studio 测试密钥，验证 v36 同版本备份及回退。脚本 `scripts/start-studio-docs-v36.sh` 仅供已有 v36 快照和 0040 数据库的本机配套演练。须提供 `OO_STUDIO_SECRET`、已验收副本的绝对路径 `OO_STUDIO_V36_DATA_DIR` 和显式参数 `--bundle docs-v36-p1-NN`。启动前核对制品版本、迁移记录、租户字段和文件完整性。旧版固定入口未变。此脚本不承担旧库迁移或账号归属转换。Python 离线校验仅适用于普通 SQLite 和明文对象目录，加密存储请按[专用恢复流程](crates/oo-server/ENCRYPTED-STORAGE.md)执行。
+
 从仓库根目录运行 `node --test scripts/test-release-restore.mjs` 时，默认用当前二进制创建并回退样本。跨版本演练需先准备旧版可执行文件，设置 `OO_PREVIOUS_SERVER` 指向该文件的绝对路径。脚本在临时目录中用旧程序建库和验证回退，用当前程序迁移和读取副本。检查输出同时含有预期的升级版本和回退版本。请勿将数据目录用作该变量的值。
 
 启用 Studio 时，准备好相邻 Studio 项目及登录页依赖，在仓库根目录执行 `OO_TEST_BROWSER=1 OO_TEST_DIRECTORY=1 node --test scripts/test-studio-sso.mjs`。浏览器测试使用 Studio 登录页与模拟的上游接口，发布前还要用配套的 Studio 实例复核会话过期、切换账号和未保存的内容。
@@ -186,7 +198,7 @@ node scripts/studio-pair.mjs > "$pair_dir/studio-pair.json" &&
 
 CI 在独立的 Linux 任务运行强制水印测试，普通分片继续验证未开启全局强制水印的角色权限。离线回退检查使用本次构建，跨版本检查另行提供已核实的旧程序。
 
-浏览器测试需要空闲的 8788 和 15175 端口，使用独立的 .e2e-data 目录。仅对本机测试进程启用身份头，以覆盖多用户权限场景。截图基线使用 macOS 系统字体，CI 在 macOS 上做视觉对比，其余浏览器用例分四组在 Linux 上运行。使用一次性样本检查离线重连、并发保存、历史恢复、迁移失败回退、导入导出和性能。核对变更记录与已知限制后再创建标签。
+默认浏览器测试使用 8788、15175、19874 三个回环端口，启动临时 Office 服务、前端和 Core 签名测试目录。测试结束后清理数据目录。强制水印与普通权限分开执行。当前源码测试不接受旧身份头。冻结包联调仍按旧版配套脚本执行。截图基线使用 macOS 系统字体，CI 在 macOS 上做视觉对比，其余浏览器用例分四组在 Linux 上运行。使用一次性样本检查离线重连、并发保存、历史恢复、迁移失败回退、导入导出和性能。核对变更记录与已知限制后再创建标签。
 
 在本机测试服务中新建一次性空白文档。回到仓库根目录，替换下面的文档 ID，再验证过期写入返回 409 且快照不变。
 

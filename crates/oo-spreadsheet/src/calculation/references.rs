@@ -280,12 +280,22 @@ impl Calculator<'_> {
             }
             Expr::Function { name, args } if expr.dynamic_reference() => {
                 let area = if name.eq_ignore_ascii_case("ANCHORARRAY") {
-                    let [Expr::Reference(anchor)] = args.as_slice() else { return Err(invalid(at)); };
-                    let origin=self.resolve_coordinate(at,anchor)?;
-                    let ctx=self.context.ok_or_else(||invalid(at))?;
-                    let &(width,height)=ctx.arrays.ranges.get(&origin).or_else(||ctx.imports.ranges.get(&origin))
-                        .ok_or_else(||invalid(at))?;
-                    LocalArea{origin,width,height}
+                    let [Expr::Reference(anchor)] = args.as_slice() else {
+                        return Err(invalid(at));
+                    };
+                    let origin = self.resolve_coordinate(at, anchor)?;
+                    let ctx = self.context.ok_or_else(|| invalid(at))?;
+                    let &(width, height) = ctx
+                        .arrays
+                        .ranges
+                        .get(&origin)
+                        .or_else(|| ctx.imports.ranges.get(&origin))
+                        .ok_or_else(|| invalid(at))?;
+                    LocalArea {
+                        origin,
+                        width,
+                        height,
+                    }
                 } else if name.eq_ignore_ascii_case("OFFSET") {
                     self.offset(at, args)?
                 } else {

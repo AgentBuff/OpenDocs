@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, signInAs } from "./support/officeIdentity.js";
 import { select as selectDocumentText } from "./support/formattedDocument.js";
 import { outlineFixture } from "./support/outlineFixture.js";
 import {pdfButton,uploadPdf,pdfRoot,selectPdfText} from "./support/pdfFixture.js";
@@ -27,7 +28,7 @@ async function controls(area: Locator) {
   return area.locator("button:visible, a[href]:visible, input[type=file][aria-label=附件]:visible, input:not([type=file]):not(.wb-targets input):not(.ss-link-targets input):visible, textarea:visible, select:visible, [role=combobox]:visible").evaluateAll(elements =>
     elements.map(el => {
       const label = (el.matches(".collect-settings textarea, .st-edit textarea, .wb-diagram-settings select") && el.closest("label")?.firstChild?.textContent)
-        || (el.matches(".st-cell-editor label button") && el.textContent) || (el.matches(".ssr__fn-option, .create-menu__item, .create-menu__upload-row") && el.querySelector("strong")?.textContent) || el.getAttribute("aria-label") || el.getAttribute("title") || el.closest("label")?.textContent || el.textContent || el.getAttribute("placeholder");
+        || (el.matches(".st-cell-editor label button, .ab-ask-agent-btn") && el.textContent) || (el.matches(".ssr__fn-option, .create-menu__item, .create-menu__upload-row") && el.querySelector("strong")?.textContent) || el.getAttribute("aria-label") || el.getAttribute("title") || el.closest("label")?.textContent || el.textContent || el.getAttribute("placeholder");
       return {
         label: label?.trim().replace(/\s+/g, " ") || "未命名",
         disabled: el.matches(":disabled, [aria-disabled=true]"),
@@ -58,6 +59,9 @@ test("inventory desktop toolbars without changing content when switching tabs or
           label: option.textContent?.trim() || "未命名", disabled: option.matches(":disabled"),
         })))
       : await controls(area);
+    if (name === "顶栏") {
+      for (const item of options) item.label = item.label.replace(/^当前账号 .+，租户 .+$/, "当前账号与租户");
+    }
     if (name === "拼音指南 · 上方注音") {
       const reading = options.find(item => item.label.endsWith(" 的读音 1"));
       if (reading) reading.label="逐字读音";
@@ -880,10 +884,12 @@ test("inventory desktop toolbars without changing content when switching tabs or
         await (await chooser).setFiles({name:"裁剪.png", mimeType:"image/png", buffer:mediaPng});
       });
       const picture = page.getByRole("toolbar", { name: "图片工具栏" });
+      await expect(picture.getByRole("link", { name: "下载原始图片" })).toBeVisible();
       await record("图片操作栏", picture, ["图片设置","下载原始图片"]);
       const original = await snapshot();
       await picture.getByRole("button", { name:"图片设置", exact:true }).click();
       const settings = page.getByRole("region",{ name:"图片设置", exact:true });
+      await expect(settings.getByRole("link", { name: "下载原始图片" })).toBeVisible();
       await record("图片设置", settings);
       await settings.getByLabel("左侧裁剪百分比").fill("15");
       expect(await snapshot()).toEqual(original);
@@ -976,7 +982,7 @@ test("inventory desktop toolbars without changing content when switching tabs or
   }
   {
     await page.goto("/");
-    await page.getByTitle("工作区设置与导入配置").filter({ visible: true }).first().click();
+    await page.getByRole("button", { name: /^(账号菜单，|工作区设置$)/ }).filter({ visible: true }).first().click();
     await recorder("工作台")("工作区设置 · 导入", page.getByRole("dialog", { name: "工作区设置" }), ["导入策略"]);
     await page.getByLabel("导入策略").click();
     await page.getByRole("option", { name: "兼容导入并报告降级" }).click();
@@ -1823,15 +1829,19 @@ test("inventory desktop toolbars without changing content when switching tabs or
   }
   // Use a private fixture space. Opening forms never mutates the fixture file.
   const apiRoot = "http://127.0.0.1:8788/api/artifacts";
-  const ownerHeaders = { "x-oo-user": "inventory-" + pageKey };
-  const memberHeaders = { "x-oo-user": "inventory-guest-" + pageKey };
+  const signed = Boolean(process.env.SHEET_TEST_KEY);
+  const ownerHeaders = actorHeaders(signed ? "dev-user" : "inventory-" + pageKey);
+  const member = signed ? "design-02" : "inventory-guest-" + pageKey;
+  const visitor = await browser.newPage({ baseURL, viewport: { width: 1440, height: 960 },
+    ...actorSession(actorHeaders(member)) });
+  visitor.on("pageerror", error => errors.push(error.message));
   const team = await (await request.post(apiRoot + "/spaces", { headers: ownerHeaders, data: { name: pageKey } })).json();
   const teamUrl = apiRoot + "/spaces/" + team.id;
   let ownedId: string | undefined;
   let notificationId: string | undefined;
   try {
     for (const [i, action] of [
-      { op: "setMember", userId: memberHeaders["x-oo-user"], role: "viewer" },
+      { op: "setMember", userId: member, role: "viewer" },
       { op: "createFolder", name: "归档" },
     ].entries()) {
       expect((await request.patch(teamUrl, { headers: ownerHeaders, data: { version: i + 1, action } })).ok()).toBeTruthy();
@@ -1841,7 +1851,7 @@ test("inventory desktop toolbars without changing content when switching tabs or
     const panel = page.getByRole("region", { name: "共享空间" });
     const dialog = panel.getByRole("dialog");
     const click = (name: string) => panel.getByRole("button", { name, exact: true }).click();
-    await page.setExtraHTTPHeaders(ownerHeaders);
+    await signInAs(page, ownerHeaders);
     await page.goto("/?space=");
     await expect(panel.getByRole("button", { name: "打开空间 " + pageKey })).toBeVisible();
     await workspace("空间导航", panel.locator("header"));
@@ -1859,26 +1869,26 @@ test("inventory desktop toolbars without changing content when switching tabs or
       await click("取消");
       await expect(dialog).toBeHidden();
     }
-    await page.setExtraHTTPHeaders(memberHeaders);
-    await page.reload();
-    await expect(panel.getByRole("button", { name: "退出空间" })).toBeVisible();
-    await workspace("空间成员视图", panel.getByRole("group", { name: "空间管理" }));
+    await visitor.goto(page.url());
+    const memberPanel = visitor.getByRole("region", { name: "共享空间" });
+    await expect(memberPanel.getByRole("button", { name: "退出空间" })).toBeVisible();
+    await workspace("空间成员视图", memberPanel.getByRole("group", { name: "空间管理" }));
     const board = await (await request.post(apiRoot, {headers:ownerHeaders,data:{kind:"whiteboard",title:"通知样本"}})).json();
     notificationId = board.id;
     const boardUrl = apiRoot + "/" + board.id;
-    expect((await request.put(boardUrl + "/collaborators/" + memberHeaders["x-oo-user"], {
+    expect((await request.put(boardUrl + "/collaborators/" + member, {
       headers:ownerHeaders, data:{ role:"viewer" },
     })).ok()).toBeTruthy();
     for (let i=0;i<10;i++) {
       const message = await request.post(boardUrl + "/reviews", {headers:ownerHeaders, data:{
-        threadId:randomUUID(), messageId:randomUUID(), mentions:[memberHeaders["x-oo-user"]], body:"测试提及",
+        threadId:randomUUID(), messageId:randomUUID(), mentions:[member], body:"测试提及",
         anchor:{version:1,revision:1,x:i,y:i},
       }});
       expect(message.ok(),await message.text()).toBeTruthy();
     }
-    await workspace("通知入口", page.locator(".topbar-tools-pod"), ["协作通知"]);
-    await page.getByRole("button",{name:"协作通知",exact:true}).click();
-    const inbox = page.getByRole("dialog",{name:"协作通知"});
+    await workspace("通知入口", visitor.locator(".topbar-tools-pod"), ["协作通知"]);
+    await visitor.getByRole("button",{name:"协作通知",exact:true}).click();
+    const inbox = visitor.getByRole("dialog",{name:"协作通知"});
     await expect(inbox.getByRole("link")).toHaveCount(10);
     await workspace("通知中心",inbox,
       ["刷新通知","关闭通知","桌面通知","全部通知","未读通知","本页全部已读","标记已读","上一页通知","下一页通知"]);
@@ -1888,6 +1898,7 @@ test("inventory desktop toolbars without changing content when switching tabs or
       return (await (await request.get(apiRoot + "/" + meta.id, { headers: ownerHeaders })).json()).version;
     }
   } finally {
+    await visitor.context().close();
     await page.setExtraHTTPHeaders({});
     const list = await (await request.get(apiRoot + "/spaces", { headers: ownerHeaders })).json();
     const version = list.spaces.find((item: { id: string }) => item.id === team.id)?.version;

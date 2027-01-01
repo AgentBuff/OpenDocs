@@ -52,12 +52,13 @@
   padding: 4px;
 }
 .font-settings__color button {
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--oo-color-border);
-  background: var(--oo-color-surface);
-  color: var(--oo-color-text-secondary);
+  height: var(--ab-control-h, 36px);
+  padding: 0 12px;
+  border-radius: var(--ab-radius-md, 10px);
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  box-shadow: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.03));
+  color: var(--ab-text-primary, var(--oo-color-text-secondary));
   font-size: 13px;
   cursor: pointer;
 }
@@ -78,13 +79,14 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--oo-color-border);
-  border-radius: 7px;
-  background: var(--oo-color-surface);
-  color: var(--oo-color-text);
-  padding: 0 8px;
-  height: 34px;
-  font-size: 12px;
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  box-shadow: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.03));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  padding: 0 10px;
+  height: var(--ab-control-h, 36px);
+  font-size: 13px;
   cursor: pointer;
 }
 .font-settings__ink button:disabled { opacity: .45; cursor: default; }
@@ -103,14 +105,16 @@
 }
 
 .font-settings__families { grid-template-columns: repeat(2, minmax(0,1fr)); margin-top: 0; }
-.font-settings__families > div { display: grid; min-width: 0; gap: 6px; font-size: 13px; color: var(--oo-color-text-secondary); }
+.font-settings__families > div { display: grid; min-width: 0; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--ab-text-primary, var(--oo-color-text)); }
 .font-settings__families .oo-font-trigger {
-  width: 100%; min-width: 0; height: 34px;
-  border: 1px solid var(--oo-color-border);
-  border-radius: 7px;
-  background: var(--oo-color-surface);
-  color: var(--oo-color-text);
-  font-size: 13px;
+  width: 100%; min-width: 0; height: var(--ab-control-h, 36px);
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  box-shadow: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.03));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  font-size: 13.5px;
+  font-weight: 400;
 }
 .font-settings__families .oo-font-trigger:hover { border-color: var(--oo-color-accent); }
 .font-settings__face { grid-template-columns: 1.1fr 1fr 1fr; gap: 12px; }

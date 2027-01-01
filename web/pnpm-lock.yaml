@@ -30,11 +30,11 @@ importers:
   apps/editor:
     dependencies:
       '@agentbuff/shell':
-        specifier: file:../../../../packages/agentbuff-shell
-        version: file:../../packages/agentbuff-shell(lucide-react@0.475.0(react@18.3.1))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: workspace:*
+        version: link:../../vendor/agentbuff-shell
       '@agentbuff/tokens':
-        specifier: file:../../../../packages/agentbuff-tokens
-        version: file:../../packages/agentbuff-tokens
+        specifier: workspace:*
+        version: link:../../vendor/agentbuff-tokens
       '@open-office/artifact-engine':
         specifier: workspace:*
         version: link:../../packages/artifact-engine
@@ -207,17 +207,31 @@ importers:
         specifier: ^18.3.1
         version: 18.3.1(react@18.3.1)
 
+  vendor/agentbuff-shell:
+    dependencies:
+      '@agentbuff/tokens':
+        specifier: workspace:*
+        version: link:../agentbuff-tokens
+    devDependencies:
+      '@types/react':
+        specifier: ^18.3.18
+        version: 18.3.31
+      '@types/react-dom':
+        specifier: ^18.3.5
+        version: 18.3.7(@types/react@18.3.31)
+      lucide-react:
+        specifier: ^0.475.0
+        version: 0.475.0(react@18.3.1)
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.1
+        version: 18.3.1(react@18.3.1)
+
+  vendor/agentbuff-tokens: {}
+
 packages:
-
-  '@agentbuff/shell@file:../../packages/agentbuff-shell':
-    resolution: {directory: ../../packages/agentbuff-shell, type: directory}
-    peerDependencies:
-      lucide-react: '>=0.400.0'
-      react: '>=18.0.0 <20.0.0'
-      react-dom: '>=18.0.0 <20.0.0'
-
-  '@agentbuff/tokens@file:../../packages/agentbuff-tokens':
-    resolution: {directory: ../../packages/agentbuff-tokens, type: directory}
 
   '@asamuzakjp/css-color@7.2.0':
     resolution: {integrity: sha512-+JNLVlzePs1XiBT5s9aVkEjOePRoB//tk3bc69BGdzQCz7EICVSQuVPZu6tjc7vAJxBx5fama67LbOltwnXzPQ==}
@@ -1003,15 +1017,6 @@ packages:
     resolution: {integrity: sha512-+J9RrgTKOmlxFSDHo0pI1xM6BLVUv+o0ZT9ANtCxGkjIVCCUdx9alUF8Gm+dGLKbkkkidWIHFDZHDMpfITt4+w==}
 
 snapshots:
-
-  '@agentbuff/shell@file:../../packages/agentbuff-shell(lucide-react@0.475.0(react@18.3.1))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
-    dependencies:
-      '@agentbuff/tokens': file:../../packages/agentbuff-tokens
-      lucide-react: 0.475.0(react@18.3.1)
-      react: 18.3.1
-      react-dom: 18.3.1(react@18.3.1)
-
-  '@agentbuff/tokens@file:../../packages/agentbuff-tokens': {}
 
   '@asamuzakjp/css-color@7.2.0':
     dependencies:

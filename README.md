@@ -28,6 +28,8 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
+The Office workspace includes the [shared shell and design tokens](CONTRIBUTING.md#更新共享界面包) as source. A standalone build needs no sibling checkout or prebuilt UI packages.
+
 Open <http://127.0.0.1:5174>. The web command builds WASM and proxies API requests to port 8787. Run AgentBuff Core at <http://127.0.0.1:18000> and sign in with a tenant account granted access to `office`. The [Core console](http://127.0.0.1:5170/) and [Studio](http://127.0.0.1:5175/) share the Core session. Studio uses a separate private service and data directory for embedded drafts. Keep both ports private. See [setup](RELEASE.md), [configuration](.env.example) and [security](SECURITY.md).
 
 See [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for architecture and

@@ -1,9 +1,10 @@
+import { accountStorage } from "../auth/accountStorage.js";
 import { useCallback, useEffect, useState } from "react";
 import { api, type DocumentProtection, type DocumentProtectionUpdate } from "../api.js";
 
 function cachedPolicy(id: string): DocumentProtection | null {
   try {
-    const value = JSON.parse(localStorage.getItem("oo:doc-protection:" + id) ?? "null");
+    const value = JSON.parse(accountStorage().getItem("oo:doc-protection:" + id) ?? "null");
     if (
       Number.isSafeInteger(value?.version) &&
       value.version >= 0 &&
@@ -38,7 +39,7 @@ export function useDocumentProtection(id: string) {
     if (!policy || state?.offline) return;
     try {
       if ((cachedPolicy(id)?.version ?? -1) < policy.version) {
-        localStorage.setItem("oo:doc-protection:" + id, JSON.stringify({ version: policy.version, mode: policy.mode }));
+        accountStorage().setItem("oo:doc-protection:" + id, JSON.stringify({ version: policy.version, mode: policy.mode }));
       }
     } catch {
       /* Server authorization still applies. */

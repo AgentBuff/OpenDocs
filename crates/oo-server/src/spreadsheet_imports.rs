@@ -1,7 +1,7 @@
 //! Resolve cross-workbook dependencies with the requesting principal, including
 //! on indirect edges. Nothing from a source workbook is cached in a destination.
 use crate::{
-    artifact_routes::load_canonical_artifact,
+    artifact_routes::{load_canonical_artifact, OutputAccess, SourceAccess},
     artifact_security,
     auth::CurrentUser,
     db::ArtifactMeta,
@@ -17,21 +17,22 @@ pub(crate) async fn linked_grid(
     user: &CurrentUser,
     meta: &ArtifactMeta,
     model: &SpreadsheetModel,
+    access: &mut OutputAccess,
 ) -> Result<Option<LinkedGrid>, AppError> {
     let plan = ImportPlan::scan(model);
     if !plan.has_arrays() && plan.sources().is_empty() {
         return Ok(None);
     }
-    let policy = spreadsheet_protection::restrictions(state, user, meta)
-        .await?
-        .include_merges(model);
     let mut resolver = Resolver {
         state,
         user,
         path: vec![meta.id.clone()],
         remaining: 16,
+        sources: &mut access.sources,
     };
-    Ok(Some(resolver.resolve(plan, model.clone(), &policy).await))
+    Ok(Some(
+        resolver.resolve(plan, model.clone(), &access.policy).await,
+    ))
 }
 
 struct Resolver<'a> {
@@ -39,10 +40,11 @@ struct Resolver<'a> {
     user: &'a CurrentUser,
     path: Vec<String>,
     remaining: usize,
+    sources: &'a mut SourceAccess,
 }
 
 impl Resolver<'_> {
-    async fn read(&self, id: &str) -> Result<(SpreadsheetModel, Policy), AppError> {
+    async fn read(&mut self, id: &str) -> Result<(SpreadsheetModel, Policy), AppError> {
         let (meta, artifact) = load_canonical_artifact(self.state, self.user, id).await?;
         artifact_security::require_copy(self.state, self.user, &meta).await?;
         let ArtifactPayload::Spreadsheet(mut model) = artifact.payload else {
@@ -52,6 +54,7 @@ impl Resolver<'_> {
             .await?
             .include_merges(&model);
         policy.mask(&mut model);
+        self.sources.record(meta, &policy)?;
         Ok((model, policy))
     }
 

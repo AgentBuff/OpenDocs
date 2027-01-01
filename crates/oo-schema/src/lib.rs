@@ -2933,7 +2933,8 @@ impl CellModel {
 }
 
 impl SpreadsheetModel {
-    fn validate(&self) -> Result<(), SchemaValidationError> {
+    /// Validate the workbook in place without requiring an owned artifact envelope.
+    pub fn validate(&self) -> Result<(), SchemaValidationError> {
         unique_ids(self.sheets.iter().map(|sheet| sheet.id.as_str()), "sheet")?;
         if let Some(active_sheet_id) = &self.metadata.active_sheet_id {
             if !self.sheets.iter().any(|sheet| &sheet.id == active_sheet_id) {
@@ -2977,6 +2978,12 @@ impl SpreadsheetModel {
                     sheet.id
                 )));
             }
+            // Strict row-major order proves uniqueness. Imported sheets may
+            // arrive in arbitrary order and still require the full set check.
+            let ordered = sheet
+                .cells
+                .windows(2)
+                .all(|pair| (pair[0].row, pair[0].column) < (pair[1].row, pair[1].column));
             let mut cells = HashSet::new();
             for cell in &sheet.cells {
                 if cell.attrs.contains_key(CELL_LINK_TOOLTIP)
@@ -3022,7 +3029,7 @@ impl SpreadsheetModel {
                         )));
                     }
                 }
-                if !cells.insert((cell.row, cell.column)) {
+                if !ordered && !cells.insert((cell.row, cell.column)) {
                     return Err(SchemaValidationError::InvalidValue(format!(
                         "sheet {} 的 cell ({}, {}) 重复",
                         sheet.id, cell.row, cell.column
@@ -5904,7 +5911,10 @@ mod tests {
         metadata.validate("s").unwrap();
         let wire = serde_json::to_value(&metadata).unwrap();
         assert_eq!(wire["columnLayout"][0]["width"], 1785);
-        assert_eq!(serde_json::from_value::<SheetMetadata>(wire).unwrap(), metadata);
+        assert_eq!(
+            serde_json::from_value::<SheetMetadata>(wire).unwrap(),
+            metadata
+        );
         metadata.column_layout.push(column);
         assert!(metadata.validate("s").is_err());
         metadata.column_layout.pop();
@@ -5969,6 +5979,32 @@ mod tests {
         let mut invalid = chart;
         invalid["type"] = serde_json::json!("unsupported");
         assert!(serde_json::from_value::<SpreadsheetChart>(invalid).is_err());
+    }
+
+    #[test]
+    fn spreadsheet_accepts_unsorted_cells_but_rejects_nonadjacent_duplicates() {
+        let cell = |row, column| CellModel {
+            row,
+            column,
+            ..CellModel::default()
+        };
+        let mut model = SpreadsheetModel {
+            sheets: vec![SheetModel {
+                id: "s".into(),
+                name: "Sheet".into(),
+                cells: vec![cell(0, 0), cell(0, 1), cell(1, 0)],
+                metadata: SheetMetadata::default(),
+            }],
+            metadata: SpreadsheetMetadata::default(),
+        };
+        model.validate().unwrap();
+        model.sheets[0].cells.swap(1, 2);
+        model.validate().unwrap();
+        model.sheets[0].cells.push(cell(0, 0));
+        assert!(matches!(
+            model.validate(),
+            Err(SchemaValidationError::InvalidValue(_))
+        ));
     }
 
     #[test]

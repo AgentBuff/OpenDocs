@@ -1,16 +1,17 @@
+import { actorHeaders, fixtureMember, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import { checkedControl } from "./support/toolbarChecks.js";
 
 test("桌面提醒须主动授权，不展示文件信息，打开后复核撤权，关闭后停止", async ({ page, request }) => {
-  const user = "recipient-" + randomUUID();
+  const user = await fixtureMember("recipient-" + randomUUID());
   const root = "/api/artifacts";
   const title = "不应在桌面显示的合同";
   const { id } = await (await request.post(root, { data: { title, kind: "document" } })).json();
   const url = root + "/" + id;
   const grant = url + "/collaborators/" + user;
   try {
-    await page.setExtraHTTPHeaders({ "x-oo-user": user });
+    await signInAs(page, actorHeaders(user));
     await page.addInitScript(() => {
       const notices: string[] = [];
       let latest: MockNotice | undefined;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as authFetchMod from "../src/auth/fetch.js";
-import { openArtifactEvents, watchFileAccess } from "../src/runtime/fileAccessUpdates.js";
+import { notifySpreadsheetRevision, openArtifactEvents, watchFileAccess, watchSpreadsheetClaims } from "../src/runtime/fileAccessUpdates.js";
 
 class MockStream extends EventTarget implements authFetchMod.EventStreamHandle {
   constructor(readonly url: string) {
@@ -23,6 +23,30 @@ afterEach(() => {
 });
 
 describe("access checks for open files", () => {
+  it("coalesces first-writer notifications by file, queues one follow-up and cancels on close", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const refresh = vi.fn(async () => pending);
+    const stop = watchSpreadsheetClaims("sheet", refresh);
+    notifySpreadsheetRevision("other");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(refresh).not.toHaveBeenCalled();
+    for (let i = 0; i < 25; i++) notifySpreadsheetRevision("sheet");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 25; i++) notifySpreadsheetRevision("sheet");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    release();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    notifySpreadsheetRevision("sheet");
+    stop();
+    notifySpreadsheetRevision("sheet");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("limits immediate stream checks to the matching file and disposes the timer and listeners", async () => {
     const check = vi.fn(async () => {});
     const stop = watchFileAccess("doc", check);

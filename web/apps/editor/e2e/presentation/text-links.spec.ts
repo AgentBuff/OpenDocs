@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { expect, test } from "@playwright/test";
 import type { PresentationDeck } from "@open-office/schema/artifact";
 import { insertFixture } from "../support/insertFixture.js";
@@ -207,9 +208,8 @@ test("选中文本框可整框应用链接，Ctrl/⌘+K 编辑或移除，取消
 });
 
 test("整框链接弹窗拒绝覆盖协作者刚提交的内容", async ({ page, request, browser }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要多身份服务");
   const { id, insert, commit, snapshot, remove } = await insertFixture(request,page,"presentation");
-  const peer = await browser.newPage({extraHTTPHeaders:{"x-oo-user":"design-01"}});
+  const peer = await browser.newPage(actorSession(actorHeaders("design-01")));
   try {
     await commit(() => insert("空白页面"));
     await commit(() => insert("文本框"));

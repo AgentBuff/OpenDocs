@@ -1,3 +1,4 @@
+import { actorHeaders, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ test("直接拖入本地空目录树，取消无副作用，确认后保留多�
   try {
     await mkdir(join(root, "一级", "二级"), { recursive: true });
     await mkdir(join(root, "未归档"));
-    await page.setExtraHTTPHeaders({ "x-oo-user": "folder-drop-" + randomUUID() });
+    await signInAs(page, actorHeaders("folder-drop-" + randomUUID()));
     await page.goto("/");
     await page.getByRole("tab", { name: "文件夹", exact: true }).click();
     await expect(button("导入文件夹")).toBeEnabled();
@@ -47,7 +48,7 @@ test("直接拖入本地空目录树，取消无副作用，确认后保留多�
 });
 
 test("目录读取中可以取消，迟到结果不会打开导入对话框", async ({ page }) => {
-  await page.setExtraHTTPHeaders({ "x-oo-user": "folder-cancel-" + randomUUID() });
+  await signInAs(page, actorHeaders("folder-cancel-" + randomUUID()));
   await page.addInitScript(() => {
     Object.defineProperty(window, "showDirectoryPicker", { value: async () => ({
       kind: "directory", name: "延迟返回",

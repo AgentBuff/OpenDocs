@@ -852,7 +852,13 @@ export interface SpreadsheetChart {
 }
 
 export type PivotShowAs = "normal" | "percentOfGrandTotal" | "percentOfRow" | "percentOfColumn" |
-  "percentOfParentRow" | "percentOfParentColumn" | "index";
+  "percentOfParentRow" | "percentOfParentColumn" | "index" | "runningTotal" | "percentRunningTotal" |
+  "rankAscending" | "rankDescending" | "differenceFrom" | "percentDifferenceFrom" | "percentOfBase";
+export interface PivotBase {
+  axis: "row" | "column";
+  field: number;
+  item?: "previous" | "next" | { value: string };
+}
 export type PivotAggregation = "sum" | "count" | "average" | "max" | "min";
 export interface PivotLevel {
   field: number;
@@ -863,6 +869,7 @@ export interface PivotMeasure {
   field: number;
   aggregation: PivotAggregation;
   showAs?: PivotShowAs;
+  base?: PivotBase;
   label: string | null;
 }
 export interface PivotFields {
@@ -874,8 +881,10 @@ export interface PivotFields {
   valueField: number;
   aggregation: PivotAggregation;
   showAs?: PivotShowAs;
+  base?: PivotBase;
   filterField: number | null;
   filterValue: string | null;
+  filterHeader?: boolean;
   additionalFilterValues?: string[];
   rowSubtotals?: boolean;
   columnSubtotals?: boolean;
@@ -2451,8 +2460,13 @@ export function parseSpreadsheetModel(value: unknown): SpreadsheetModel {
           : { style: parseCellStyle(cell.style, `sheet[${index}].cell[${cellIndex}].style`) }),
       } satisfies CellModel;
     });
-    const coordinates = new Set(cells.map((cell) => `${cell.row}:${cell.column}`));
-    if (coordinates.size !== cells.length) {
+    // Strict row-major order already proves uniqueness, including across row boundaries.
+    const ordered = cells.every((cell, i) => {
+      if (i === 0) return true;
+      const previous = cells[i - 1]!;
+      return previous.row < cell.row || (previous.row === cell.row && previous.column < cell.column);
+    });
+    if (!ordered && new Set(cells.map((cell) => `${cell.row}:${cell.column}`)).size !== cells.length) {
       throw new Error(`sheet[${index}] 存在重复 cell 坐标`);
     }
     return {
@@ -2542,7 +2556,7 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
   if (range.startRow === range.endRow || output.startRow + 2 > output.endRow || output.startColumn === output.endColumn)
     throw new Error(path + " 区域无效");
   const f = asRecord(p.fields, path + ".fields");
-  assertKnownKeys(f, ["rowField", "columnField", "valueField", "aggregation", "showAs", "filterField", "filterValue", "rowSort",
+  assertKnownKeys(f, ["rowField", "columnField", "valueField", "aggregation", "showAs", "base", "filterField", "filterValue", "filterHeader", "rowSort",
     "columnSort", "rowLabel", "columnLabel", "valueLabel", "rowLevels", "columnLevels", "additionalValues",
     "additionalFilterValues", "rowSubtotals", "columnSubtotals", "hiddenRowSubtotals", "hiddenColumnSubtotals"], path);
   const field = (v: unknown) => {
@@ -2586,19 +2600,43 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
   const display = (v: unknown): PivotShowAs => {
     if (v === undefined || v === "normal") return "normal";
     if (v === "percentOfGrandTotal" || v === "percentOfRow" || v === "percentOfColumn" ||
-        v === "percentOfParentRow" || v === "percentOfParentColumn" || v === "index") return v;
+        v === "percentOfParentRow" || v === "percentOfParentColumn" || v === "index" ||
+        v === "runningTotal" || v === "percentRunningTotal" || v === "rankAscending" || v === "rankDescending" ||
+        v === "differenceFrom" || v === "percentDifferenceFrom" || v === "percentOfBase") return v;
     throw new Error(path + " 值显示方式无效");
   };
-  const showAs = display(f.showAs);
-  const used = new Set([valueField + ":" + a + ":" + showAs]);
+  const parseBase = (raw: unknown, show: PivotShowAs): PivotBase | undefined => {
+    const needsItem = ["differenceFrom", "percentDifferenceFrom", "percentOfBase"].includes(show);
+    if (!needsItem && !["runningTotal", "percentRunningTotal", "rankAscending", "rankDescending"].includes(show)) {
+      if (raw != null) throw new Error(path + " 多余的基准字段");
+      return;
+    }
+    const b = asRecord(raw, path + ".base");
+    assertKnownKeys(b, ["axis", "field", "item"], path);
+    if (b.axis !== "row" && b.axis !== "column") throw new Error(path + " 基准方向无效");
+    const col = field(b.field);
+    const keys = b.axis === "row" ? [rowField, ...rowLevels.map(l => l.field)] : [columnField, ...columnLevels.map(l => l.field)];
+    if (!keys.includes(col)) throw new Error(path + " 请重新选择基准字段");
+    const base: PivotBase = { axis: b.axis, field: col };
+    if (needsItem !== (b.item != null)) throw new Error(path + " 基准项无效");
+    if (b.item === "previous" || b.item === "next") base.item = b.item;
+    else if (needsItem) {
+      const item = asRecord(b.item, path + ".base.item");
+      assertKnownKeys(item, ["value"], path);
+      base.item = { value: asString(item.value, path) };
+    }
+    return base;
+  };
+  const showAs = display(f.showAs), base = parseBase(f.base, showAs);
+  const used = new Set([JSON.stringify([valueField, a, showAs, base])]);
   const additionalValues = extra(f.additionalValues).map(item => {
-    assertKnownKeys(item, ["field", "aggregation", "showAs", "label"], path);
+    assertKnownKeys(item, ["field", "aggregation", "showAs", "base", "label"], path);
     const col = field(item.field), op = aggregation(item.aggregation);
-    const showAs = display(item.showAs);
-    const key = col + ":" + op + ":" + showAs;
+    const showAs = display(item.showAs), base = parseBase(item.base, showAs);
+    const key = JSON.stringify([col, op, showAs, base]);
     if (used.has(key)) throw new Error(path + " 汇总指标重复");
     used.add(key);
-    return { field: col, aggregation: op, ...(showAs === "normal" ? {} : { showAs }), label: label(item.label) };
+    return { field: col, aggregation: op, ...(showAs === "normal" ? {} : { showAs }), ...(base ? { base } : {}), label: label(item.label) };
   });
   const additionalFilterValues = f.additionalFilterValues === undefined ? [] :
     asArray(f.additionalFilterValues, path).map(v => asString(v, path));
@@ -2615,12 +2653,15 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
   };
   const hiddenRowSubtotals = hiddenSubtotals(f.rowSubtotals, rowLevels, f.hiddenRowSubtotals);
   const hiddenColumnSubtotals = hiddenSubtotals(f.columnSubtotals, columnLevels, f.hiddenColumnSubtotals);
-  if (f.filterField == null && f.filterValue != null) throw new Error(path + " 缺少筛选字段");
+  if (f.filterHeader !== undefined && typeof f.filterHeader !== "boolean") throw new Error(path + " 报表筛选行配置无效");
+  if (f.filterHeader && output.startRow + 4 > output.endRow) throw new Error(path + " 报表筛选行超出输出范围");
+  if (f.filterField == null && (f.filterValue != null || f.filterHeader)) throw new Error(path + " 缺少筛选字段");
   return {
     id: asNonEmptyString(p.id, path + ".id"), output,
     source: { sheetId: asNonEmptyString(source.sheetId, path + ".source.sheetId"), range },
     fields: {
       rowField, columnField, valueField,
+      ...(f.filterHeader ? { filterHeader: true } : {}),
       ...(additionalFilterValues.length ? { additionalFilterValues } : {}),
       ...(f.rowSubtotals ? { rowSubtotals: true } : {}),
       ...(f.columnSubtotals ? { columnSubtotals: true } : {}),
@@ -2629,7 +2670,7 @@ function parsePivot(value: unknown, path: string): SpreadsheetPivot {
       ...(rowLevels.length ? { rowLevels } : {}),
       ...(columnLevels.length ? { columnLevels } : {}),
       ...(additionalValues.length ? { additionalValues } : {}),
-      ...(showAs === "normal" ? {} : { showAs }),
+      ...(showAs === "normal" ? {} : { showAs }), ...(base ? { base } : {}),
       aggregation: a, filterField: f.filterField == null ? null : field(f.filterField),
       filterValue: f.filterValue == null ? null : asString(f.filterValue, path),
       rowSort: sort(f.rowSort), columnSort: sort(f.columnSort),

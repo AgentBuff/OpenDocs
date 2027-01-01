@@ -280,7 +280,7 @@ pub async fn put(
     Path(id): Path<String>,
     Json(change): Json<Update>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Owner).await?;
     for role in [&change.expected_role, &change.role] {
         if role != "none" && !COLLABORATOR_ROLES.contains(&role.as_str()) {

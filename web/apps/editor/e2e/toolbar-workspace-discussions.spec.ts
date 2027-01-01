@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import { insertFixture } from "./support/insertFixture.js";
@@ -10,8 +11,8 @@ for (const [kind, editor, target] of [
 ] as const) test(editor + "评论跟随对象，通知定位和查看者回复受文件权限控制", async ({ page, request, browser }, info) => {
   test.setTimeout(90000);
   const file = await insertFixture(request, page, kind);
-  const guest = "guest" + randomUUID().slice(0, 6);
-  const peer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": guest } });
+  const guest = await fixtureMember("guest" + randomUUID().slice(0, 6));
+  const peer = await browser.newPage(actorSession(actorHeaders(guest)));
   const mark = (area: string, ...labels: string[]) => labels.forEach(label => checkedControl(editor, area, label));
   const url = root + file.id;
   const panel = (p: Page) => p.getByRole("complementary", { name: editor + "评论" });

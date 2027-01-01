@@ -36,14 +36,14 @@ pub async fn submit_transaction(
     let prepared = transaction_kernel::prepare(&headers, &id, &body)?;
     let history = mindmap_history_operation(&prepared.envelope)?;
 
-    let _write_guard = state.write_lock.lock().await;
+    let _write_guard = state.write_lock.lock().await?;
     let (meta, snapshot) =
         transaction_kernel::load_target(&state, &user, &id, ArtifactKind::Mindmap).await?;
     if let Some(replay) = transaction_kernel::replay_if_committed(
         &state,
-        &id,
+        &user,
         &meta,
-        &prepared.transaction_id,
+        transaction_kernel::Replay::Commands(&prepared.envelope),
         invalidation_from_keys,
     )
     .await?
@@ -68,6 +68,26 @@ pub async fn submit_transaction(
         .await;
     }
 
+    execute(&state, &user, snapshot, transaction).await
+}
+
+/// Both the HTTP transaction path and confirmed Studio proposals hold the
+/// write lock and have authorized the current snapshot before entering here.
+pub(crate) async fn execute(
+    state: &AppState,
+    user: &CurrentUser,
+    snapshot: ArtifactEnvelope,
+    transaction: ArtifactCommandEnvelope,
+) -> Result<Json<TransactionCommit>, AppError> {
+    if snapshot.revision != transaction.base_revision
+        || snapshot.artifact_id != transaction.artifact_id
+    {
+        return Err(AppError::VersionConflict);
+    }
+    let expected_version =
+        i64::try_from(snapshot.revision).map_err(|_| AppError::VersionConflict)?;
+    let id = transaction.artifact_id.clone();
+    let transaction_id = transaction.transaction_id.clone();
     let ArtifactPayload::Mindmap(model) = snapshot.payload else {
         return Err(AppError::Internal(
             "Mindmap 记录包含非 Mindmap Artifact".into(),
@@ -131,7 +151,7 @@ pub async fn submit_transaction(
     let referenced_assets = engine.model().asset_references();
 
     let committed = transaction_kernel::commit_candidate(
-        &state,
+        state,
         digest,
         db::ArtifactTransactionCommit {
             id: &id,

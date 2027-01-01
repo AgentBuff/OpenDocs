@@ -44,8 +44,12 @@ export function decodeJwtPayload<T extends Record<string, unknown> = CoreJwtClai
   return decodeBase64UrlToJson<T>(parts[1]);
 }
 
+export function tokenDeadline(token: string | null | undefined): number {
+  const exp = decodeJwtPayload(token)?.exp;
+  if (typeof exp !== "number" || !Number.isSafeInteger(exp * 1000) || exp <= 0) return 0;
+  return exp * 1000;
+}
+
 export function isTokenExpired(token: string | null | undefined, skewSeconds = 15): boolean {
-  const payload = decodeJwtPayload(token);
-  if (!payload?.exp) return true;
-  return payload.exp <= Math.floor(Date.now() / 1000) + skewSeconds;
+  return tokenDeadline(token) <= Date.now() + skewSeconds * 1000;
 }

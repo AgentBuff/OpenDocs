@@ -26,6 +26,9 @@ pub enum AppError {
     #[error("组织目录已过期，请联系管理员恢复同步后重试")]
     DirectoryExpired,
 
+    #[error("文档服务繁忙，请稍后重试")]
+    WriterBusy,
+
     #[error("{0}")]
     NotFound(String),
 
@@ -118,6 +121,7 @@ impl AppError {
             AppError::SlideLocked => (StatusCode::LOCKED, "slide_locked"),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             AppError::DocumentProtected => (StatusCode::FORBIDDEN, "document_protected"),
+            AppError::WriterBusy => (StatusCode::SERVICE_UNAVAILABLE, "database_busy"),
             AppError::DirectoryExpired => (StatusCode::SERVICE_UNAVAILABLE, "directory_expired"),
             AppError::CoreAccessRevoked => (StatusCode::FORBIDDEN, "core_access_revoked"),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
@@ -155,6 +159,7 @@ impl AppError {
             Self::DocumentProtected
             | Self::SlideLocked
             | Self::CoreAccessRevoked
+            | Self::WriterBusy
             | Self::DirectoryExpired => self.to_string(),
             Self::Forbidden => "没有权限访问该文档".into(),
             Self::NotFound(message) | Self::BadRequest(message) => message.clone(),
@@ -184,6 +189,7 @@ impl AppError {
             self,
             Self::SlideLocked
                 | Self::DirectoryExpired
+                | Self::WriterBusy
                 | Self::VersionConflict
                 | Self::VersionConflictDetails(_)
                 | Self::Store(_)

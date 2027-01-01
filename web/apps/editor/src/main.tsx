@@ -13,6 +13,7 @@ import {
 import { ThemeRuntime, useThemeRuntime, type ThemeName } from "@open-office/ui";
 
 import { App } from "./App.js";
+import { clearLegacyOfficeSelection } from "./runtime/agentContext.js";
 import { AuthProvider } from "./auth/index.js";
 import { DirectoryRecovery } from "./chrome/DirectoryRecovery.js";
 import { SeparateWindowSecurity } from "./chrome/WatermarkDownload.js";
@@ -45,6 +46,8 @@ function toOfficeTheme(theme: PlatformThemeMode): ThemeName {
   if (theme === "soft") return "office-soft";
   return "office-light";
 }
+
+if (!embedded) clearLegacyOfficeSelection();
 
 const initialPlatformTheme = initTheme({
   defaultTheme: "light",

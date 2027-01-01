@@ -11,11 +11,11 @@ let windowEvents: Map<string, EventListener>;
 let serviceWorkerEvents: Map<string, EventListener>;
 
 beforeEach(() => {
-  vi.resetModules(); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.stubEnv("MODE", "development"); vi.resetModules(); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   messages = []; resources = []; documentEvents = new Map(); windowEvents = new Map(); serviceWorkerEvents = new Map();
   document.body.innerHTML = ""; delete document.documentElement.dataset.offlineShell;
   vi.stubGlobal("isSecureContext", true);
-  const worker = { postMessage: (data: { urls: string[] }, ports: { reply(value: unknown): void }[]) => {
+  const worker = { state: "activated", postMessage: (data: { urls: string[] }, ports: { reply(value: unknown): void }[]) => {
     messages.push({ urls: data.urls, acknowledge: (ready = true) => ports[0].reply({ ready }) });
   } };
   const registration = { active: worker };
@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.spyOn(document, "addEventListener").mockImplementation((type, listener) => documentEvents.set(type, listener as EventListener));
   vi.spyOn(window, "addEventListener").mockImplementation((type, listener) => windowEvents.set(type, listener as EventListener));
 });
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 const warm = () => vi.advanceTimersByTimeAsync(0);
 const status = () => document.documentElement.dataset.offlineShell;
 
@@ -60,17 +60,17 @@ describe("offline shell readiness", () => {
   it("ignores a stale batch when a requested resource finishes during warming", async () => {
     const { registerOfflineShell, trackOfflineEngineLoad } = await import("../src/offline/registerOfflineShell.js");
     await trackOfflineEngineLoad(Promise.resolve()); await registerOfflineShell(); await warm();
-    resourceComplete(new URL("/late.css", location.origin).href);
+    resourceComplete(new URL("/assets/late.css", location.origin).href);
     resources = []; // ResourceTiming's bounded buffer may have discarded this entry.
     messages[0].acknowledge(); expect(status()).toBe("preparing");
-    await warm(); expect(messages[1].urls).toContain(new URL("/late.css", location.origin).href);
+    await warm(); expect(messages[1].urls).toContain(new URL("/assets/late.css", location.origin).href);
     messages[1].acknowledge(); expect(status()).toBe("ready");
     messages[0].acknowledge(false); expect(status()).toBe("ready");
   });
   it("waits for a displayed image and warms it after loading", async () => {
     const { registerOfflineShell, trackOfflineEngineLoad } = await import("../src/offline/registerOfflineShell.js");
     await trackOfflineEngineLoad(Promise.resolve()); await registerOfflineShell(); await warm();
-    const image = document.createElement("img"); image.src = "/api/artifacts/a/assets/image";
+    const image = document.createElement("img"); image.src = "/assets/preview.png";
     Object.defineProperty(image, "complete", { configurable: true, value: false });
     document.body.append(image); imageChanged(); await warm();
     messages.at(-1)!.acknowledge(); expect(status()).toBe("preparing");
@@ -126,16 +126,16 @@ describe("offline shell readiness", () => {
     expect(messages).toHaveLength(2); expect(messages[1].urls).toContain(binding);
     expect(status()).toBe("preparing"); messages[1].acknowledge(); expect(status()).toBe("ready");
   });
-  it("revalidates protected resources after reconnect even when an earlier warm acknowledgement is late", async () => {
+  it("never warms protected resources, including during reconnect and late acknowledgement", async () => {
     const { registerOfflineShell, trackOfflineEngineLoad } = await import("../src/offline/registerOfflineShell.js");
     const asset = new URL("/api/artifacts/a/assets/image", location.origin).href;
     resources = [{ name: asset }];
     await trackOfflineEngineLoad(Promise.resolve()); await registerOfflineShell(); await warm();
-    expect(messages[0].urls).toContain(asset);
+    expect(messages[0].urls).not.toContain(asset);
     windowEvents.get("online")!(new Event("online")); await warm();
     expect(messages).toHaveLength(1);
     messages[0].acknowledge(); await warm();
-    expect(messages).toHaveLength(2); expect(messages[1].urls).toContain(asset);
+    expect(messages).toHaveLength(2); expect(messages[1].urls).not.toContain(asset);
     messages[1].acknowledge(false); expect(status()).toBe("unavailable");
   });
 });

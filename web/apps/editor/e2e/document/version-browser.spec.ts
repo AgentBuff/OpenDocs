@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { verifyRevisionFilters, markRestore } from "../support/revisionFilters.js";
 import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test } from "@playwright/test";
@@ -227,7 +228,7 @@ test("跨账号修订人来自提交者，命名、撤权和搜索不会改写�
   const id = file.artifactId;
   const base = "http://127.0.0.1:8788/api/artifacts/" + id;
   const editor = "writer-102";
-  const writer = await browser.newPage({extraHTTPHeaders:{"x-oo-user":editor}});
+  const writer = await browser.newPage(actorSession(actorHeaders(editor)));
   try {
     const grant = await request.put(base + "/collaborators/" + editor, {data:{role:"editor"}});
     expect(grant.status()).toBe(204);
@@ -252,7 +253,7 @@ test("跨账号修订人来自提交者，命名、撤权和搜索不会改写�
     await expect(drawer.getByRole("button",{name:"恢复此版"})).toHaveCount(0);
     await writer.close();
     expect((await request.delete(base + "/collaborators/" + editor)).ok()).toBe(true);
-    expect((await request.get(base + "/revisions",{ headers:{"x-oo-user":editor} })).status()).toBe(403);
+    expect((await request.get(base + "/revisions",{ headers:actorHeaders(editor) })).status()).toBe(403);
     await openDocument(page,id);
     await page.getByRole("button",{name:"文件菜单",exact:true}).click();
     await page.getByRole("menuitem",{name:"历史版本",exact:true}).click();

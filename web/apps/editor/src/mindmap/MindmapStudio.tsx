@@ -1,10 +1,10 @@
 import { openArtifactEvents } from "../runtime/fileAccessUpdates.js";
 import { AssetImage } from "../hooks/AssetImage.js";
-import { AskAgentButton } from "@agentbuff/shell";
+import { OfficeAgentButton } from "../chrome/OfficeAgentButton.js";
 import { downloadAuthenticatedFile, EditorAccountBadge, useOptionalAuth } from "../auth/index.js";
-import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
 import { useStudioSession } from "../hooks/useStudioSession.js";
-import { buildOfficeAgentContext, useOfficeAgentProposals } from "../runtime/agentContext.js";
+import { AgentProposalBanner } from "../chrome/AgentProposalBanner.js";
+import { buildOfficeAgentContext } from "../runtime/agentContext.js";
 import type { StudioConnection } from "../studioBridge.js";
 import { SceneReviewButton, SceneReviewPanel, useTopicReviews } from "../reviews/SceneReviews.js";
 import { DocumentSharePanel } from "../chrome/DocumentSharePanel.js";
@@ -159,6 +159,7 @@ export function MindmapStudio({ studio, id, title, role = "owner", importWarning
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [busy, setBusy] = useState(true);
+  const [askedStudio, setAskedStudio] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [importNotice, setImportNotice] = useState<string | null>(() =>
@@ -559,21 +560,26 @@ export function MindmapStudio({ studio, id, title, role = "owner", importWarning
 
   useEffect(() => {
     const nodeId = pendingFocus.current;
-    if (nodeId && layoutById.has(nodeId)) {
+    if (nodeId && viewMode === "mind" && layoutById.has(nodeId)) {
       pendingFocus.current = null;
       focusNode(nodeId);
     }
-  }, [focusNode, layoutById]);
+  }, [focusNode, layoutById, viewMode]);
 
   useEffect(() => {
     if (!projection || !model || initialViewId.current === id) return;
     initialViewId.current = id;
+    const anchor = new URLSearchParams(window.location.hash.slice(1)).get("node");
+    if (anchor && layoutById.has(anchor)) {
+      focusNode(anchor);
+      return;
+    }
     if (model.root) {
       fitView();
       setSelectedIds([model.root]);
       setPrimaryId(model.root);
     }
-  }, [fitView, id, model, projection]);
+  }, [fitView, focusNode, id, layoutById, model, projection]);
 
   const revealCommands = useCallback(
     (nodeId: string | null): MindmapCommandInput[] => {
@@ -1801,10 +1807,18 @@ export function MindmapStudio({ studio, id, title, role = "owner", importWarning
     editing: Boolean(editingId || outlinePending),
   });
 
-  const agentProposals = useOfficeAgentProposals(id, "mindmap", (proposal) => {
-    setNotice(`已采纳 Studio 建议：${proposal.title}`);
-  });
-
+  const studioBlocked = editingId || outlinePending ? "请先完成当前主题编辑" :
+    busy || offlineState.offline || offlineState.pendingCount || offlineState.conflicts || offlineState.error
+      ? "请先同步脑图再继续" : null;
+  const locateTopic = (nodeId: string) => {
+    // The narrow inspector overlays the canvas and would cover the located node.
+    if (window.matchMedia("(max-width: 650px)").matches) setInspectorOpen(false);
+    setFocusRootId(null);
+    if (viewMode !== "mind") {
+      pendingFocus.current = nodeId;
+      setViewMode("mind");
+    } else focusNode(nodeId);
+  };
   const buildMindmapAgentContext = useCallback(() => {
     const targetNodeId = primaryId ?? selectedIds[0] ?? model?.root ?? "root";
     const node = index.nodeById.get(targetNodeId);
@@ -1925,7 +1939,7 @@ export function MindmapStudio({ studio, id, title, role = "owner", importWarning
             <span className="mm-header__status" aria-live="polite">
               <CheckCircleIcon className="editor__status-icon" />
               <span>
-                {busy ? "正在保存…" : offlineState.pendingCount ? "待同步" : offlineState.offline ? "离线副本" : error ? "同步失败" : `已同步 · revision ${revision}`}
+                {busy ? "正在保存…" : offlineState.pendingCount ? "待同步" : offlineState.offline ? "离线副本" : error ? "同步失败" : <>已同步<span className="mm-header__revision"> · revision {revision}</span></>}
               </span>
             </span>
             <span className="editor__spacer" />
@@ -1982,12 +1996,8 @@ export function MindmapStudio({ studio, id, title, role = "owner", importWarning
               </button>
 
               {!studio && (
-                <AskAgentButton
-                  size="sm"
-                  variant="subtle"
-                  label="问 Studio"
-                  context={buildMindmapAgentContext}
-                />
+                <OfficeAgentButton context={buildMindmapAgentContext} disabled={!!studioBlocked}
+                  onPrepared={() => setAskedStudio(Date.now())} />
               )}
               <ThemeSwitcher compact />
               <SceneReviewButton reviews={reviews} />
@@ -2006,12 +2016,17 @@ export function MindmapStudio({ studio, id, title, role = "owner", importWarning
             </div>
           </header>
         )}
-        <AgentProposalBanner
-          proposals={agentProposals.proposals}
-          onAccept={agentProposals.accept}
-          onReject={agentProposals.reject}
-        />
 
+        {!studio && presentIndex === null && auth?.actor?.apps.includes("studio") && <AgentProposalBanner
+          key={JSON.stringify([id, auth.actor.tenantId, auth.actor.userId])}
+          artifactId={id} revision={revision} askedAt={askedStudio} blocked={studioBlocked}
+          locateTopic={locateTopic}
+          onSaved={async nodeId => {
+            await offlineSession.refresh();
+            locateTopic(nodeId);
+            setNotice("Studio 的脑图修改已保存，可撤销");
+          }}
+        />}
         <FloatingNoticeStack>
           <OfflineSyncPanel allowDraft={role === "owner"} session={offlineSession} embedded />
           {notice && (

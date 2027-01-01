@@ -609,7 +609,7 @@ async fn create_thread(
     mentions: Vec<String>,
     suggestion: Option<DocumentSuggestion>,
 ) -> Result<(), AppError> {
-    let _write_guard = state.write_lock.lock().await;
+    let _write_guard = state.write_lock.lock().await?;
     if kind == ReviewKind::Comment {
         require_comment(state, user, artifact_id).await?;
     } else {
@@ -823,7 +823,7 @@ async fn check_thread_access<'a>(
     id: &str,
     thread_id: &str,
     replying: bool,
-) -> Result<(ArtifactKind, Option<tokio::sync::MutexGuard<'a, ()>>), AppError> {
+) -> Result<(ArtifactKind, Option<crate::write_lock::WriteGuard<'a>>), AppError> {
     // Never hold this lock across suggestion acceptance: it executes its own transaction.
     if !replying {
         let meta = authorize(state, user, id, Role::Editor).await?;
@@ -831,7 +831,7 @@ async fn check_thread_access<'a>(
             return Ok((meta.kind, None));
         }
     }
-    let guard = state.write_lock.lock().await;
+    let guard = state.write_lock.lock().await?;
     let meta = if replying {
         require_comment(state, user, id).await?
     } else {
@@ -953,7 +953,7 @@ pub async fn delete_pdf_review(
     Path((id, thread)): Path<(String, String)>,
     Json(request): Json<DeletePdfReview>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let meta = require_comment(&state, &user, &id).await?;
     let row=sqlx::query("SELECT author_id,anchor_json FROM artifact_review_threads WHERE artifact_id=? AND thread_id=? AND kind='comment'")
         .bind(&id).bind(&thread).fetch_optional(&state.pool).await?
@@ -1028,7 +1028,7 @@ pub async fn update(
     // Acceptance reauthorizes under the transaction lock. Other decisions
     // (including resolving/reopening comments) must do the same here.
     let _decision_guard = if _guard.is_none() {
-        let guard = state.write_lock.lock().await;
+        let guard = state.write_lock.lock().await?;
         authorize(&state, &user, &id, Role::Editor).await?;
         Some(guard)
     } else {

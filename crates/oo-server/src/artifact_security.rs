@@ -18,7 +18,7 @@ use sqlx::FromRow;
 #[derive(Serialize, Deserialize, FromRow, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Policy {
-    version: i64,
+    pub(crate) version: i64,
     pub allow_copy: bool,
     pub allow_comments: bool,
     pub watermark: bool,
@@ -129,7 +129,7 @@ pub async fn put(
     Path(id): Path<String>,
     Json(mut plan): Json<Policy>,
 ) -> Result<Response, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Owner).await?;
     plan.validate()?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;

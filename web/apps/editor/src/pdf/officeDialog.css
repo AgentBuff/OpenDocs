@@ -1,52 +1,68 @@
 dialog.pdf-office {
   width: min(460px, 94vw);
   max-height: 92vh;
-  padding: 24px;
-  color: var(--oo-color-text);
-  background: var(--oo-color-surface);
-  border: 1px solid var(--oo-color-border);
-  border-radius: 12px;
-  box-shadow: 0 20px 80px #101c3826;
-  font-size: 14px;
+  padding: var(--ab-dialog-padding, 24px);
+  color: var(--ab-text-primary, var(--oo-color-text));
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  border: 0;
+  border-radius: var(--ab-radius-xl, 16px);
+  box-shadow: var(--ab-shadow-dialog, var(--oo-shadow-3));
+  font-size: 13.5px;
 }
 .pdf-office::backdrop {
-  background: rgb(20 33 50 / 25%);
+  background: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22));
 }
 .pdf-office h2 {
-  font-size: 18px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   margin: 0 0 8px;
 }
 .pdf-office p,
 .pdf-office footer span {
-  color: var(--oo-color-text-secondary);
-  font-size: 12px;
-  line-height: 1.65;
+  color: var(--ab-text-muted, var(--oo-color-text-muted));
+  font-size: 12.5px;
+  line-height: 1.6;
   margin: 0;
 }
 .pdf-office fieldset {
   display: grid;
-  gap: 14px;
+  gap: 18px;
   border: 0;
-  margin: 21px 0 18px;
+  margin: 20px 0 0;
   padding: 0;
   min-width: 0;
 }
 .pdf-office label {
   display: grid;
   align-items: center;
-  grid-template-columns: 82px minmax(0, 1fr);
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 8px;
   min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ab-text-primary, var(--oo-color-text));
 }
 .pdf-office input:not([type="checkbox"]),
 .pdf-office select {
   min-width: 0;
   width: 100%;
-  padding: 7px 9px;
-  background: var(--oo-color-surface);
-  border: 1px solid var(--oo-color-border);
-  border-radius: 6px;
-  color: inherit;
+  height: var(--ab-control-h, 36px);
+  padding: 0 12px;
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  box-shadow: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.03));
+  color: var(--ab-text-primary, var(--oo-color-text));
   font: inherit;
+  font-size: 13.5px;
+  transition: border-color 140ms var(--ab-ease, ease), box-shadow 140ms var(--ab-ease, ease);
+}
+.pdf-office input:not([type="checkbox"]):focus-visible,
+.pdf-office select:focus-visible {
+  outline: none;
+  border-color: var(--ab-border-focus, var(--oo-color-border-focus));
+  box-shadow: 0 0 0 3px var(--ab-ring-halo, rgba(24, 24, 27, 0.12));
 }
 .pdf-office input::file-selector-button {
   color: inherit;
@@ -88,6 +104,8 @@ dialog.pdf-office {
   align-items: center;
   justify-content: flex-end;
   margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ab-border-subtle, var(--oo-color-border-soft));
   gap: 10px;
 }
 .pdf-office footer span {
@@ -95,29 +113,42 @@ dialog.pdf-office {
   overflow-wrap: anywhere;
 }
 .pdf-office footer [role="alert"] {
-  color: var(--oo-color-danger, #b03030);
+  color: var(--ab-danger, var(--oo-color-danger, #b03030));
 }
 .pdf-office footer button {
-  color: inherit;
-  border: 1px solid var(--oo-color-border);
-  border-radius: 6px;
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--ab-control-h, 36px);
+  padding: 0 16px;
+  color: var(--ab-text-primary, var(--oo-color-text));
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  box-shadow: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.03));
   font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
   white-space: nowrap;
-  padding: 7px 14px;
   cursor: pointer;
+  transition: background 140ms var(--ab-ease, ease), border-color 140ms var(--ab-ease, ease);
+}
+.pdf-office footer button:hover:not(:disabled) {
+  background: var(--ab-bg-hover, var(--oo-color-surface-hover));
+  border-color: var(--ab-border-strong, var(--oo-color-border-strong));
 }
 .pdf-office footer .pdf-office__run {
-  color: var(--oo-color-surface);
-  background: var(--oo-color-text);
+  color: var(--ab-primary-fg, var(--oo-color-text-inverse));
+  background: var(--ab-primary, var(--oo-color-accent-fill));
   border-color: transparent;
+  box-shadow: none;
 }
 .pdf-office footer button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 .pdf-office footer button.pdf-office__run:hover:not(:disabled) {
-  color: var(--oo-color-surface);
-  background: var(--oo-color-text);
-  opacity: 0.9;
+  color: var(--ab-primary-fg, var(--oo-color-text-inverse));
+  background: var(--ab-primary-hover, var(--oo-color-accent-hover));
+  border-color: transparent;
 }

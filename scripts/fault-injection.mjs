@@ -7,7 +7,12 @@
 const api = process.env.OO_API_URL ?? "http://127.0.0.1:8787";
 const artifactId = process.env.OO_ARTIFACT_ID;
 const json = async (url, options) => {
-  const response = await fetch(url, options);
+  const headers = new Headers(options?.headers);
+  if (process.env.OO_DRILL_AUTHORIZATION) {
+    if (new URL(url).hostname !== "127.0.0.1") throw new Error("恢复演练只访问本机临时服务");
+    headers.set("authorization", process.env.OO_DRILL_AUTHORIZATION);
+  }
+  const response = await fetch(url, { ...options, headers, redirect: "error" });
   let body = null;
   try { body = await response.json(); } catch { /* error bodies may be empty */ }
   return { response, body };

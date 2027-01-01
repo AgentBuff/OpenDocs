@@ -65,6 +65,13 @@ export function useStudioSession(
         await current.current.beforeSave?.();
         while (active && current.current.editing && Date.now() < deadline)
           await new Promise((resolve) => window.setTimeout(resolve, 50));
+        // Blur can already have submitted and failed before this poll. A
+        // host flush must not resend a rejected change or acknowledge it.
+        const pending = session.readState();
+        if (!active || !current.current.ready || current.current.editing || pending.conflicts ||
+            (pending.error && !pending.offline)) {
+          throw new Error(pending.error || "编辑尚未完成，请检查同步状态后重试");
+        }
         await session.retry();
         const remote = await metadata();
         const s = session.readState();

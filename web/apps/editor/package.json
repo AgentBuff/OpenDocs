@@ -10,8 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@agentbuff/shell": "file:../../../../packages/agentbuff-shell",
-    "@agentbuff/tokens": "file:../../../../packages/agentbuff-tokens",
+    "@agentbuff/shell": "workspace:*",
+    "@agentbuff/tokens": "workspace:*",
     "@open-office/artifact-engine": "workspace:*",
     "@open-office/document-engine": "workspace:*",
     "@open-office/mindmap-engine": "workspace:*",

@@ -34,6 +34,7 @@ export interface AuthenticatedActor {
 const TOKEN_STORAGE_KEY = "agentbuff.office.oidc.tokens.v1";
 const ACTOR_STORAGE_KEY = "agentbuff.office.oidc.actor.v1";
 const PKCE_STORAGE_KEY = "agentbuff.office.oidc.pkce.v1";
+const EXPIRED_KEY = "agentbuff.office.oidc.expired.v1";
 const LOGGED_OUT_KEY = "agentbuff.office.oidc.logged_out.v1";
 const PKCE_MAX_AGE_MS = 10 * 60 * 1000;
 
@@ -41,6 +42,7 @@ export function saveTokenSet(tokens: OidcTokenSet): void {
   try {
     window.localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(tokens));
     window.sessionStorage.removeItem(LOGGED_OUT_KEY);
+    window.sessionStorage.removeItem(EXPIRED_KEY);
   } catch {
     // Ignore restricted storage environments.
   }
@@ -162,8 +164,20 @@ export function clearPkceTransaction(): void {
   }
 }
 
+// Keep the reason for the lock across offline refreshes, without the token,
+// account or file name. Explicit sign-out and a new login supersede it.
+export function markSessionExpired(): void {
+  clearTokenSet();
+  try { window.sessionStorage.setItem(EXPIRED_KEY, "1"); } catch { /* The current screen stays locked. */ }
+}
+
+export function wasSessionExpired(): boolean {
+  try { return window.sessionStorage.getItem(EXPIRED_KEY) === "1"; } catch { return false; }
+}
+
 export function markLoggedOut(): void {
   try {
+    window.sessionStorage.removeItem(EXPIRED_KEY);
     window.sessionStorage.setItem(LOGGED_OUT_KEY, "1");
   } catch {
     // Ignore restricted storage environments.

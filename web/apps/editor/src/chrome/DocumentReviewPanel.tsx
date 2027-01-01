@@ -1,3 +1,4 @@
+import { accountStorage } from "../auth/accountStorage.js";
 import { BodyMentions } from "../reviews/BodyMentions.js";
 import { ReviewCommentInput, mentionCandidates } from "../reviews/ReviewCommentInput.js";
 import { extractMentions } from "../reviews/mentions.js";
@@ -57,7 +58,7 @@ interface Props {
 export function DocumentReviewPanel({ directoryOwner, bodyMentions, commentsOnly, decisionsLocked, open, previewMode, onPreviewMode, suggesting, onInlineReview, directRouter, captureDirectSelection, onDirectSelection, formatActions, onFormatAvailable, onRecover, artifactId, session, selectionAnchor, onClose, watchNavigation, onNavigationTarget, navigateRequest, onNavigateNotice }: Props) {
   const [page, setPage] = useState<DocumentReviewPage>(() => {
     try {
-      const raw = window.localStorage.getItem(`open-office:review-cache:v2:${encodeURIComponent(artifactId)}`);
+      const raw = accountStorage().getItem(`open-office:review-cache:v2:${encodeURIComponent(artifactId)}`);
       const cached = raw ? parseDocumentReviewPage(JSON.parse(raw)) : null;
       if (cached?.artifactId === artifactId) return cached;
     } catch { /* Invalid optional cache is never treated as authoritative. */ }

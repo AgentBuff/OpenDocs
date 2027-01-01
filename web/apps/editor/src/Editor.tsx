@@ -7,10 +7,10 @@ import {PdfOfficeDialog} from "./pdf/PdfOfficeDialog.js";
 import type {OfficeFormat} from "./pdf/officeLayout.js";
 import { DocumentImageBatch } from "./chrome/DocumentImageBatch.js";
 import type { ImageMode } from "./chrome/batchImages.js";
-import { AskAgentButton } from "@agentbuff/shell";
-import { authFetch, EditorAccountBadge, useOptionalAuth } from "./auth/index.js";
 import { AgentProposalBanner } from "./chrome/AgentProposalBanner.js";
-import { buildOfficeAgentContext, useOfficeAgentProposals } from "./runtime/agentContext.js";
+import { OfficeAgentButton } from "./chrome/OfficeAgentButton.js";
+import { authFetch, EditorAccountBadge, useOptionalAuth } from "./auth/index.js";
+import { buildOfficeAgentContext } from "./runtime/agentContext.js";
 import { StudioBar } from "./StudioBar.js";
 import type { StudioConnection } from "./studioBridge.js";
 import type { DocumentPageAppearance } from "@open-office/schema/artifact";
@@ -194,6 +194,7 @@ function readStoredPref<T extends string>(key: string, allowed: readonly T[], fa
 
 export function Editor({ pendingDocument, studio, id, title, onBack, onOpenArtifact, role = "owner", importWarnings }: Props) {
   const auth = useOptionalAuth();
+  const [askedStudio, setAskedStudio] = useState(0);
   const { theme, setTheme, toggleTheme } = useThemeRuntime();
   const [readOnlyGuard, setReadOnlyGuard] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -2187,16 +2188,22 @@ export function Editor({ pendingDocument, studio, id, title, onBack, onOpenArtif
     : session.state.saving || titleSaving ? "正在保存…"
     : session.state.dirty || titleDirty ? "有未保存的更改" : "所有更改已保存";
 
-  const agentProposals = useOfficeAgentProposals(id, "doc", () => {
-    setWatchReviews(true);
-    openRightPanel("review");
-  });
-
+  const studioBlocked = !session.snapshot || session.state.loading || session.state.offline || hasUnsavedChanges ||
+    session.state.conflicts || restoring ? "请先完成当前编辑并同步文件" : null;
+  const locateStudioText = (target: string, range?: { start: number; end: number }) => {
+    session.setActiveBlock(target);
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-block-id="${CSS.escape(target)}"],[data-virtual-block-id="${CSS.escape(target)}"]`)?.scrollIntoView({ block: "center" });
+      if (range) requestAnimationFrame(() => restoreBlockTextSelection([{ blockId: target, ...range }]));
+    });
+  };
   const buildDocAgentContext = useCallback(() => {
     const model = session.readDocumentModel();
     const anchor = captureReviewSelection();
     const context = model && anchor ? reviewAnchorContext(model, anchor) : null;
-    const quoted = anchor && context ? reviewQuotedText(anchor, context).trim() : "";
+    const quoted = anchor && context ? reviewQuotedText(anchor, context) : "";
+    const selected = !preventDirectEdits && !session.state.editingLocked && anchor?.ranges.length === 1 && !anchor.ranges[0].cellId && quoted.trim() &&
+      Array.from(quoted).length <= 1200 ? anchor.ranges[0] : undefined;
     const firstBlockId = anchor?.ranges[0]?.blockId ?? session.state.activeBlockId ?? model?.root[0] ?? null;
     const rootIndex = model && firstBlockId ? model.root.indexOf(firstBlockId) : -1;
     const paraAnchor = rootIndex >= 0 ? `para-${rootIndex + 1}` : firstBlockId ? `para-${firstBlockId}` : "para-1";
@@ -2212,10 +2219,11 @@ export function Editor({ pendingDocument, studio, id, title, onBack, onOpenArtif
       metadata: {
         blockId: firstBlockId,
         revision: session.state.revision,
+        selectionStart: selected?.start, selectionEnd: selected?.end,
         paragraphIndex: rootIndex >= 0 ? rootIndex + 1 : undefined,
       },
     });
-  }, [auth?.actor?.tenantCode, auth?.actor?.tenantId, captureReviewSelection, docTitle, id, session]);
+  }, [auth?.actor?.tenantCode, auth?.actor?.tenantId, captureReviewSelection, docTitle, id, preventDirectEdits, session]);
 
   return (
     <DocumentReferenceView model={referenceModel}><div ref={editorRoot} className={`editor${focusMode ? " editor--focus-mode" : ""}`} onKeyDownCapture={handleShortcut}
@@ -2387,12 +2395,7 @@ export function Editor({ pendingDocument, studio, id, title, onBack, onOpenArtif
           >
             <ReviewIcon />
           </button>
-          <AskAgentButton
-            size="sm"
-            variant="subtle"
-            label="问 Studio"
-            context={buildDocAgentContext}
-          />
+          <OfficeAgentButton context={buildDocAgentContext} disabled={!!studioBlocked} onPrepared={() => setAskedStudio(Date.now())} />
           <ThemeSwitcher compact />
           <button
             className={`editor__share-btn${shareOpen ? " is-active" : ""}`}
@@ -2407,11 +2410,16 @@ export function Editor({ pendingDocument, studio, id, title, onBack, onOpenArtif
         </div>
       </header>
       )}
-      <AgentProposalBanner
-        proposals={agentProposals.proposals}
-        onAccept={agentProposals.accept}
-        onReject={agentProposals.reject}
-      />
+        {!studio && !presentationOpen && auth?.actor?.apps.includes("studio") && <AgentProposalBanner
+          key={JSON.stringify([id, auth.actor.tenantId, auth.actor.userId])}
+          artifactId={id} revision={session.state.revision} askedAt={askedStudio}
+          blocked={preventDirectEdits || session.state.editingLocked ? "当前文档不允许直接编辑" : studioBlocked}
+          textReview={{ format: "doc", locate: locateStudioText }}
+          onSaved={async () => {
+            // The revision subscription reconciles the edit without overwriting new typing.
+            setOutputNotice("Studio 的文字修改已保存，可撤销");
+          }}
+        />}
 
       {shareOpen && <DocumentSharePanel id={id}
           revision={session.state.dirty || session.state.saving || session.state.offline || session.state.conflicts || titleDirty || titleSaving || restoring ? null : session.state.revision} role={role} onClose={closeShare} />}

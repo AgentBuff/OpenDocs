@@ -295,8 +295,7 @@ pub fn spreadsheet_validation_options(
     let ArtifactPayload::Spreadsheet(model) = snapshot.artifact.payload else {
         return Err(JsValue::from_str("不是表格快照"));
     };
-    let options =
-        oo_spreadsheet::projection::validation_options(&model, sheet_id, row, column)?;
+    let options = oo_spreadsheet::projection::validation_options(&model, sheet_id, row, column)?;
     Ok(serde_json::to_string(&options).map_err(error)?)
 }
 
@@ -481,7 +480,11 @@ mod tests {
         .unwrap();
         let intervals = oo_spreadsheet::projection::filtered_intervals_with_styles(
             &filter,
-            vec![(0, 0, json!("标题")), (1, 0, json!("A")), (2, 0, json!("B"))],
+            vec![
+                (0, 0, json!("标题")),
+                (1, 0, json!("A")),
+                (2, 0, json!("B")),
+            ],
             vec![(
                 2,
                 0,
@@ -511,7 +514,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            grouped["snapshot"]["artifact"]["payload"]["data"]["sheets"][0]["metadata"]["rowGroups"],
+            grouped["snapshot"]["artifact"]["payload"]["data"]["sheets"][0]["metadata"]
+                ["rowGroups"],
             json!([{"start": 1, "end": 4, "collapsed": true}])
         );
     }

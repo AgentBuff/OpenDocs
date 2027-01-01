@@ -79,10 +79,12 @@ test.describe("Document exclusive history, conflicts, and durable autosave", () 
   test("recovers text refreshed before autosave using the original transaction id", async ({ page, request }) => {
     await openDocument(page, fixture.artifactId);
     await page.locator(paragraph).first().fill("UNSAVED_REFRESH_SURVIVOR");
-    const transactionId = await page.evaluate((id) => {
+    const { transactionId, manifestKey } = await page.evaluate((id) => {
       const owner = sessionStorage.getItem("open-office:document-draft-owner:v1")!;
-      const manifest = localStorage.getItem(`open-office:document-draft:v1:${encodeURIComponent(id)}:${encodeURIComponent(owner)}`);
-      return JSON.parse(manifest!).transactions[0].envelope.transactionId as string;
+      const suffix = `:v1:${encodeURIComponent(id)}:${encodeURIComponent(owner)}`;
+      const manifestKey = Object.keys(localStorage).find(key => key.startsWith("open-office:document-draft:account:") && key.endsWith(suffix))!;
+      const manifest = localStorage.getItem(manifestKey);
+      return { transactionId: JSON.parse(manifest!).transactions[0].envelope.transactionId as string, manifestKey };
     }, fixture.artifactId);
     const submittedIds: string[] = [];
     page.on("request", (request) => {
@@ -94,7 +96,7 @@ test.describe("Document exclusive history, conflicts, and durable autosave", () 
     await waitForPersistedText(request, fixture.artifactId, "UNSAVED_REFRESH_SURVIVOR");
     expect(submittedIds).toContain(transactionId);
     await expect(page.locator(".editor__status")).toHaveText("所有更改已保存");
-    expect(await page.evaluate((id) => localStorage.getItem(`open-office:document-draft:v1:${encodeURIComponent(id)}:${encodeURIComponent(sessionStorage.getItem("open-office:document-draft-owner:v1")!)}`), fixture.artifactId)).toBeNull();
+    expect(await page.evaluate(key => localStorage.getItem(key), manifestKey)).toBeNull();
   });
 
   test("warns before leaving a dirty document, even while its HTTP request is in flight", async ({ page }) => {

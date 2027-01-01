@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "../support/officeIdentity.js";
 import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type Page } from "@playwright/test";
 import { deleteFixture } from "../support/fixtures.js";
@@ -8,7 +9,7 @@ const base = "http://127.0.0.1:8788/api/artifacts";
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const canvas = (page: Page) => page.getByLabel("白板画布", { exact: true });
 const panel = (page: Page) => page.getByRole("complementary", { name: "白板评论" });
-const asUsers = process.env.OO_TRUST_USER_HEADER === "1";
+const asUsers = hasTestIdentities;
 
 const board = test.extend<{ id: string }>({
   id: async ({ request, page }, use) => {
@@ -34,7 +35,7 @@ board("comments and replies across sessions survive pan, reload, resolution and 
       expect((await request.put(`${base}/${id}/collaborators/${user}`, { data: { role } })).ok()).toBeTruthy();
     }
   }
-  const other = await browser.newPage(asUsers ? { extraHTTPHeaders: { "x-oo-user": "alice" } } : {});
+  const other = await browser.newPage(asUsers ? actorSession(actorHeaders("alice")) : {});
   try {
     const area = canvas(page);
     await button(page, "放大画布").click();
@@ -93,7 +94,7 @@ board("comments and replies across sessions survive pan, reload, resolution and 
       expect(await download.text()).not.toMatch(/此处调整标题|已核对字号/);
     }
     if (asUsers) {
-      const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "reader" } });
+      const reader = await browser.newPage(actorSession(actorHeaders("reader")));
       try {
         await reader.goto(page.url());
         await button(reader, "白板评论列表").click();
@@ -203,7 +204,7 @@ board("owner grants and removes whiteboard access through the share panel", asyn
     await expect(row.getByRole("button", { name: "移除 teammate" })).toBeEnabled();
   };
   await grant(false);
-  const teammate = asUsers ? await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "teammate" } }) : null;
+  const teammate = asUsers ? await browser.newPage(actorSession(actorHeaders("teammate"))) : null;
   try {
     if (teammate) {
       await teammate.goto(link);

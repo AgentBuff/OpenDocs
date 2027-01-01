@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 
 const specs = [
+  "protected-previews.spec.ts",
   "document/animated-png.spec.ts",
   "document/batch-images.spec.ts",
   "document/block-continuation.spec.ts",
@@ -87,7 +88,6 @@ const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
 const result = spawnSync(process.execPath, [cli, "test", "--retries=0", ...specs, ...process.argv.slice(2)], {
   cwd,
   stdio: "inherit",
-  env: { ...process.env, OO_TRUST_USER_HEADER: "1" },
 });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

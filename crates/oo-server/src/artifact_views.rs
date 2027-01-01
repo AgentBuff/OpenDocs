@@ -29,7 +29,7 @@ pub(crate) async fn set_enabled(
     Path(id): Path<String>,
     Json(settings): Json<Settings>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Owner).await?;
     let applied = if settings.expected_version == 0 {
         sqlx::query(
@@ -71,7 +71,7 @@ pub(crate) async fn record(
 ) -> Result<StatusCode, AppError> {
     let token = uuid::Uuid::parse_str(&visit.visit_id)
         .map_err(|_| AppError::BadRequest("浏览标识无效".into()))?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Viewer).await?;
     sqlx::query(
         "INSERT INTO artifact_views (artifact_id, viewer_id, visit_id, viewed_at)
@@ -159,7 +159,7 @@ pub(crate) async fn clear(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Owner).await?;
     sqlx::query("DELETE FROM artifact_views WHERE artifact_id=?")
         .bind(&id)

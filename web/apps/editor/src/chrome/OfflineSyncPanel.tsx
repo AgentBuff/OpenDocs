@@ -42,7 +42,7 @@ export function OfflineSyncPanel({
   const conflicts = state.conflicts?.length ?? 0;
   const hasImmediateSignal = Boolean(conflicts || state.error || state.recoveryWarning || state.offline);
   const isOnlinePendingOnly = !hasImmediateSignal && state.pendingCount > 0;
-  const canCollapse = state.offline && !conflicts && !state.recoveryWarning && !state.error;
+  const canCollapse = !state.memoryOnly && state.offline && !conflicts && !state.recoveryWarning && !state.error;
   const [retryOffline, setRetryOffline] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => { setCollapsed(false); setRetryOffline(false); }, [canCollapse, session]);
@@ -86,12 +86,14 @@ export function OfflineSyncPanel({
     );
   } else {
     const tone = conflicts || state.error ? "danger" : "warning";
-    const draft = allowDraft && state.pendingCount && state.snapshot && state.committedSnapshot
+    const draft = allowDraft && !state.memoryOnly && state.pendingCount && state.snapshot && state.committedSnapshot
       && state.snapshot.artifact.revision > state.committedSnapshot.artifact.revision ? state.snapshot : null;
     const summaryText = conflicts
       ? state.independentConflicts
         ? `发现同时编辑，${conflicts} 处冲突。可逐项选择，也可统一保留一个版本。`
         : "发现同时编辑。采用远端修改将放弃整项冲突操作，其他操作会继续同步。"
+      : state.memoryOnly && (state.offline || state.pendingCount)
+        ? `${state.offline ? "当前离线，" : ""}${state.pendingCount ? state.pendingCount + " 项更改仅保留在此页面" : "此表格不保存离线副本"}。请在关闭页面或登录到期前联网完成同步。`
       : state.offline
         ? `当前离线，${state.pendingCount ? `${state.pendingCount} 项更改${state.recoveryWarning ? "等待同步" : "已保存在本机"}` : "正在显示本机副本"}。联网后会继续同步。`
         : state.pendingCount

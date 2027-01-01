@@ -88,6 +88,15 @@ jobs:
         working-directory: web
       - run: pnpm build
         working-directory: web
+      - name: Check Office collaboration and spreadsheets with signed identities and encrypted storage
+        working-directory: web
+        env:
+          OO_E2E_ENCRYPTED: "1"
+          OO_COLLAB_DIST: ${{ github.workspace }}/web/apps/editor/dist
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          cargo build --locked -p oo-server --features encrypted-storage --bin oo-server
+          pnpm test:e2e:signed
 
   browser:
     name: Browser persistence and visual regression
@@ -138,9 +147,6 @@ jobs:
       - if: matrix.shard != 'visual' && matrix.shard != 'watermark'
         run: pnpm test:e2e --project=chromium --grep-invert "Document chrome visual baselines" --shard=${{ matrix.shard }}/4
         working-directory: web
-        env:
-          # Local Playwright server only. Exercise the multi-user ACL tests.
-          OO_TRUST_USER_HEADER: "1"
       - if: matrix.shard == 'visual'
         run: pnpm test:e2e --project=chromium e2e/visual
         working-directory: web

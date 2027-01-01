@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { MindmapNode } from "@open-office/schema/artifact";
 import type { MindmapProjection } from "@open-office/schema/api";
+import { AssetImage } from "../hooks/AssetImage.js";
 import { api } from "../api.js";
 import { SceneReviewButton, SceneReviewPanel, useTopicReviews, type ReaderAccess } from "../reviews/SceneReviews.js";
 
@@ -21,6 +22,7 @@ export function MindmapReader({ id, title, onBack, canCopy, reader }: {
   const elements = useRef(new Map<string, HTMLButtonElement>());
   const reviews = useTopicReviews(id, map?.revision ?? 0, undefined, reader);
   const current = selection ?? map?.root;
+  const preview = canCopy ? api.exportMindmap(id, "svg") : "/api/artifacts/" + encodeURIComponent(id) + "/projection/mindmapPreview";
   const outdated = !!map && !!reviews.page && map.revision !== reviews.page.revision;
 
   useEffect(() => {
@@ -59,7 +61,8 @@ export function MindmapReader({ id, title, onBack, canCopy, reader }: {
         <button onClick={() => reload(n => n + 1)}>刷新导图</button></span>}
     </header>
     <div className="space-map__preview">
-      <img key={map?.revision} src={canCopy ? api.exportMindmap(id, "svg") : "/api/artifacts/" + encodeURIComponent(id) + "/projection/mindmapPreview"} alt={title} />
+      <AssetImage key={preview + ":" + map?.revision + ":" + attempt} src={preview} alt={title}
+        onError={() => setMessage("无法加载导图预览")} />
       {/* The SVG exporter applies a 32px margin on all sides. */}
       {map?.layout.nodes.map(n => <button key={n.id} aria-label={"选择主题 " + titleOf(n.id)} aria-pressed={current === n.id}
         ref={el => { if (el) elements.current.set(n.id, el); else elements.current.delete(n.id); }}

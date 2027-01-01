@@ -1562,8 +1562,7 @@
 .wb-modal__backdrop {
   position: fixed;
   inset: 0;
-  background: var(--oo-color-overlay, rgba(0, 0, 0, 0.42));
-  backdrop-filter: blur(3px);
+  background: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1574,11 +1573,11 @@
   width: 480px;
   max-width: 92vw;
   max-height: 84vh;
-  background: var(--oo-color-surface-raised, var(--oo-color-surface));
-  color: var(--oo-color-text);
-  border: 1px solid var(--oo-color-border);
-  border-radius: 16px;
-  box-shadow: var(--oo-shadow-popover);
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  border: 0;
+  border-radius: var(--ab-radius-xl, 16px);
+  box-shadow: var(--ab-shadow-dialog, var(--oo-shadow-3));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1592,27 +1591,41 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 18px 20px 14px;
-  border-bottom: 1px solid var(--oo-color-border);
+  padding: 20px var(--ab-dialog-padding, 24px) 16px;
+  border-bottom: 1px solid var(--ab-border-subtle, var(--oo-color-border-soft));
 }
 
 .wb-modal__head h2 {
   margin: 0;
   font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .wb-modal__head p {
   margin: 4px 0 0;
   font-size: 12.5px;
-  color: var(--oo-color-text-muted);
+  color: var(--ab-text-muted, var(--oo-color-text-muted));
 }
 
 .wb-modal__close {
   border: 0;
   background: transparent;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ab-radius-sm, 8px);
   font-size: 20px;
+  line-height: 1;
   cursor: pointer;
-  color: var(--oo-color-text-muted);
+  color: var(--ab-text-muted, var(--oo-color-text-muted));
+}
+
+.wb-modal__close:hover {
+  background: var(--ab-bg-hover, var(--oo-color-surface-hover));
+  color: var(--ab-text-primary, var(--oo-color-text));
 }
 
 .wb-modal__tabs {

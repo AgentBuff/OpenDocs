@@ -23,13 +23,13 @@ pub async fn restore(
 ) -> Result<TransactionCommit, AppError> {
     let transaction_id = request_context::transaction_id(headers)?;
     let expected = request_context::if_match(headers)?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let current = authorize(state, user, id, Role::Owner).await?;
     if let Some(replay) = transaction_kernel::replay_if_committed(
         state,
-        id,
+        user,
         &current,
-        &transaction_id,
+        transaction_kernel::Replay::Restore(&transaction_id),
         |_, structure_changed| Invalidation {
             structure_changed,
             ..Default::default()

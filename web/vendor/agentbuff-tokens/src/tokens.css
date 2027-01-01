@@ -1,0 +1,114 @@
+/* ============================================================================
+ * @agentbuff/tokens — Core Design Tokens (Quiet-Inspired Aesthetic)
+ * Neutral Nova colors + Vega spatial comfort + affectUI 0.5px crisp rings
+ * Unified symmetric radius ladder (--ab-radius: 12px) — ZERO asymmetric corners
+ * ============================================================================ */
+
+:root {
+  /* Typography */
+  --ab-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
+    'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI',
+    'Microsoft YaHei', sans-serif;
+  --ab-font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo,
+    Consolas, 'Liberation Mono', monospace;
+
+  --ab-font-size: 13.5px;
+  --ab-fs-xs: 11px;
+  --ab-fs-sm: 12px;
+  --ab-fs-body: 13.5px;
+  --ab-fs-md: 14px;
+  --ab-fs-lg: 15px;
+  --ab-fs-xl: 18px;
+  --ab-fs-display: 22px;
+  --ab-line-height: 1.5;
+  --ab-line-height-tight: 1.3;
+
+  --ab-fw-regular: 400;
+  --ab-fw-medium: 500;
+  --ab-fw-semibold: 600;
+  --ab-fw-bold: 700;
+
+  /* Unified Symmetric Radius Ladder (base R = 12px) */
+  --ab-radius: 12px;
+  --ab-radius-none: 0px;
+  --ab-radius-xs: 6px;
+  --ab-radius-sm: 8px;
+  --ab-radius-md: 10px;
+  --ab-radius-lg: 12px;
+  --ab-radius-xl: 16px;
+  --ab-radius-2xl: 20px;
+  --ab-radius-pill: 9999px;
+
+  /* Layout & Spatial Comfort Constants (Vega-aligned) */
+  --ab-topbar-h: 48px;
+  --ab-sidebar-w: 228px;
+  --ab-sidebar-collapsed-w: 60px;
+  --ab-control-h: 36px;
+  --ab-control-h-xs: 24px;
+  --ab-control-h-sm: 30px;
+  --ab-control-h-md: 36px;
+  --ab-control-h-lg: 40px;
+  --ab-menu-item-h: 32px;
+  --ab-toolbar-h: 28px;
+  --ab-table-header-h: 40px;
+  --ab-dialog-padding: 24px;
+  --ab-drawer-header-h: 56px;
+  --ab-content-max-w: 1360px;
+
+  /* Spacing Scale (4px grid) */
+  --ab-space-0: 0px;
+  --ab-space-1: 4px;
+  --ab-space-1_5: 6px;
+  --ab-space-2: 8px;
+  --ab-space-2_5: 10px;
+  --ab-space-3: 12px;
+  --ab-space-4: 16px;
+  --ab-space-5: 20px;
+  --ab-space-6: 24px;
+  --ab-space-8: 32px;
+  --ab-space-10: 40px;
+  --ab-space-12: 48px;
+
+  /* Silky Motion Tokens */
+  --ab-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ab-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ab-duration-fast: 140ms;
+  --ab-duration-base: 200ms;
+  --ab-duration-slow: 280ms;
+
+  /* Z-index Scale */
+  --ab-z-base: 0;
+  --ab-z-sticky: 20;
+  --ab-z-sidebar: 30;
+  --ab-z-topbar: 40;
+  --ab-z-dropdown: 1000;
+  --ab-z-popover: 1100;
+  --ab-z-drawer: 1150;
+  --ab-z-modal: 1200;
+  --ab-z-command: 1300;
+  --ab-z-toast: 1400;
+  --ab-z-tooltip: 1500;
+
+  /* Official Product Accent Tints (matching brand SVGs) */
+  --ab-product-brand: #5b6bf6;
+  --ab-product-core: #07a1da;
+  --ab-product-studio: #1748ff;
+  --ab-product-frame: #8a59f6;
+  --ab-product-office: #00af8d;
+  --ab-product-kiln: #ff6822;
+  --ab-product-rivet: #fa426d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ab-duration-fast: 0.01ms;
+    --ab-duration-base: 0.01ms;
+    --ab-duration-slow: 0.01ms;
+  }
+}
+
+/* Crisp focus-visible utility for interactive elements */
+.ab-focus-ring:focus-visible {
+  outline: none;
+  box-shadow: var(--ab-focus-ring);
+}

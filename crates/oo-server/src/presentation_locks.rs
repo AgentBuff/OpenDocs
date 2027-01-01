@@ -144,7 +144,7 @@ pub async fn acquire(
     Json(EditSlide { slide_id }): Json<EditSlide>,
 ) -> Result<StatusCode, AppError> {
     crate::presence::validate_session_id(&session)?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let meta = authorize(&state, &user, &id, Role::Editor).await?;
     if meta.kind != ArtifactKind::Presentation {
         return Err(AppError::BadRequest("仅演示文稿支持页面锁定".into()));
@@ -170,7 +170,7 @@ pub async fn release(
     Path((id, session)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
     crate::presence::validate_session_id(&session)?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Editor).await?;
     let mut store = state.presence.lock().await;
     store.slide_locks.purge();

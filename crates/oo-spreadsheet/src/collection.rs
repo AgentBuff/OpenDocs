@@ -188,6 +188,15 @@ fn cell(
     }
 }
 
+/// Keep result sheets out of automatic browser copies even if the attached
+/// form has since moved, or its configuration can no longer be decoded.
+pub fn contains_form(sheet: &SheetModel) -> bool {
+    sheet
+        .cells
+        .iter()
+        .any(|cell| cell.row == 0 && cell.column == 0 && cell.attrs.contains_key(FORM))
+}
+
 pub fn read(sheet: &SheetModel) -> Result<Form, String> {
     let raw = sheet
         .cells

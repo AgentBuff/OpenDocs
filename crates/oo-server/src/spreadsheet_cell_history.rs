@@ -184,7 +184,7 @@ pub async fn get(
         after = previous;
     }
     // Never hold the global write lock while opening older snapshots.
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     check_access(&state, &user, &id, revision).await?;
     Ok(Json(page))
 }

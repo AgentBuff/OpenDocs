@@ -91,7 +91,7 @@ pub async fn page(
     .await
     .map_err(|_| unavailable())??;
     // Recheck the current owner, membership and watermark after slow rendering.
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let current = authorize(&state, &user, &id, Role::Viewer).await?;
     if current.version != meta.version || label(&state, &user, &current).await? != expected {
         return Err(AppError::VersionConflict);

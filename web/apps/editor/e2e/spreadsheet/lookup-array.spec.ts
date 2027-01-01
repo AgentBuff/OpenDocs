@@ -92,7 +92,9 @@ test("多行展开保护已有值，清除障碍、F9 和 XLSX 往返", async({s
   expect(strFromU8(files["xl/metadata.xml"])).toContain("XLDAPR");
   expect(xml).toContain('<f t="array" ref="E1:E2">_xlfn.XLOOKUP(');
   expect(xml).toContain('<f t="array" ref="E5:F5">_xlfn.XLOOKUP(');
-  const stale=xml.replace(/(<row r="2"[^>]*>.*?)<\/row>/,'$1<c r="E2"><v>999</v></c></row>');
+  expect(xml).toContain('<c r="E2"><v>200</v></c>');
+  expect(xml).toContain('<c r="F5"><v>30</v></c>');
+  const stale=xml.replace('<c r="E2"><v>200</v></c>','<c r="E2"><v>999</v></c>');
   expect(stale).not.toEqual(xml);
   files[tab]=strToU8(stale);
   const imported=await request.post(api+"import",{multipart:{mode:"strict",file:{
@@ -142,6 +144,14 @@ test(formula+" 查看者的展开目标被隐藏后不返回任何一部分，�
     expect(data.values["1:4"]).toBeUndefined();
     expect(data.spillExtent).toBeUndefined();
     expect(data.values["0:4"].value.code).toBe("spill");
+    for (const suffix of ["","?valuesOnly=true"]) {
+      const file = await request.get(url+"/export/xlsx"+suffix,{headers:sheetHeaders("reader")});
+      expect(file.ok()).toBeTruthy();
+      const xml = strFromU8(unzipSync(await file.body())["xl/worksheets/sheet1.xml"]);
+      for (const pos of ["F1","E2","F2"]) expect(xml).not.toContain('<c r="'+pos+'"');
+      expect(xml).not.toMatch(/ref="E1:F[12]"/);
+      expect(xml).not.toMatch(/<c r="E1"[^>]*><f[^>]*>[^<]*<\/f><v>/);
+    }
   } finally {await viewer.close();}
 });
 

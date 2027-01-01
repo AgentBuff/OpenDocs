@@ -1155,7 +1155,11 @@ fn text_representation(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
                 std::borrow::Cow::Owned(v.to_string())
             }
         }),
-        Value::Bool(b) => Some(std::borrow::Cow::Borrowed(if *b { "TRUE" } else { "FALSE" })),
+        Value::Bool(b) => Some(std::borrow::Cow::Borrowed(if *b {
+            "TRUE"
+        } else {
+            "FALSE"
+        })),
         _ => None,
     }
 }
@@ -1817,7 +1821,10 @@ mod tests {
         };
         // Header row 0 must NEVER be filtered out for condition filters!
         assert_eq!(
-            filtered_intervals(&spec(0, FilterPredicate::Contains("alpha".into())), cells.clone()),
+            filtered_intervals(
+                &spec(0, FilterPredicate::Contains("alpha".into())),
+                cells.clone()
+            ),
             vec![[2, 3], [4, 6]]
         );
         assert_eq!(
@@ -1857,16 +1864,28 @@ mod tests {
             vec![[2, 3]]
         );
         assert_eq!(
-            filtered_intervals(&spec(1, FilterPredicate::GreaterThanOrEqual(20.0)), cells.clone()),
+            filtered_intervals(
+                &spec(1, FilterPredicate::GreaterThanOrEqual(20.0)),
+                cells.clone()
+            ),
             vec![[1, 2], [4, 6]]
         );
         assert_eq!(
-            filtered_intervals(&spec(1, FilterPredicate::LessThanOrEqual(20.0)), cells.clone()),
+            filtered_intervals(
+                &spec(1, FilterPredicate::LessThanOrEqual(20.0)),
+                cells.clone()
+            ),
             vec![[3, 6]]
         );
         assert_eq!(
             filtered_intervals(
-                &spec(1, FilterPredicate::Between { min: 10.0, max: 20.0 }),
+                &spec(
+                    1,
+                    FilterPredicate::Between {
+                        min: 10.0,
+                        max: 20.0
+                    }
+                ),
                 cells.clone()
             ),
             vec![[3, 6]]

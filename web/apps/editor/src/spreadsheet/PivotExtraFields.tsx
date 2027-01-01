@@ -1,3 +1,4 @@
+import { PivotDisplay, displays, displayKeys, baseFor } from "./PivotDisplay.js";
 import type { PivotAggregation, PivotFields, PivotLevel, PivotMeasure } from "@open-office/schema/artifact";
 
 export const modes = { sum: "求和", count: "计数", average: "平均值", max: "最大值", min: "最小值" } as const;
@@ -6,7 +7,7 @@ type Axis = keyof typeof axes;
 type Item = PivotLevel | PivotMeasure;
 
 function itemsOf(f: PivotFields, axis: Axis): Item[] {
-  if (axis === "valueField") return [{ field: f.valueField, aggregation: f.aggregation, label: f.valueLabel }, ...f.additionalValues ?? []];
+  if (axis === "valueField") return [{ field: f.valueField, aggregation: f.aggregation, showAs: f.showAs, base: f.base, label: f.valueLabel }, ...f.additionalValues ?? []];
   if (axis === "rowField") return [{ field: f.rowField, sort: f.rowSort, label: f.rowLabel }, ...f.rowLevels ?? []];
   return f.columnField == null ? [] : [{ field: f.columnField, sort: f.columnSort, label: f.columnLabel }, ...f.columnLevels ?? []];
 }
@@ -31,7 +32,7 @@ function withSubtotals(f: PivotFields, axis: GroupAxis, visible: boolean[]): Piv
 function withItems(f: PivotFields, axis: Axis, items: Item[]): PivotFields {
   if (axis === "valueField") {
     const [first, ...additionalValues] = items as PivotMeasure[];
-    return { ...f, valueField: first.field, valueLabel: first.label, aggregation: first.aggregation, additionalValues };
+    return { ...f, valueField: first.field, valueLabel: first.label, aggregation: first.aggregation, showAs: first.showAs, base: first.base, additionalValues };
   }
   const [first, ...rest] = items as PivotLevel[];
   const previous = itemsOf(f, axis);
@@ -53,7 +54,7 @@ function nextItem(fields: PivotFields, axis: Axis, items: Item[], columns: numbe
     const measures = items as PivotMeasure[];
     for (const field of new Set([fields.valueField, ...columns])) {
       for (const aggregation of Object.keys(modes) as PivotAggregation[]) {
-        if (!measures.some(m => m.field === field && m.aggregation === aggregation)) return { field, aggregation, label: null };
+        if (!measures.some(m => m.field === field && m.aggregation === aggregation && (m.showAs ?? "normal") === "normal")) return { field, aggregation, label: null };
       }
     }
     return;
@@ -64,11 +65,17 @@ function nextItem(fields: PivotFields, axis: Axis, items: Item[], columns: numbe
   if (field !== undefined) return { field, sort: null, label: null };
 }
 
-export function PivotExtraFields({ fields, axis, headers, offset, onChange }: {
-  fields: PivotFields; axis: Axis; headers: string[]; offset: number; onChange: (next: PivotFields) => void;
+export function PivotExtraFields({ fields, axis, headers, offset, baseItems, onChange }: {
+  fields: PivotFields; axis: Axis; headers: string[]; offset: number; baseItems?: Record<number, string[]>; onChange: (next: PivotFields) => void;
 }) {
   const items = itemsOf(fields, axis);
   const next = nextItem(fields, axis, items, headers.map((_, i) => i + offset));
+  // A comparison reuses the primary field and aggregation. Keep the existing
+  // Add action for another measure, e.g. count next to sum.
+  const compare = axis === "valueField" && items.length < 8
+    ? displayKeys.find(mode => !(items as PivotMeasure[]).some(item => item.field === fields.valueField &&
+        item.aggregation === fields.aggregation && (item.showAs ?? "normal") === mode))
+    : undefined;
   const update = (list: Item[]) => onChange(withItems(fields, axis, list));
   const parents = axis === "valueField" ? [] : visibleParents(fields, axis);
   const title = axis === "rowField" ? "行小计" : "列小计";
@@ -123,13 +130,22 @@ export function PivotExtraFields({ fields, axis, headers, offset, onChange }: {
           <select aria-label={name + "排序"} value={item.sort ?? ""} onChange={e => set({ sort: (e.target.value || null) as PivotLevel["sort"] })}>
             <option value="">源顺序</option><option value="ascending">升序</option><option value="descending">降序</option>
           </select>}
+        {"aggregation" in item && <PivotDisplay name={name + "值显示方式"} value={item.showAs}
+          fields={fields} headers={headers} offset={offset} base={item.base} baseItems={baseItems}
+          onChange={(showAs, base) => set({ showAs, base })} />}
         <input aria-label={name + "名称"} placeholder="自定义名称（可选）" maxLength={128} value={item.label ?? ""}
           onChange={e => set({ label: e.target.value.trim() ? e.target.value : null })}/>
       </div>;
     })}
-    <button type="button" className="ss-pivot__add" aria-label={"添加" + axes[axis]} disabled={!next}
-      onClick={() => next && update([...items, next])}>
-      <span aria-hidden="true">＋</span> 添加{axes[axis]}
-    </button>
+    <div className="ss-pivot__add-actions">
+      <button type="button" className="ss-pivot__add" aria-label={"添加" + axes[axis]} disabled={!next}
+        onClick={() => next && update([...items, next])}>
+        <span aria-hidden="true">＋</span> 添加{axes[axis]}
+      </button>
+      {compare && <button type="button" className="ss-pivot__add" aria-label={"并排显示" + displays[compare][0]}
+        onClick={() => update([...items, { ...(items[0] as PivotMeasure), showAs: compare, base: baseFor(compare, fields) }])}>
+        <span aria-hidden="true">＋</span> 并排显示{displays[compare][0]}
+      </button>}
+    </div>
   </>;
 }

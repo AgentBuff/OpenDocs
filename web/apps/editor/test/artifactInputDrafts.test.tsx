@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { accountStorage } from "../src/auth/accountStorage.js";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,8 +51,8 @@ describe("durable input-only drafts", () => {
     render(); expect(current.value).toBe("tab one"); render({ name: "b", initial: "B" }); expect(current.value).toBe("B");
   });
   it("preserves malformed recovery bytes and protects unsaved input when storage fails", () => {
-    const key = "open-office:input-draft:v1:artifact:tab:a"; localStorage.setItem(key, "broken"); render();
-    expect(current.warning).toContain("原始记录已保留"); expect(localStorage.getItem(key)).toBe("broken");
+    const key = "open-office:input-draft:v1:artifact:tab:a"; accountStorage().setItem(key, "broken"); render();
+    expect(current.warning).toContain("原始记录已保留"); expect(accountStorage().getItem(key)).toBe("broken");
     vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
     act(() => current.update("not durable")); expect(current.value).toBe("not durable");
     expect(current.warning).toContain("无法保存");

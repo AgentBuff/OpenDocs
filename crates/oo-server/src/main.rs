@@ -13,6 +13,7 @@
 //! - `OO_DIRECTORY_FILE`：启动时同步组织与部门成员的 JSON 文件
 //! - `OO_DIRECTORY_REFRESH_SECONDS`：可选的目录刷新间隔，单位为秒
 //! - `OO_DIRECTORY_MAX_AGE_SECONDS`：仅成员模式下可限制目录文件最长有效秒数
+//! - `OO_STUDIO_CACHE_DIR`：加密版可选，数据目录外的私有临时目录
 //! - `RUST_LOG`：日志级别，默认 `info`
 
 use oo_server::auth::{jwks_ttl_from_env, CoreOidcVerifier, OidcPublicConfig};
@@ -64,6 +65,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "encrypted-storage")]
     if std::env::var_os("OO_STORAGE_KEY_FILE").is_none() {
         return Err("加密版服务必须配置 OO_STORAGE_KEY_FILE".into());
+    }
+    let cache_dir = std::env::var_os("OO_STUDIO_CACHE_DIR").map(std::path::PathBuf::from);
+    if cache_dir.is_some()
+        && (!cfg!(feature = "encrypted-storage") || std::env::var_os("OO_DATABASE_URL").is_some())
+    {
+        return Err("跨进程 Studio 审阅需要加密构建和默认数据目录内的数据库".into());
     }
     let data_dir = std::env::var("OO_DATA_DIR").unwrap_or_else(|_| "./data".into());
     let database_url = std::env::var("OO_DATABASE_URL")
@@ -117,6 +124,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(file), Some(limit)) => Some(Arc::new(DirectoryAge::new(file.modified, limit)?)),
         _ => None,
     };
+    // Serialize startup migrations, directory publication, key marker creation
+    // and optional garbage collection with other servers' snapshot writes.
+    let write_lock = Arc::new(oo_server::write_lock::WriteLock::for_directory(
+        std::path::Path::new(&data_dir),
+    )?);
+    let startup = write_lock.lock().await?;
     let pool = db::connect_online(&database_url, &journal).await?;
     oo_server::organization::configure(&pool, directory.as_ref().map(|file| file.bytes.as_slice()))
         .await?;
@@ -137,7 +150,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         pool,
         store,
-        write_lock: Arc::new(tokio::sync::Mutex::new(())),
+        write_lock: write_lock.clone(),
         presence: Arc::new(tokio::sync::Mutex::new(
             oo_server::presence::PresenceStore::default(),
         )),
@@ -146,15 +159,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         require_directory_member,
         directory_age,
     };
+    let (router, cache_pool) = match cache_dir {
+        Some(dir) => match oo_server::build_shared_review_router(
+            state.clone(),
+            std::path::Path::new(&data_dir),
+            &dir,
+        )
+        .await
+        {
+            Ok((router, cache)) => (router, Some(cache)),
+            Err(error) => {
+                state.pool.close().await;
+                return Err(error);
+            }
+        },
+        None => (build_router(state.clone()), None),
+    };
+    drop(startup);
     if let (Some(path), Some(interval), Some(previous)) = (directory_path, refresh, directory) {
         tokio::spawn(refresh_directory(state.clone(), path, interval, previous));
     }
     tokio::spawn(oo_server::reminders_worker(state.clone()));
     let pool = state.pool.clone();
     let (stop, mut closing) = tokio::sync::watch::channel(false);
-    let app = build_router(state).layer(axum::Extension(closing.clone()));
+    let app = router.layer(axum::Extension(closing.clone()));
 
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    let listener = match tokio::net::TcpListener::bind(&bind).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            close_pools(pool, cache_pool).await?;
+            return Err(error.into());
+        }
+    };
     tracing::info!(
         %bind,
         %data_dir,
@@ -176,17 +212,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
     };
     tokio::pin!(server);
-    tokio::select! {
-        result = &mut server => result?,
+    let result = tokio::select! {
+        result = &mut server => result,
         _ = closing.changed() => {
             match tokio::time::timeout(Duration::from_secs(10), &mut server).await {
-                Ok(result) => result?,
-                Err(_) => tracing::warn!("等待请求结束超时，正在关闭数据库连接"),
+                Ok(result) => result,
+                Err(_) => {
+                    tracing::warn!("等待请求结束超时，正在关闭数据库连接");
+                    Ok(())
+                }
             }
         }
-    }
-    tokio::time::timeout(Duration::from_secs(6), pool.close()).await?;
-    Ok(())
+    };
+    close_pools(pool, cache_pool).await?;
+    Ok(result?)
+}
+
+async fn close_pools(
+    pool: sqlx::SqlitePool,
+    cache: Option<sqlx::SqlitePool>,
+) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let close_cache = async {
+            if let Some(cache) = cache {
+                cache.close().await;
+            }
+        };
+        tokio::join!(pool.close(), close_cache);
+    })
+    .await
 }
 
 async fn shutdown_signal() {
@@ -245,7 +299,13 @@ async fn refresh_directory(
                 continue;
             }
         };
-        let _guard = state.write_lock.lock().await;
+        let _guard = match state.write_lock.lock().await {
+            Ok(guard) => guard,
+            Err(error) => {
+                tracing::warn!(%error, "无法取得写锁，稍后重试目录更新");
+                continue;
+            }
+        };
         if let Some(age) = &state.directory_age {
             if age.check_update(next.modified).is_err() {
                 tracing::warn!("目录时间无效、过期或未递增，拒绝更新");

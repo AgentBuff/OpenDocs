@@ -61,6 +61,7 @@ export async function applyArtifactCommands(snapshot: SnapshotEnvelope, commands
 }
 
 export interface PivotPreview {
+  baseItems?: Record<number, string[]>;
   matchedRecords: number;
   subtotalRows: number[];
   subtotalColumns: number[];

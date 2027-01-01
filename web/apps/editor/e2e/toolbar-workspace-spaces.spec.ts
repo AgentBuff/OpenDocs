@@ -1,10 +1,11 @@
+import { actorHeaders, actorSession, fixtureMember, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { checkedControl } from "./support/toolbarChecks.js";
 
 const root = "http://127.0.0.1:8788/api/artifacts";
-const headers = (id: string) => ({ "x-oo-user": id });
+const headers = (id: string) => (actorHeaders(id));
 const user = () => "team-" + randomUUID().slice(0, 12);
 const mark = (area: string, ...labels: string[]) => labels.forEach(label => checkedControl("工作台",area,label));
 const ui = (page: Page) => {
@@ -44,7 +45,7 @@ const ui = (page: Page) => {
 
 test("目录读写继承、右键、个人文件引用、空间内移动和原件导入", async ({page, request}, info) => {
   const auth = headers(user());
-  await page.setExtraHTTPHeaders(auth);
+  await signInAs(page, auth);
   const personal = await (await request.post(root, { headers: auth, data: { title: "调研记录", kind: "document" } })).json();
   const { panel, dialog, button, click, link, submit, start } = ui(page);
   await start("设计小组");
@@ -142,9 +143,9 @@ test("目录读写继承、右键、个人文件引用、空间内移动和原�
 
 test("成员管理、五种类型创建、共享只读访问和水印、撤权、转让与退出", async ({ page, request, browser }, info) => {
   test.setTimeout(120000);
-  const owner = user(), guest = user();
-  await page.setExtraHTTPHeaders(headers(owner));
-  const other = await browser.newPage({extraHTTPHeaders:headers(guest)});
+  const owner = user(), guest = await fixtureMember(user());
+  await signInAs(page, headers(owner));
+  const other = await browser.newPage(actorSession(headers(guest)));
   const { panel, dialog, button, click, link, submit, start, member } = ui(page);
   const reader = ui(other);
   try {
@@ -236,7 +237,7 @@ test("成员管理、五种类型创建、共享只读访问和水印、撤权�
 });
 
 test("协作者提交正文后父目录设为只读，已打开的编辑页降权，移除后无法继续读取", async ({page, request}) => {
-  const owner = headers(user()), guest = user();
+  const owner = headers(user()), guest = await fixtureMember(user());
   const team = await (await request.post(root+"/spaces", {headers:owner, data:{name:"评审"}})).json();
   const space = root+"/spaces/"+team.id;
   const list = async () => (await request.get(root+"/spaces",{headers:owner})).json();
@@ -254,7 +255,7 @@ test("协作者提交正文后父目录设为只读，已打开的编辑页降�
     const file = await (await request.post(root,{headers:owner,data:{kind:"document",title:"审阅稿",spaceId:team.id,spaceFolderId:child}})).json();
     doc = file.id;
     const url = root+"/"+doc;
-    await page.setExtraHTTPHeaders(headers(guest));
+    await signInAs(page, headers(guest));
     await page.goto("/?space="+team.id+"&spaceFolder="+child);
     const {link,button} = ui(page);
     await expect(button("新建空间文件")).toBeVisible();

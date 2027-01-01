@@ -1,7 +1,10 @@
 //! Preview and refresh use the same aggregation on the full workbook, including
 //! formula cells outside the viewport. Persist the definition and result together.
+mod series;
 use super::*;
-use oo_schema::{PivotAggregation, PivotFields, PivotShowAs, SheetLink, SortDirection, SpreadsheetPivot};
+use oo_schema::{
+    PivotAggregation, PivotFields, PivotShowAs, SheetLink, SortDirection, SpreadsheetPivot,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Serialize)]
@@ -14,6 +17,7 @@ pub struct PivotPreview {
     pub subtotal_rows: Vec<usize>,
     pub subtotal_columns: Vec<usize>,
     pub fields: PivotFields,
+    pub base_items: BTreeMap<u32, Vec<String>>,
     pub choices: Vec<String>,
     pub rows: Vec<Vec<Value>>,
     pub issue: Option<String>,
@@ -85,6 +89,16 @@ struct Bucket {
     subtotal: bool,
     parent: Option<usize>,
 }
+impl Bucket {
+    fn caption(&self, depth: usize) -> &str {
+        match self.path.get(depth) {
+            Some(key) if key.is_empty() => "（空白）",
+            Some(key) => key,
+            None if self.subtotal && depth == self.path.len() => "小计",
+            None => "",
+        }
+    }
+}
 struct Axis {
     nodes: Vec<Group>,
     levels: Vec<(u32, Option<SortDirection>)>,
@@ -154,7 +168,13 @@ impl Axis {
         self.visit(0, None, &mut Vec::new(), &mut leaves);
         leaves
     }
-    fn visit(&self, id: usize, parent: Option<usize>, path: &mut Vec<String>, leaves: &mut Vec<Bucket>) {
+    fn visit(
+        &self,
+        id: usize,
+        parent: Option<usize>,
+        path: &mut Vec<String>,
+        leaves: &mut Vec<Bucket>,
+    ) {
         let node = &self.nodes[id];
         if path.len() == self.levels.len() {
             leaves.push(Bucket {
@@ -186,23 +206,16 @@ impl Axis {
             .then_with(|| i.cmp(j))
         });
         for (key, child) in children {
-            path.push(if key.is_empty() {
-                "（空白）".into()
-            } else {
-                key.clone()
-            });
+            path.push(key.clone());
             self.visit(*child, node.bucket, path, leaves);
             path.pop();
         }
         // Emit a subtotal after its children, independent of their sort order.
         if !path.is_empty() && self.subtotals[path.len() - 1] {
-            let mut labels = path.clone();
-            labels.push("小计".into());
-            labels.resize(self.levels.len(), String::new());
             leaves.push(Bucket {
                 index: node.bucket.expect("indexed subtotal"),
                 parent,
-                path: labels,
+                path: path.clone(),
                 subtotal: true,
             });
         }
@@ -226,6 +239,13 @@ fn metric(mode: PivotAggregation, show: PivotShowAs, name: &str) -> String {
         PivotShowAs::PercentOfParentRow => " · 父行占比",
         PivotShowAs::PercentOfParentColumn => " · 父列占比",
         PivotShowAs::Index => " · 指数",
+        PivotShowAs::RunningTotal => " · 累计值",
+        PivotShowAs::PercentRunningTotal => " · 累计占比",
+        PivotShowAs::RankAscending => " · 升序排名",
+        PivotShowAs::RankDescending => " · 降序排名",
+        PivotShowAs::DifferenceFrom => " · 差异",
+        PivotShowAs::PercentDifferenceFrom => " · 差异百分比",
+        PivotShowAs::PercentOfBase => " · 基准项占比",
     };
     format!("{agg}({name}){suffix}")
 }
@@ -295,12 +315,14 @@ pub fn preview(
             value_field,
             filter_field: None,
             filter_value: None,
+            filter_header: false,
             additional_filter_values: vec![],
             row_subtotals: false,
             column_subtotals: false,
             hidden_row_subtotals: vec![],
             hidden_column_subtotals: vec![],
             show_as: Default::default(),
+            base: None,
             aggregation: if numeric_cols.is_empty() {
                 PivotAggregation::Count
             } else {
@@ -347,17 +369,49 @@ pub fn preview(
         .into_iter()
         .chain(f.column_levels.iter().map(|v| name(v.field, &v.label)))
         .collect();
+    let metric_name = |agg, show, name: &str, base: Option<&oo_schema::PivotBase>| {
+        let mut text = metric(agg, show, name);
+        if let Some(base) = base {
+            use oo_schema::PivotItem::*;
+            let axis = if base.axis == oo_schema::PivotAxis::Row {
+                "行"
+            } else {
+                "列"
+            };
+            text.push_str(&format!(" · {axis} {}", title(base.field)));
+            if let Some(item) = &base.item {
+                text.push_str(" / ");
+                text.push_str(&match item {
+                    Previous => "上一项".into(),
+                    Next => "下一项".into(),
+                    Value(v) if v.is_empty() => "（空白）".into(),
+                    Value(v) => format!("「{:.64}」", v),
+                });
+            }
+        }
+        text
+    };
     let metrics: Vec<_> = std::iter::once((
         f.value_field,
         f.aggregation,
-        metric(f.aggregation, f.show_as, &name(f.value_field, &f.value_label)),
+        metric_name(
+            f.aggregation,
+            f.show_as,
+            &name(f.value_field, &f.value_label),
+            f.base.as_ref(),
+        ),
         f.show_as,
     ))
     .chain(f.additional_values.iter().map(|v| {
         (
             v.field,
             v.aggregation,
-            metric(v.aggregation, v.show_as, &name(v.field, &v.label)),
+            metric_name(
+                v.aggregation,
+                v.show_as,
+                &name(v.field, &v.label),
+                v.base.as_ref(),
+            ),
             v.show_as,
         )
     }))
@@ -365,6 +419,7 @@ pub fn preview(
     let n = metrics.len();
     let grouped = !col_names.is_empty();
     let height = col_names.len() + usize::from(!grouped || n > 1);
+    let report_rows = 2 * usize::from(f.filter_header);
     let mut matrix = HashMap::<(usize, usize), Vec<Stats>>::new();
     let mut row_totals = Vec::new();
     let mut col_totals = Vec::new();
@@ -400,7 +455,8 @@ pub fn preview(
         let width = row_names.len() + (cols.visible + usize::from(grouped)) * n;
         // Unique groups only increase. Bound memory before allocating the full matrix.
         if width > 16_384
-            || (rows.visible + height + 1) as u64 * width as u64 > oo_schema::MAX_PIVOT_OUTPUT
+            || (rows.visible + height + report_rows + 1) as u64 * width as u64
+                > oo_schema::MAX_PIVOT_OUTPUT
         {
             too_large = true;
             continue;
@@ -440,6 +496,7 @@ pub fn preview(
         subtotal_columns: Vec::new(),
         fields: f,
         choices,
+        base_items: BTreeMap::new(),
         rows: vec![],
         issue: None,
     };
@@ -484,7 +541,7 @@ pub fn preview(
             };
             header[last] = Value::from(format!("{prefix}{group}{suffix}"));
             for column in &columns {
-                header.extend(std::iter::repeat_n(Value::from(column.path[y].as_str()), n));
+                header.extend(std::iter::repeat_n(Value::from(column.caption(y)), n));
             }
             header.extend(std::iter::repeat_n(Value::from("总计"), n));
         } else {
@@ -502,6 +559,10 @@ pub fn preview(
         (None, Some(c)) => &col_totals[c],
         (None, None) => &grand,
     };
+    let series_modes: Vec<_> = std::iter::once(&result.fields.base)
+        .chain(result.fields.additional_values.iter().map(|v| &v.base))
+        .map(Option::is_some)
+        .collect();
     let append = |line: &mut Vec<Value>, row: Option<&Bucket>, col: Option<&Bucket>| {
         use PivotShowAs::*;
         let r = row.map(|b| b.index);
@@ -509,6 +570,15 @@ pub fn preview(
         let stats = lookup(r, c);
         for (i, &(_, mode, _, show)) in metrics.iter().enumerate() {
             let current = stats[i].value(mode);
+            if series_modes[i] {
+                let missing = if mode == PivotAggregation::Count {
+                    stats[i].count == 0
+                } else {
+                    stats[i].numbers == 0
+                };
+                line.push(if missing { Value::from("") } else { current });
+                continue;
+            }
             if show == Normal {
                 line.push(current);
                 continue;
@@ -520,7 +590,7 @@ pub fn preview(
                 PercentOfColumn => number(None, c),
                 PercentOfParentRow => number(row.and_then(|b| b.parent), c),
                 PercentOfParentColumn => number(r, col.and_then(|b| b.parent)),
-                Normal => unreachable!(),
+                _ => unreachable!("handled above"),
             };
             let column_total = if show == Index { number(None, c) } else { 1.0 };
             if denominator == 0.0 || column_total == 0.0 {
@@ -535,16 +605,19 @@ pub fn preview(
             }
         }
     };
-    for group in rows.ordered() {
+    let row_groups = rows.ordered();
+    for group in &row_groups {
         if group.subtotal {
             result.subtotal_rows.push(result.rows.len());
         }
-        let mut line: Vec<_> = group.path.iter().map(|s| Value::from(s.as_str())).collect();
+        let mut line: Vec<_> = (0..row_names.len())
+            .map(|i| Value::from(group.caption(i)))
+            .collect();
         for column in &columns {
-            append(&mut line, Some(&group), Some(column));
+            append(&mut line, Some(group), Some(column));
         }
         if grouped {
-            append(&mut line, Some(&group), None);
+            append(&mut line, Some(group), None);
         }
         result.rows.push(line);
     }
@@ -557,6 +630,39 @@ pub fn preview(
         append(&mut last, None, None);
     }
     result.rows.push(last);
+    if series_modes.contains(&true) {
+        series::apply(
+            &mut result,
+            (&rows, &row_groups),
+            (&cols, &columns),
+            height,
+            row_names.len(),
+        )?;
+    }
+    // Only add the report header after the data area has been computed.
+    // It is part of the footprint for protection, movement and removal.
+    if let Some(c) = result
+        .fields
+        .filter_field
+        .filter(|_| result.fields.filter_header)
+    {
+        let mut line = vec![Value::from(""); result.rows[0].len()];
+        let spacer = line.clone();
+        line[0] = Value::from(result.headers[(c - r.start_column) as usize].as_str());
+        line[1] = match &result.fields.filter_value {
+            None => Value::from("（全部）"),
+            Some(_) if !result.fields.additional_filter_values.is_empty() => Value::from(format!(
+                "已选 {} 项",
+                1 + result.fields.additional_filter_values.len()
+            )),
+            Some(v) if v.is_empty() => Value::from("（空白）"),
+            Some(v) => Value::from(v.as_str()),
+        };
+        result.rows.splice(0..0, [line, spacer]);
+        for row in &mut result.subtotal_rows {
+            *row += report_rows;
+        }
+    }
     if result.rows.iter().flatten().any(Value::is_null) {
         return Err(invalid("汇总结果超出数值范围"));
     }
@@ -619,15 +725,18 @@ pub(super) fn update(
     {
         return Err(invalid("输出区域已有内容，请选择空白位置"));
     }
-    let header_rows = if view.fields.column_field.is_none() {
-        1
-    } else {
-        1 + view.fields.column_levels.len() + usize::from(!view.fields.additional_values.is_empty())
-    };
+    let report_rows = 2 * usize::from(view.fields.filter_header);
+    let header_rows = report_rows
+        + if view.fields.column_field.is_none() {
+            1
+        } else {
+            1 + view.fields.column_levels.len()
+                + usize::from(!view.fields.additional_values.is_empty())
+        };
     let dimensions = 1 + view.fields.row_levels.len();
     let percent: Vec<_> = std::iter::once(view.fields.show_as)
         .chain(view.fields.additional_values.iter().map(|v| v.show_as))
-        .map(|show| !matches!(show, PivotShowAs::Normal | PivotShowAs::Index))
+        .map(PivotShowAs::is_percentage)
         .collect();
     let pivot = SpreadsheetPivot {
         id,
@@ -654,42 +763,47 @@ pub(super) fn update(
     for (y, line) in view.rows.into_iter().enumerate() {
         let subtotal = view.subtotal_rows.binary_search(&y).is_ok();
         let row = row + y as u32;
-        let style = (y < header_rows || row == output.end_row).then(|| CellStyle {
-            font: Some(oo_schema::FontStyle {
-                bold: true,
-                color: Some(
-                    if y < header_rows {
-                        "#ffffff"
-                    } else {
-                        "#161822"
-                    }
-                    .into(),
-                ),
+        let style = ((y < header_rows && (y >= report_rows || y == 0)) || row == output.end_row)
+            .then(|| CellStyle {
+                font: Some(oo_schema::FontStyle {
+                    bold: true,
+                    color: Some(
+                        if y < header_rows {
+                            "#ffffff"
+                        } else {
+                            "#161822"
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                }),
+                fill: Some(oo_schema::FillStyle {
+                    foreground: None,
+                    background: Some(
+                        if y < header_rows {
+                            "#4f5ee8"
+                        } else {
+                            "#eef1ff"
+                        }
+                        .into(),
+                    ),
+                }),
                 ..Default::default()
-            }),
-            fill: Some(oo_schema::FillStyle {
-                foreground: None,
-                background: Some(
-                    if y < header_rows {
-                        "#4f5ee8"
-                    } else {
-                        "#eef1ff"
-                    }
-                    .into(),
-                ),
-            }),
-            ..Default::default()
-        });
+            });
         for (x, value) in line.into_iter().enumerate() {
             let column = column + x as u32;
             let mut cell_style = style.clone().or_else(|| {
                 (subtotal || view.subtotal_columns.binary_search(&x).is_ok())
                     .then(|| subtotal_style.clone())
             });
-            if y >= header_rows && x >= dimensions && value.is_number()
+            if y >= header_rows
+                && x >= dimensions
+                && value.is_number()
                 && percent[(x - dimensions) % percent.len()]
             {
-                cell_style.get_or_insert_with(CellStyle::default).number_format = Some("0.00%".into());
+                cell_style
+                    .get_or_insert_with(CellStyle::default)
+                    .number_format = Some("0.00%".into());
             }
             let cell = CellModel {
                 row,
@@ -776,8 +890,10 @@ pub(super) fn remap_sources(meta: &mut SheetMetadata, id: &str, edit: Structural
                     .chain(&mut f.column_levels)
                     .map(|v| &mut v.field),
             )
-            .chain(f.additional_values.iter_mut().map(|v| &mut v.field))
-            {
+            .chain(f.base.iter_mut().map(|b| &mut b.field))
+            .chain(f.additional_values.iter_mut().flat_map(|v| {
+                std::iter::once(&mut v.field).chain(v.base.iter_mut().map(|b| &mut b.field))
+            })) {
                 let Some(next) = remap_position(*c, edit.op) else {
                     changed = true;
                     return false;
@@ -821,6 +937,7 @@ pub(super) fn remap_outputs(
 
 #[cfg(test)]
 mod tests {
+    mod series;
     use super::*;
     use serde_json::json;
     use SpreadsheetCommand::*;
@@ -927,12 +1044,14 @@ mod tests {
             oo_schema::PivotMeasure {
                 field: 2,
                 show_as: Default::default(),
+                base: None,
                 aggregation: PivotAggregation::Average,
                 label: Some("均价".into()),
             },
             oo_schema::PivotMeasure {
                 field: 1,
                 show_as: Default::default(),
+                base: None,
                 aggregation: PivotAggregation::Count,
                 label: None,
             },
@@ -1009,6 +1128,7 @@ mod tests {
         f.additional_values.push(oo_schema::PivotMeasure {
             field: 2,
             show_as: Default::default(),
+            base: None,
             aggregation: PivotAggregation::Average,
             label: None,
         });
@@ -1115,6 +1235,7 @@ mod tests {
         f.additional_values.push(oo_schema::PivotMeasure {
             field: 2,
             show_as: Default::default(),
+            base: None,
             aggregation: PivotAggregation::Average,
             label: None,
         });

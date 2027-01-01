@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "./support/officeIdentity.js";
 import { expect, test, type Page } from "@playwright/test";
 import { checkedControl, checkedGuard } from "./support/toolbarChecks.js";
 
@@ -15,10 +16,9 @@ async function open(page: Page, id: string) {
 function mark(...labels: string[]) { for (const label of labels) checkedControl("表格", "收集表出题", label); }
 
 test("工作台出题、填写范围、跳题、多选、二维码、手机端答卷、刷新统计与暂停", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
   test.setTimeout(90000);
-  const guest = await browser.newPage({ viewport: { width: 390, height: 844 }, extraHTTPHeaders: { "x-oo-user": "respondent" } });
-  const outsider = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "other" } });
+  const guest = await browser.newPage({ viewport: { width: 390, height: 844 }, ...actorSession(actorHeaders("respondent")) });
+  const outsider = await browser.newPage(actorSession(actorHeaders("other")));
   const btn = (s: string) => control(page, s);
   const dialog = panel(page);
   let id = "";
@@ -158,11 +158,10 @@ test("工作台出题、填写范围、跳题、多选、二维码、手机端�
 });
 
 test("表格按首行出题并将已有收集表转关联到另一工作簿", async ({ page, request, browser }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
   test.setTimeout(60000);
   const make = async (title: string) => (await (await request.post(root, { data: { title, kind: "spreadsheet" } })).json()).id;
   const src = await make("报名来源"), dst = await make("结果归档");
-  const editor = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "member" } });
+  const editor = await browser.newPage(actorSession(actorHeaders("member")));
   try {
     await page.goto("/?doc=" + src);
     await row(page, 0, 0).dblclick();
@@ -203,7 +202,6 @@ test("表格按首行出题并将已有收集表转关联到另一工作簿", as
 });
 
 test("收集表封面、题图、文档筛选与原权限、结束页链接和提交回执", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
   test.setTimeout(90000);
   const create = async (kind: string, title: string) => (await (await request.post(root,{data:{kind,title}})).json()).id;
   const file = await create("spreadsheet","周末植物观察 · 报名");
@@ -211,7 +209,7 @@ test("收集表封面、题图、文档筛选与原权限、结束页链接和�
   const other = await create("document","未收藏的观察资料");
   const dialog = panel(page);
   const btn = (name:string) => control(page,name);
-  const guest = await browser.newPage({ viewport:{width:390,height:844},extraHTTPHeaders:{"x-oo-user":"reader"} });
+  const guest = await browser.newPage({ viewport:{width:390,height:844},...actorSession(actorHeaders("reader")) });
   const img = async (name:string, expected:string) => {
     const picker = page.waitForEvent("filechooser");
     await btn(name).click();
@@ -313,7 +311,7 @@ test("收集表封面、题图、文档筛选与原权限、结束页链接和�
     const resource = guest.getByRole("link",{name:/查阅活动资料/});
     await expect(resource).toHaveAttribute("href","?doc="+doc+"&shared=1");
     await expect(guest.locator("body")).not.toContainText("未公开的观察名单");
-    expect((await guest.request.get(path+"/snapshot")).status()).toBe(403);
+    expect((await guest.request.get(path+"/snapshot", { headers: actorHeaders("reader") })).status()).toBe(403);
     const opening = guest.waitForEvent("popup");
     await resource.click();
     const opened = await opening;
@@ -363,10 +361,9 @@ test("收集表封面、题图、文档筛选与原权限、结束页链接和�
 });
 
 test("常用题库逐题插入，电话邮箱校验，下拉选择、五星评分与结果统计", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要测试身份头");
   test.setTimeout(60000);
   const id = (await (await request.post(root, {data:{kind:"spreadsheet",title:"自然课堂反馈"}})).json()).id;
-  const guest = await browser.newPage({ viewport:{width:390,height:844},extraHTTPHeaders:{"x-oo-user":"visitor"} });
+  const guest = await browser.newPage({ viewport:{width:390,height:844},...actorSession(actorHeaders("visitor")) });
   const dialog = panel(page), btn = (name:string) => control(page,name);
   try {
     await open(page,id);
@@ -426,10 +423,9 @@ test("常用题库逐题插入，电话邮箱校验，下拉选择、五星评�
 });
 
 test("提醒未交人员、改答撤回隐藏值、旧窗口冲突和收集人通知跳转统计", async ({page,browser,request},info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1","需要测试身份头");
   test.setTimeout(90000);
   const id=(await (await request.post(root,{data:{title:"内部结果工作簿",kind:"spreadsheet"}})).json()).id;
-  const member=await browser.newContext({viewport:{width:390,height:844},extraHTTPHeaders:{"x-oo-user":"responding"}});
+  const member=await browser.newContext({viewport:{width:390,height:844},...actorSession(actorHeaders("responding"))});
   const guest=await member.newPage(), parallel=await member.newPage();
   const dialog=panel(page), btn=(label:string)=>control(page,label);
   const notification=async (target:Page) => {
@@ -501,8 +497,11 @@ test("提醒未交人员、改答撤回隐藏值、旧窗口冲突和收集人�
     await modify(guest).click();
     await expect(guest.getByRole("textbox",{name:"姓名"})).toHaveValue("林晓晓");
     await expect(guest.getByLabel("不参加",{exact:true})).toBeChecked();
-    expect((await (await member.request.get(root+"/notifications")).json()).items).toEqual([]);
-    expect((await member.request.get(root+"/"+id+"/snapshot")).status()).toBe(403);
+    const respondent = { headers: actorHeaders("responding") };
+    const respondentInbox = await member.request.get(root+"/notifications", respondent);
+    expect(respondentInbox.status()).toBe(200);
+    expect((await respondentInbox.json()).items).toEqual([]);
+    expect((await member.request.get(root+"/"+id+"/snapshot", respondent)).status()).toBe(403);
     const owner=await notification(page);
     const notices=owner.getByRole("link").filter({hasText:"内部结果工作簿"});
     await expect(notices.filter({hasText:"提交了答卷"})).toHaveCount(1);
@@ -537,10 +536,9 @@ test("提醒未交人员、改答撤回隐藏值、旧窗口冲突和收集人�
 });
 
 test("重复填写时逐份改答，取消修改保留另一份草稿，统计只计算原来两份", async ({ page,browser,request }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1","需要测试身份头");
   test.setTimeout(60000);
   const id=(await (await request.post(root,{data:{title:"来访登记",kind:"spreadsheet"}})).json()).id;
-  const guest=await browser.newPage({extraHTTPHeaders:{"x-oo-user":"multi-user"}});
+  const guest=await browser.newPage(actorSession(actorHeaders("multi-user")));
   const input=()=>guest.getByRole("textbox",{name:"姓名"});
   try {
     await open(page,id);

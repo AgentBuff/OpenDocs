@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "../support/officeIdentity.js";
 import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type Page, type APIRequestContext } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import type { SceneElement, SnapshotEnvelope } from "@open-office/schema/artifac
 import { createDocumentFixture, deleteFixture, readArtifactRevision } from "../support/fixtures.js";
 
 const base = "http://127.0.0.1:8788/api/artifacts";
-const multi = process.env.OO_TRUST_USER_HEADER === "1";
+const multi = hasTestIdentities;
 const create = test.extend<{ board: { id: string; read: () => Promise<{ revision: number; elements: SceneElement[] }> } }>({
   board: async ({ page, request }, use) => {
     const response = await request.post(base, { data: { kind: "whiteboard", title: "E2E 白板资料" } });
@@ -129,7 +130,7 @@ create("the document picker stores only an id and each viewer resolves current p
     await expect(card).toContainText(renamed);
     if (multi) {
       await grant(request, id, "card-reader", "viewer");
-      const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "card-reader" } });
+      const reader = await browser.newPage(actorSession(actorHeaders("card-reader")));
       try {
         await reader.goto(page.url());
         await expect(reader.getByRole("main", { name: "只读白板" })).toBeVisible();
@@ -194,12 +195,12 @@ create("uploaded originals are retained by history, downloaded by readers and in
   await page.screenshot({ path: info.outputPath("attachments.png") });
   if (multi) {
     await grant(request, id, "file-reader", "viewer");
-    const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "file-reader" } });
+    const reader = await browser.newPage(actorSession(actorHeaders("file-reader")));
     try {
       await reader.goto(page.url());
       await download(reader);
       await grant(request, id, "file-reader", null);
-      expect((await reader.request.get(asset)).status()).toBe(403);
+      expect((await reader.request.get(asset, { headers: actorHeaders("file-reader") })).status()).toBe(403);
     } finally { await reader.close(); }
   }
   const result = await request.post(base + "/" + id + "/revisions/2/copy", { headers: { "x-transaction-id": crypto.randomUUID() } });
@@ -242,7 +243,7 @@ create("losing access while choosing a document cancels insertion and refreshes 
   test.skip(!multi, "Requires isolated editor and owner accounts");
   const name = "已撤回 " + id.slice(0, 6);
   const target = await createDocumentFixture(request, name);
-  const editor = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "card-editor" } });
+  const editor = await browser.newPage(actorSession(actorHeaders("card-editor")));
   try {
     await grant(request, id, "card-editor", "editor");
     await grant(request, target.artifactId, "card-editor", "viewer");

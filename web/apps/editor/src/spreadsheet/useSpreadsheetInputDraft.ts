@@ -1,3 +1,4 @@
+import { accountStorage } from "../auth/accountStorage.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpreadsheetModel } from "@open-office/schema/artifact";
 import type { CellCoordinate } from "@open-office/spreadsheet-ui";
@@ -22,7 +23,8 @@ function valid(value: unknown): value is SpreadsheetInputDraft {
 const sameTarget = (a: SpreadsheetInputDraft, sheetId: string, cell: CellCoordinate) => a.sheetId === sheetId && a.cell.row === cell.row && a.cell.column === cell.column;
 
 /** An unfinished input is UI state, separate from canonical cells and durable semantic transactions. */
-export function useSpreadsheetInputDraft(id: string, owner: string, model: SpreadsheetModel | null, enabled: boolean) {
+export function useSpreadsheetInputDraft(id: string, owner: string, model: SpreadsheetModel | null, enabled: boolean, readState: () => { memoryOnly?: boolean; pendingCount: number; saving: boolean }) {
+  const storage = accountStorage();
   const key = `open-office:input-draft:v1:${encodeURIComponent(id)}:${encodeURIComponent(owner)}:spreadsheet`;
   const [draft, setDraft] = useState<SpreadsheetInputDraft | null>(null);
   const [restored, setRestored] = useState<SpreadsheetInputDraft | null>(null);
@@ -32,7 +34,7 @@ export function useSpreadsheetInputDraft(id: string, owner: string, model: Sprea
     ref.current = null; setDraft(null); setRestored(null);
     if (!enabled) return;
     try {
-      const raw = localStorage.getItem(key);
+      const raw = storage.getItem(key);
       if (!raw) return;
       const stored: unknown = JSON.parse(raw);
       if (!valid(stored)) throw new Error("invalid input draft");
@@ -40,17 +42,17 @@ export function useSpreadsheetInputDraft(id: string, owner: string, model: Sprea
     } catch { setWarning("无法读取本机单元格输入草稿，原始记录已保留。"); }
   }, [key, enabled]);
   const save = useCallback((next: SpreadsheetInputDraft) => {
-    try { if (enabled) localStorage.setItem(key, JSON.stringify(next)); setWarning(null); }
+    try { if (enabled && !readState().memoryOnly) storage.setItem(key, JSON.stringify(next)); setWarning(null); }
     catch { setWarning("输入草稿无法保存到本机，请保持页面打开并完成保存。"); }
     ref.current = next; setDraft(next);
-  }, [key, enabled]);
+  }, [key, enabled, readState]);
   const update = useCallback((kind: SpreadsheetInputDraft["kind"], sheetId: string, cell: CellCoordinate, value: string, initialBaseline?: string) => {
     const current = ref.current;
     const baseline = current && sameTarget(current, sheetId, cell) ? current.baseline : initialBaseline ?? spreadsheetCellText(model, sheetId, cell);
     save({ kind, sheetId, cell: { ...cell }, value, baseline });
   }, [model, save]);
   const clear = useCallback(() => {
-    try { if (enabled) localStorage.removeItem(key); } catch { setWarning("无法清除本机输入草稿。"); }
+    try { if (enabled) storage.removeItem(key); } catch { setWarning("无法清除本机输入草稿。"); }
     ref.current = null; setDraft(null); setRestored(null);
   }, [key, enabled]);
   const clearIf = useCallback((sheetId: string, cell: CellCoordinate, value: string) => {
@@ -61,11 +63,18 @@ export function useSpreadsheetInputDraft(id: string, owner: string, model: Sprea
   const missingSheet = Boolean(draft && model && !model.sheets.some(sheet => sheet.id === draft.sheetId));
   const conflicted = Boolean(draft && (missingSheet || draft.baseline !== currentText && draft.value !== currentText));
   const acceptRemoteBaseline = useCallback(() => { if (ref.current && !missingSheet) save({ ...ref.current, baseline: currentText }); }, [currentText, missingSheet, save]);
+  const confirmLeave = useCallback(() => {
+    const state = readState();
+    const input = ref.current;
+    if (!state.memoryOnly || (!state.pendingCount && !state.saving && (!input || input.value === input.baseline))) return true;
+    return window.confirm("此表格不保存离线副本。离开页面可能丢失未同步的更改，仍要离开吗？");
+  }, [readState]);
+  const protectInput = enabled && readState().memoryOnly && draft?.value !== draft?.baseline;
   useEffect(() => {
-    if (!warning || !draft) return;
+    if (!protectInput && !(warning && draft)) return;
     const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
-  }, [warning, Boolean(draft)]);
-  return { draft, restored, update, clear, clearIf, conflicted, currentText, missingSheet, acceptRemoteBaseline, warning };
+  }, [warning, Boolean(draft), protectInput]);
+  return { confirmLeave, draft, restored, update, clear, clearIf, conflicted, currentText, missingSheet, acceptRemoteBaseline, warning };
 }

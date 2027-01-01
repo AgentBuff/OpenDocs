@@ -26,14 +26,19 @@ export function defaultAuthConfig(): OidcPublicConfig {
 let cachedConfigPromise: Promise<OidcPublicConfig> | null = null;
 
 export function loadRuntimeAuthConfig(): Promise<OidcPublicConfig> {
-  if (cachedConfigPromise) return cachedConfigPromise;
+  return cachedConfigPromise ??= fetchRuntimeAuthConfig().catch(() => defaultAuthConfig());
+}
+
+// A tab restored without a network may have cached only the build defaults.
+// Recheck its actual login endpoint before leaving a locked editor.
+export function fetchRuntimeAuthConfig(signal?: AbortSignal): Promise<OidcPublicConfig> {
   const fallback = defaultAuthConfig();
-  cachedConfigPromise = fetch(prefixOfficeApiUrl("/api/auth/config"), {
+  return fetch(prefixOfficeApiUrl("/api/auth/config"), {
     headers: { Accept: "application/json" },
-    cache: "no-store",
+    cache: "no-store", signal,
   })
     .then(async (response) => {
-      if (!response.ok) return fallback;
+      if (!response.ok) throw new Error("无法获取登录配置");
       const body = (await response.json()) as Partial<OidcPublicConfig>;
       return {
         issuer: typeof body.issuer === "string" && body.issuer.trim()
@@ -49,9 +54,7 @@ export function loadRuntimeAuthConfig(): Promise<OidcPublicConfig> {
           ? normalizeOrigin(body.coreConsoleUrl)
           : fallback.coreConsoleUrl,
       };
-    })
-    .catch(() => fallback);
-  return cachedConfigPromise;
+    });
 }
 
 export function resetRuntimeAuthConfigCache(): void {

@@ -1,42 +1,100 @@
 .ss-link-dialog {
-  width: min(420px, calc(100vw - 32px));
-  padding: 22px;
-  background: var(--oo-color-surface-raised);
-  color: var(--oo-color-text);
-  border: 1px solid var(--oo-color-border);
-  border-radius: 12px;
-  box-shadow: var(--oo-shadow-popover);
+  width: min(440px, calc(100vw - 32px));
+  padding: var(--ab-dialog-padding, 24px);
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  border: 0;
+  border-radius: var(--ab-radius-xl, 16px);
+  box-shadow: var(--ab-shadow-dialog, var(--oo-shadow-3));
   box-sizing: border-box;
-  font-size: 13px;
+  font-size: 13.5px;
 }
-.ss-link-dialog::backdrop { background: var(--oo-color-overlay); }
-.ss-link-dialog form, .ss-link-dialog form > label { display: grid; gap: 14px; }
-.ss-link-dialog form > label { gap: 6px; }
-.ss-link-dialog header, .ss-link-dialog footer, .ss-link-targets label { display: flex; gap: 8px; align-items: center; }
-.ss-link-dialog h2 { font-size: 16px; margin: 0; }
-.ss-link-dialog header span { background: var(--oo-color-accent-soft); color: var(--oo-color-accent); padding: 2px 7px; border-radius: 4px; }
-.ss-link-dialog input:not([type=radio]), .ss-link-dialog select, .ss-link-targets {
-  background: var(--oo-color-surface); width: 100%; color: var(--oo-color-text); padding: 9px;
-  border: 1px solid var(--oo-color-border); border-radius: 6px; box-sizing: border-box;
+.ss-link-dialog::backdrop { background: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22)); }
+.ss-link-dialog form { display: grid; gap: 18px; }
+.ss-link-dialog form > label { display: grid; gap: 8px; font-size: 13.5px; font-weight: 500; color: var(--ab-text-primary, var(--oo-color-text)); }
+.ss-link-dialog header, .ss-link-dialog footer, .ss-link-targets label { display: flex; gap: 10px; align-items: center; }
+.ss-link-dialog h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
+.ss-link-dialog header span { background: var(--oo-color-accent-soft); color: var(--oo-color-accent); padding: 2px 8px; border-radius: var(--ab-radius-pill, 9999px); font-size: 12px; }
+.ss-link-dialog input:not([type=radio]), .ss-link-dialog select {
+  height: var(--ab-control-h, 36px);
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  width: 100%;
+  color: var(--ab-text-primary, var(--oo-color-text));
+  padding: 0 12px;
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  box-shadow: var(--ab-shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.03));
+  box-sizing: border-box;
+  font-size: 13.5px;
+  font-weight: 400;
 }
-.ss-link-dialog :is(select, input):focus-visible { outline: 2px solid var(--oo-color-border-focus); }
-.ss-link-dialog button { background: transparent; border: 0; border-radius: 6px; padding: 7px 14px; color: inherit; cursor: pointer; }
-.ss-link-dialog button:hover, .ss-link-targets label:hover { background: var(--oo-color-surface-hover); }
+.ss-link-targets {
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  width: 100%;
+  color: var(--ab-text-primary, var(--oo-color-text));
+  padding: 8px;
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  box-sizing: border-box;
+}
+.ss-link-dialog :is(select, input):focus-visible {
+  outline: none;
+  border-color: var(--ab-border-focus, var(--oo-color-border-focus));
+  box-shadow: 0 0 0 3px var(--ab-ring-halo, rgba(24, 24, 27, 0.12));
+}
+.ss-link-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--ab-control-h, 36px);
+  background: var(--ab-bg-input, var(--oo-color-surface));
+  border: 1px solid var(--ab-input, var(--oo-color-border));
+  border-radius: var(--ab-radius-md, 10px);
+  padding: 0 16px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ab-text-primary, var(--oo-color-text));
+  cursor: pointer;
+  transition: background 140ms var(--ab-ease, ease), border-color 140ms var(--ab-ease, ease);
+}
+.ss-link-dialog button:hover, .ss-link-targets label:hover { background: var(--ab-bg-hover, var(--oo-color-surface-hover)); }
 .ss-link-dialog form, .ss-link-dialog form > label { grid-template-columns: minmax(0, 1fr); }
-.ss-link-modes { display: grid; grid-template-columns: 1fr 1.5fr; background: var(--oo-color-surface-soft); padding: 3px; border-radius: 8px; }
+.ss-link-modes { display: grid; grid-template-columns: 1fr 1.5fr; background: var(--ab-bg-muted, var(--oo-color-surface-soft)); padding: 3px; border-radius: var(--ab-radius-md, 10px); gap: 2px; }
+.ss-link-modes button { height: 30px; border: 0; background: transparent; box-shadow: none; font-size: 13px; }
 .ss-link-modes button[aria-pressed=true] {
-  background: var(--oo-color-surface); color: var(--oo-color-accent);
-  font-weight: 600; box-shadow: var(--oo-shadow-card);
+  background: var(--ab-bg-surface, var(--oo-color-surface)); color: var(--ab-text-primary, var(--oo-color-text));
+  font-weight: 600; box-shadow: var(--ab-shadow-xs, var(--oo-shadow-card));
 }
-.ss-link-dialog header button { margin-left: auto; font-size: 21px; padding: 0 6px; }
-.ss-link-dialog footer { justify-content: flex-end; }
+.ss-link-dialog header button {
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ab-radius-sm, 8px);
+  background: transparent;
+  box-shadow: none;
+  color: var(--ab-text-muted, var(--oo-color-text-muted));
+  font-size: 18px;
+}
+.ss-link-dialog header button:hover {
+  background: var(--ab-bg-hover, var(--oo-color-surface-hover));
+  color: var(--ab-text-primary, var(--oo-color-text));
+}
+.ss-link-dialog footer {
+  justify-content: flex-end;
+  padding-top: 16px;
+  border-top: 1px solid var(--ab-border-subtle, var(--oo-color-border-soft));
+}
 .ss-link-dialog button[type=submit] {
-  color: var(--oo-color-text-inverse);
-  background: var(--oo-color-accent-fill, var(--oo-color-accent));
+  color: var(--ab-primary-fg, var(--oo-color-text-inverse));
+  background: var(--ab-primary, var(--oo-color-accent-fill));
+  border-color: transparent;
+  box-shadow: none;
 }
 .ss-link-dialog button[type=submit]:hover:not(:disabled) {
-  background: var(--oo-color-accent-hover);
-  color: var(--oo-color-text-inverse);
+  background: var(--ab-primary-hover, var(--oo-color-accent-hover));
+  color: var(--ab-primary-fg, var(--oo-color-text-inverse));
 }
 .ss-link-dialog button:disabled { opacity: .45; cursor: default; }
 .ss-link-dialog .ss-link-remove, .ss-link-dialog [role=alert] { margin: 0 auto 0 0; color: var(--oo-color-danger); }

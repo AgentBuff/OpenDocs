@@ -130,6 +130,10 @@ impl Layout {
 }
 
 impl CalculationContext {
+    pub(crate) fn place_array_cells(&self, model: &mut SpreadsheetModel) {
+        self.arrays.place(model);
+    }
+
     pub(crate) fn derived_cells(&self) -> impl Iterator<Item = &CellAddress> {
         self.arrays.slots.keys().chain(self.imports.spills.keys())
     }
@@ -281,11 +285,18 @@ impl CalculationContext {
 }
 
 pub(crate) fn local(model: &SpreadsheetModel) -> Option<CalculationContext> {
+    local_visible(model, |_, _| true)
+}
+
+pub(crate) fn local_visible(
+    model: &SpreadsheetModel,
+    visible: impl Fn(&str, GridRange) -> bool,
+) -> Option<CalculationContext> {
     if !has_candidates(model) {
         return None;
     }
     let mut ctx = CalculationContext::default();
-    ctx.prepare_arrays(model, |_, _| true, None);
+    ctx.prepare_arrays(model, visible, None);
     (!ctx.arrays.ranges.is_empty() || !ctx.arrays.blocked.is_empty()).then_some(ctx)
 }
 
@@ -364,10 +375,83 @@ pub fn dynamic_array_anchors(model: &SpreadsheetModel) -> BTreeMap<CellAddress, 
     result
 }
 
+/// A read-only projection for comparing the effects of a transaction. Build
+/// the layout once per snapshot and never materialize followers in the model.
+pub struct ArrayProjection<'a> {
+    model: &'a SpreadsheetModel,
+    context: Option<CalculationContext>,
+    ranges: BTreeMap<CellAddress, GridRange>,
+}
+
+impl<'a> ArrayProjection<'a> {
+    pub fn new(model: &'a SpreadsheetModel) -> Self {
+        let context = local(model);
+        let ranges = ranges_for_context(model, context.as_ref());
+        Self {
+            model,
+            context,
+            ranges,
+        }
+    }
+
+    pub fn ranges(&self) -> &BTreeMap<CellAddress, GridRange> {
+        &self.ranges
+    }
+
+    pub fn calculate(
+        &self,
+        targets: &[CellAddress],
+    ) -> Result<CalculationResult, FormulaCalculationError> {
+        calculate_targets_using(self.model, targets, self.context.as_ref())
+    }
+
+    /// Identify existing arrays that changed, including changes confined to
+    /// virtual followers. Only return anchors. A caller must authorize outputs
+    /// and dependencies separately before exposing any values.
+    pub fn changed_anchors(
+        &self,
+        next: &Self,
+    ) -> Result<Vec<CellAddress>, FormulaCalculationError> {
+        if self.ranges.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut before = Calculator::new(self.model)?;
+        before.context = self.context.as_ref();
+        let mut after = Calculator::new(next.model)?;
+        after.context = next.context.as_ref();
+        let mut changed = vec![];
+        'arrays: for (anchor, area) in &self.ranges {
+            if next.ranges.get(anchor) != Some(area) {
+                changed.push(anchor.clone());
+                continue;
+            }
+            let mut at = anchor.clone();
+            for row in area.start_row..=area.end_row {
+                at.row = row;
+                for column in area.start_column..=area.end_column {
+                    at.column = column;
+                    if before.evaluate_cell(&at) != after.evaluate_cell(&at) {
+                        changed.push(anchor.clone());
+                        continue 'arrays;
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
 pub fn dynamic_array_ranges(model: &SpreadsheetModel) -> BTreeMap<CellAddress, GridRange> {
+    ranges_for_context(model, local(model).as_ref())
+}
+
+pub(crate) fn ranges_for_context(
+    model: &SpreadsheetModel,
+    context: Option<&CalculationContext>,
+) -> BTreeMap<CellAddress, GridRange> {
     let mut result = dynamic_array_anchors(model);
-    if let Some(ctx) = local(model) {
-        for (child, (parent, _)) in ctx.arrays.slots {
+    if let Some(ctx) = context {
+        for (child, (parent, _)) in &ctx.arrays.slots {
             let r = result.entry(parent.clone()).or_insert(GridRange {
                 start_row: parent.row,
                 end_row: parent.row,
@@ -426,6 +510,32 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_geometry_does_not_imply_unchanged_array_values() {
+        let model = book(&[(0, 4, "=TRANSPOSE(A1:B2)"), (0, 8, "=SEQUENCE(3)")]);
+        let mut next = model.clone();
+        next.sheets[0].cells[4].value = Some(json!(42));
+        let original = ArrayProjection::new(&model);
+        let edited = ArrayProjection::new(&next);
+        assert_eq!(original.ranges(), edited.ranges());
+        assert!(original.changed_anchors(&original).unwrap().is_empty());
+        let anchors = original.changed_anchors(&edited).unwrap();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].a1(), "E1");
+        let child = CellAddress {
+            sheet_id: "main".into(),
+            row: 1,
+            column: 5,
+        };
+        assert_eq!(
+            edited
+                .calculate(std::slice::from_ref(&child))
+                .unwrap()
+                .value(&child),
+            Some(&CalculatedValue::Number(42.))
+        );
+    }
+
+    #[test]
     fn two_axes_whole_columns_nested_lookups_and_dependents() {
         let model = book(&[
             (0, 4, "=XLOOKUP(2,A:A,B:C)"),
@@ -465,7 +575,7 @@ mod tests {
             column: 5,
         };
         assert_eq!(
-            calculate_targets_with_errors(&model, &[addr.clone()])
+            calculate_targets_with_errors(&model, std::slice::from_ref(&addr))
                 .unwrap()
                 .values[&addr],
             CalculatedValue::Number(40.)

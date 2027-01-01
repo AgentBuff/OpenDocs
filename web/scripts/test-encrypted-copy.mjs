@@ -1,62 +1,31 @@
 // Exercise the actual plaintext -> encrypted deployment boundary on loopback.
-// Usage: node web/scripts/test-encrypted-copy.mjs <plain-server> <copy-tool> <encrypted-server>
+// Usage: node web/scripts/test-encrypted-copy.mjs <plain-server> <copy-tool> <encrypted-server> [previous-encrypted-server]
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { randomBytes, randomUUID } from "node:crypto";
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { sheetIssuer, sheetHeaders } from "../apps/editor/e2e/support/sheetIdentity.ts";
+import { env, startIssuer, waitFor, unusedPort, stop } from "./sheet-loopback.mjs";
+import { sheetHeaders } from "../apps/editor/e2e/support/sheetIdentity.ts";
 
-const [plain, convert, encrypted] = process.argv.slice(2).map(p => resolve(p));
+const [plain, convert, encrypted, previous] = process.argv.slice(2).map(p => resolve(p));
 if (!encrypted) throw Error("需要普通服务、加密复制工具和加密服务三个可执行文件路径");
-const {privateKey, publicKey} = generateKeyPairSync("rsa", {modulusLength: 2048});
-process.env.SHEET_TEST_KEY = privateKey.export({type:"pkcs8",format:"pem"}).toString();
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
-  !k.startsWith("CORE_") && !k.startsWith("OO_") && !k.startsWith("SHEET_")));
-env.CORE_ISSUER = sheetIssuer;
-env.CORE_JWKS_URI = sheetIssuer + "/.well-known/jwks.json";
-env.OO_DIRECTORY_FILE = resolve(import.meta.dirname, "../apps/editor/e2e/support/directory.json");
-env.RUST_LOG = "warn";
 const owner = "dev-user";
 const users = ["writer","second"];
 const records = [["00031","123456789012345678",20,3],["00032","000000000000004069",19,6]];
 const sheetId = "sheet-1";
-const waitFor = async (url, proc) => {
-  for (let attempt = 0; attempt < 150; attempt++) {
-    if (proc.exitCode !== null || proc.signalCode) throw Error("测试服务提前结束");
-    if (await fetch(url,{signal:AbortSignal.timeout(1000)}).then(res=>res.ok).catch(()=>false)) return;
-    await sleep(100);
-  }
-  throw Error("测试服务未启动");
-};
-async function unusedPort() {
-  const s = createServer();
-  s.listen(0,"127.0.0.1");
-  await once(s,"listening");
-  const {port} = s.address();
-  await new Promise(done => s.close(done));
-  return port;
-}
-async function stop(proc) {
-  if (!proc || proc.exitCode !== null || proc.signalCode) return;
-  const timer = setTimeout(()=>proc.kill("SIGKILL"),19000);
-  try {
-    const done = once(proc,"exit");
-    proc.kill("SIGTERM");
-    return await done;
-  } finally { clearTimeout(timer); }
-}
 const dir = await mkdtemp(join(tmpdir(),"office-enc-test-"));
 const src = join(dir,"original"), dest = join(dir,"copy"), key = join(dir,"test.key");
+const fallback = join(dir,"rollback"), backup = join(dir,"backup"), restored = join(dir,"restore");
+const copyOffline = (from, to) => cp(from, to, { recursive:true, force:false, errorOnExist:true });
+const gatewaySecret = randomBytes(32).toString("hex");
 let issuer, api, base, path;
 async function start(binary, root, secure) {
   const addr = "127.0.0.1:" + await unusedPort();
   base = "http://" + addr + "/api";
   api = spawn(binary, [], {env:{...env,OO_BIND:addr,OO_DATA_DIR:root,
+    ...(root===restored?{OO_STUDIO_SECRET:gatewaySecret}:{}),
     ...(secure?{OO_STORAGE_KEY_FILE:key}:{})},stdio:"inherit"});
   await waitFor(base+"/health",api);
 }
@@ -103,10 +72,39 @@ async function verify(secure, version, expectedInputs) {
   }
   assert.equal((await call(owner,path+"/revisions")).length,3);
 }
+// Only the isolated restore enables the optional server-to-server Studio gateway.
+async function verifyGateway() {
+  const gateway = {Authorization:"Bearer "+gatewaySecret,"X-Studio-User":"42"};
+  const identity = await call(owner,"/auth/me","GET",undefined,gateway);
+  assert.equal(identity.tenantId,"studio");
+  assert.equal(identity.userId,"studio-42");
+  await assert.rejects(call(owner,path+"/snapshot","GET",undefined,gateway), /failed \(403\)/);
+  const created = await call(owner,"/artifacts","POST",{kind:"spreadsheet",title:"Studio 模拟样本"},gateway);
+  const doc = "/artifacts/"+created.id;
+  assert.equal((await call(owner,doc+"/access","GET",undefined,gateway)).role,"owner");
+  for (const subject of ["42","studio-42"]) {
+    await assert.rejects(call(subject,doc+"/snapshot"), /failed \(403\)/);
+  }
+  await assert.rejects(call(owner,doc+"/snapshot","GET",undefined,{
+    ...gateway,"X-Studio-Tenant":"other-office",
+  }), /failed \(403\)/);
+  await call(owner,doc,"DELETE",undefined,gateway);
+}
+async function verifyAfterRevocation() {
+  const policy = await call(owner,path+"/spreadsheet-protections");
+  assert.equal(policy.storageEncrypted,true);
+  assert.equal(policy.version,5);
+  assert.deepEqual(policy.privateColumns[0].assignments,[{row:2,userId:users[1]}]);
+  assert.deepEqual(await cells(users[0]),[]);
+  assert.equal((await cells(owner)).length,10);
+  const visible = await cells(users[1]);
+  assert.deepEqual(visible.slice(0,4).map(c=>c.value),["00032",records[1][1],48,9]);
+  assert.equal(visible[4].formula,"=SUM(C3:D3)");
+  assert.equal((await call(owner,path+"/revisions")).length,4);
+  await assert.rejects(call(users[0],path+"/revisions/3"), /failed \(403\)/);
+}
 try {
-  const jwk = {...publicKey.export({format:"jwk"}),kid:"sheet-test",use:"sig",alg:"RS256"};
-  issuer = spawn(process.execPath,[join(import.meta.dirname,"sheet-test-issuer.mjs")],
-    {env:{...env,SHEET_TEST_JWK:JSON.stringify(jwk)},stdio:"inherit"});
+  issuer = startIssuer();
   await waitFor(env.CORE_JWKS_URI,issuer);
   await writeFile(key,randomBytes(64),{mode:0o600,flag:"wx"});
   await start(plain,src,false);
@@ -132,6 +130,13 @@ try {
   assert(original.includes(Buffer.from(records[0][1])));
   execFileSync(convert,[src,dest],{env:{...env,OO_STORAGE_KEY_FILE:key},stdio:"inherit",timeout:30000});
   assert.deepEqual(await readFile(join(src,"open-office.db")),original);
+  // A pre-cutover rollback is valid only until encrypted writes resume.
+  // Reopen a disposable copy so the original stays untouched.
+  await copyOffline(src,fallback);
+  await start(plain,fallback,false);
+  await verify(false,3,paused);
+  await assert.rejects(setRow(0,3,records[0]), /failed \(403\)/);
+  assert.deepEqual(await stop(api),[0,null]);
   await start(encrypted,dest,true);
   await verify(true,3,paused);
   await assert.rejects(setRow(1,3,["00032",records[1][1],48,9]), /failed \(403\)/);
@@ -142,17 +147,52 @@ try {
   await setRow(1,3,["00032",records[1][1],48,9]);
   assert.deepEqual(await stop(api),[0,null]);
   await start(encrypted,dest,true);
-  assert.deepEqual(await cells(users[0]),[]);
-  assert.equal((await cells(owner)).length,10);
-  assert.equal((await cells(users[1]))[2].value,48);
-  assert.equal((await call(owner,path+"/revisions")).length,4);
+  await verifyAfterRevocation();
   assert.deepEqual(await stop(api),[0,null]);
+  // Restore from an offline encrypted backup with the key stored separately.
+  await copyOffline(dest,backup);
+  if (previous) {
+    // A same-schema release comparison uses only a disposable copy. Do not
+    // expose the original directory or the restore fixture to the other build.
+    const cross = join(dir,"cross-build");
+    await copyOffline(backup,cross);
+    await start(previous,cross,true);
+    await verifyAfterRevocation();
+    await setRow(1,4,["00032",records[1][1],78,4]);
+    assert.deepEqual(await stop(api),[0,null]);
+    await start(encrypted,cross,true);
+    assert.deepEqual(await cells(users[0]),[]);
+    assert.deepEqual((await cells(users[1])).slice(0,4).map(c=>c.value),["00032",records[1][1],78,4]);
+    assert.equal((await call(owner,path+"/revisions")).length,5);
+    await assert.rejects(call(users[0],path+"/revisions/4"), /failed \(403\)/);
+    assert.deepEqual(await stop(api),[0,null]);
+    console.log("两个构建已互读加密快照，旧构建写入后新构建复核本人行、撤权及历史通过。");
+  }
+  await copyOffline(backup,restored);
+  const wrong = join(dir,"wrong.key");
+  await writeFile(wrong,randomBytes(64),{mode:0o600,flag:"wx"});
+  const addr = "127.0.0.1:" + await unusedPort();
+  await assert.rejects(async () => execFileSync(encrypted,[],{
+    env:{...env,OO_BIND:addr,OO_DATA_DIR:restored,OO_STORAGE_KEY_FILE:wrong},
+    stdio:"pipe", timeout:15000,
+  }), error => error.status === 1 && !error.signal);
+  await start(encrypted,restored,true);
+  await verifyGateway();
+  await verifyAfterRevocation();
+  await setRow(1,4,["00032",records[1][1],55,6]);
+  assert.equal((await cells(users[1]))[2].value,55);
+  assert.equal((await call(owner,path+"/revisions")).length,5);
+  assert.deepEqual(await stop(api),[0,null]);
+  await start(encrypted,dest,true);
+  await verifyAfterRevocation();
+  assert.deepEqual(await stop(api),[0,null]);
+  assert.deepEqual(await readFile(join(src,"open-office.db")),original);
   for (const file of await readdir(dest,{recursive:true,withFileTypes:true})) {
     if (!file.isFile()) continue;
     const data = await readFile(join(file.parentPath,file.name));
     for (const values of records) assert(!data.includes(Buffer.from(values[1])));
   }
-  console.log("测试通过：在线订阅期间停服，复制，权限和历史复核，撤权，继续填写，再次启动。");
+  console.log("测试通过。已验证停服迁移、写入前回退、名单撤权、离线备份、错误密钥拒绝和恢复后独立写入。");
 } finally {
   await Promise.all([stop(api),stop(issuer)]);
   await rm(dir,{recursive:true,force:true});

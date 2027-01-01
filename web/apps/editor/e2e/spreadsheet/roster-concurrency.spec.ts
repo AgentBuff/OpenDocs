@@ -55,11 +55,11 @@ test("六位指定编辑者在同一版本同时提交，各自只看到本行�
   }
 });
 
-test("24 个账号同时订阅权限，改派及收回名单均收到新版本，事件不含行号和其他人的账号", async ({request}, info) => {
+for (const count of [24, 48]) test(`${count} 个账号同时订阅权限，改派及收回名单均收到新版本，事件不含行号和其他人的账号`, async ({request}, info) => {
   test.skip(!process.env.SHEET_TEST_KEY, "需要独立的 Core 测试身份");
   const { id } = await (await request.post(root, { data: { kind: "spreadsheet", title: "名单变更通知" } })).json();
   const url = root + "/" + id;
-  const people = Array.from({length: 24}, (_,row) => ({row, userId:"roster-worker-"+row}));
+  const people = Array.from({length: count}, (_,row) => ({row, userId:"roster-worker-"+row}));
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(30000)]);
   const patch = async (version: number, assignments: typeof people) => {
@@ -108,7 +108,7 @@ test("24 个账号同时订阅权限，改派及收回名单均收到新版本�
       elapsed.push(Date.now()-start);
     }
     await info.attach("access-updates.json",{body:JSON.stringify({clients:people.length,allConfirmedMs:elapsed}),contentType:"application/json"});
-    console.log("24 clients confirmed access updates (ms)",elapsed);
+    console.log(count, "clients confirmed access updates (ms)",elapsed);
     expect((await (await request.get(url)).json()).version).toBe(1);
   } finally {
     stop.abort();

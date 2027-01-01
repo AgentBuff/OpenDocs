@@ -7,6 +7,14 @@
 //! silently downgrades a spreadsheet/presentation to a document.
 
 pub(crate) mod cloud_files;
+mod live_heads;
+mod output_access;
+pub(crate) use output_access::{OutputAccess, SourceAccess};
+mod sheet_snapshot;
+mod sheet_updates;
+pub(crate) use live_heads::Head as LiveHead;
+pub use live_heads::LiveHeads;
+pub(crate) use sheet_updates::Write as SheetWrite;
 mod media;
 mod whiteboard_exchange;
 
@@ -401,6 +409,7 @@ pub async fn create(
         .unwrap_or_else(|| default_title(request.kind).to_string());
     let source_key = format!("{id}/source.{}", source_extension(request.kind));
     let snapshot_key = document_support::artifact_snapshot_key(&id, 1);
+    let _guard = state.write_lock.lock().await?;
     let result = async {
         state.store.put(&source_key, &[]).await?;
         state.store.put(&snapshot_key, &snapshot).await?;
@@ -668,6 +677,7 @@ pub async fn import(
     let source_key = format!("{id}/source.{}", import_source_extension(&file_name, kind));
     let snapshot_key = document_support::artifact_snapshot_key(&id, 1);
     let mut staged_keys = vec![source_key.clone(), snapshot_key.clone()];
+    let _guard = state.write_lock.lock().await?;
     let result = async {
         state.store.put(&source_key, &bytes).await?;
         state.store.put(&snapshot_key, &snapshot).await?;
@@ -1178,6 +1188,8 @@ pub async fn upload_asset(
     if bytes.is_empty() {
         return Err(AppError::BadRequest("资产内容为空".into()));
     }
+    let _guard = state.write_lock.lock().await?;
+    authorize(&state, &user, &id, Role::Editor).await?;
     store_asset(
         &state,
         id,
@@ -1293,6 +1305,7 @@ pub async fn delete_asset(
     user: CurrentUser,
     Path((id, asset_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Editor).await?;
     let asset = db::get_artifact_asset(&state.pool, &id, &asset_id)
         .await?
@@ -1335,7 +1348,7 @@ pub async fn patch(
     Path(id): Path<String>,
     Json(request): Json<document_support::PatchRequest>,
 ) -> Result<Json<ArtifactMeta>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let mut meta = owned_meta(&state, &user, &id).await?;
     if let Some(title) = request.title {
         let title = title.trim();
@@ -1358,7 +1371,7 @@ pub async fn delete(
     user: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let meta = owned_meta(&state, &user, &id).await?;
     let keys = db::remove_owned_artifact(&state.pool, &meta)
         .await?
@@ -1377,10 +1390,11 @@ pub async fn delete(
 /// `GET /api/artifacts/{id}/snapshot`.
 pub async fn snapshot(
     State(state): State<AppState>,
+    axum::Extension(heads): axum::Extension<LiveHeads>,
     user: CurrentUser,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> Result<Json<SnapshotEnvelope>, AppError> {
+) -> Result<Response, AppError> {
     // Shared grid sessions must not rebase in-flight writes onto a snapshot
     // whose privacy layout differs from the one used by the editor.
     let expected = headers
@@ -1392,11 +1406,26 @@ pub async fn snapshot(
                 .ok_or_else(|| AppError::BadRequest("表格保护版本无效".into()))
         })
         .transpose()?;
-    let (_, artifact) = load_artifact_checked(&state, &user, &id, expected).await?;
-    Ok(Json(SnapshotEnvelope {
+    let (meta, blobs) = authorized_head(&state, &user, &id, Role::Viewer).await?;
+    let (artifact, offline_owner) = if meta.kind == ArtifactKind::Spreadsheet {
+        let (sheet, allow) =
+            sheet_snapshot::project(&state, &heads, &user, meta, blobs, expected).await?;
+        (sheet, Some(allow))
+    } else {
+        (read_head(&state, meta, blobs).await?.1, None)
+    };
+    let mut response = Json(SnapshotEnvelope {
         protocol_version: CURRENT_PROTOCOL_VERSION,
         artifact,
-    }))
+    })
+    .into_response();
+    if let Some(allow) = offline_owner {
+        response.headers_mut().insert(
+            "x-office-offline-copy",
+            HeaderValue::from_static(if allow { "owner" } else { "deny" }),
+        );
+    }
+    Ok(response)
 }
 
 /// `GET /api/artifacts/{id}/revisions`.
@@ -1432,7 +1461,7 @@ pub async fn set_revision_label(
     Path((id, version)): Path<(String, i64)>,
     Json(request): Json<RevisionLabelRequest>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Editor).await?;
     let name = request.name.as_deref().map(str::trim);
     if request.expected_label_version < 0
@@ -1473,7 +1502,7 @@ pub async fn copy_revision(
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<ArtifactMeta>), AppError> {
     let tx_id = crate::request_context::transaction_id(&headers)?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     if state.enforce_watermark {
         return Err(AppError::Forbidden);
     }
@@ -1505,6 +1534,7 @@ pub async fn history(
 /// `POST /api/artifacts/{id}/transactions`.
 pub async fn transactions(
     State(state): State<AppState>,
+    axum::Extension(heads): axum::Extension<LiveHeads>,
     user: CurrentUser,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -1531,14 +1561,20 @@ pub async fn transactions(
                 .await
         }
         ArtifactKind::Spreadsheet => {
-            crate::spreadsheet_support::submit_transaction(
-                State(state),
+            let mut write = heads.sheet_updates(&meta).begin();
+            let response = crate::spreadsheet_support::submit_queued(
+                state,
                 user,
-                Path(id),
+                id,
                 headers,
                 body,
+                Some(&write),
             )
-            .await
+            .await?;
+            if response.result.revision > meta.version as u64 {
+                write.revision = response.result.revision;
+            }
+            Ok(response)
         }
         ArtifactKind::Whiteboard => {
             crate::whiteboard_support::submit_transaction(
@@ -1560,6 +1596,15 @@ pub(crate) async fn registered_bytes(
     key: &str,
     kind: &str,
 ) -> Result<Vec<u8>, AppError> {
+    Ok(verified_object(state, id, key, kind).await?.0)
+}
+
+async fn verified_object(
+    state: &AppState,
+    id: &str,
+    key: &str,
+    kind: &str,
+) -> Result<(Vec<u8>, String), AppError> {
     let integrity = db::get_blob_integrity(&state.pool, key)
         .await?
         .filter(|v| {
@@ -1573,7 +1618,7 @@ pub(crate) async fn registered_bytes(
     if bytes.len() as i64 != integrity.size {
         return Err(AppError::Internal("文件大小不一致".into()));
     }
-    Ok(bytes)
+    Ok((bytes, integrity.checksum))
 }
 
 pub(crate) async fn pdf_bytes(state: &AppState, id: &str, key: &str) -> Result<Vec<u8>, AppError> {
@@ -1607,7 +1652,7 @@ pub async fn source(
         registered_bytes(&state, &id, &blobs.source_key, "source").await?
     };
     // Reading and hashing the upload can overlap a permission change.
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let current = authorize(&state, &user, &id, Role::Viewer).await?;
     crate::artifact_security::require_copy(&state, &user, &current).await?;
     crate::spreadsheet_protection::require_full_view(&state, &user, &current).await?;
@@ -1652,16 +1697,8 @@ pub async fn export(
     Path((id, format)): Path<(String, String)>,
     Query(query): Query<ArtifactExportQuery>,
 ) -> Result<Response, AppError> {
-    let (meta, artifact) = if let Some(version) = query.version {
-        let meta = authorize(&state, &user, &id, Role::Editor).await?;
-        let snapshot = document_support::load_snapshot(&state, &user, &id, version).await?;
-        if snapshot.artifact.payload.kind() != meta.kind {
-            return Err(AppError::Internal("历史版本类型与当前文件不一致".into()));
-        }
-        (meta, snapshot.artifact)
-    } else {
-        load_artifact(&state, &user, &id).await?
-    };
+    let (meta, artifact, mut access) =
+        OutputAccess::load(&state, &user, &id, query.version).await?;
     crate::artifact_security::require_copy(&state, &user, &meta).await?;
     let include_comments = query.include_comments.unwrap_or(false);
     if include_comments {
@@ -1783,7 +1820,14 @@ pub async fn export(
             },
             ArtifactPayload::Spreadsheet(model) => {
                 let linked = if values_only || matches!(format.as_str(), "tsv" | "csv" | "html") {
-                    crate::spreadsheet_imports::linked_grid(&state, &user, &meta, model).await?
+                    crate::spreadsheet_imports::linked_grid(
+                        &state,
+                        &user,
+                        &meta,
+                        model,
+                        &mut access,
+                    )
+                    .await?
                 } else {
                     None
                 };
@@ -1819,17 +1863,24 @@ pub async fn export(
                                 },
                             );
                         }
-                        let workbook = if values_only {
+                        let (workbook, arrays) = if values_only {
                             let grid = linked.unwrap_or_else(|| {
                                 oo_spreadsheet::imports::ImportPlan::default()
                                     .finish(model.clone(), |_, _| true)
                             });
-                            std::borrow::Cow::Owned(
-                                grid.export_values().map_err(AppError::BadRequest)?,
+                            let flat = grid.export_values().map_err(AppError::BadRequest)?;
+                            (
+                                std::borrow::Cow::Owned(flat),
+                                std::collections::BTreeMap::new(),
                             )
                         } else {
-                            oo_spreadsheet::export::with_formula_caches(model)
-                                .map_err(AppError::BadRequest)?
+                            let policy = &access.policy;
+                            let export =
+                                oo_spreadsheet::export::editable_xlsx(model, |sheet, area| {
+                                    policy.can_view_range(sheet, area)
+                                })
+                                .map_err(AppError::BadRequest)?;
+                            (export.workbook, export.arrays)
                         };
                         let notes = if include_comments {
                             crate::review::xlsx::export(&state, &user, &id, artifact.revision)
@@ -1837,12 +1888,20 @@ pub async fn export(
                         } else {
                             Vec::new()
                         };
-                        let arrays = oo_spreadsheet::dynamic_array_ranges(&workbook);
-                        let filtered = oo_spreadsheet::export::filtered_rows(&workbook);
-                        oo_xlsx::write_xlsx_with_projection(&workbook, &assets, &notes, &arrays, &filtered)
-                            .map_err(|error| {
-                                AppError::UnsupportedCapability(format!("XLSX 导出失败：{error}"))
-                            })?
+                        // Editable XLSX contains temporary follower values. They
+                        // would obstruct their own array if evaluated again.
+                        let source = if values_only {
+                            workbook.as_ref()
+                        } else {
+                            model
+                        };
+                        let filtered = oo_spreadsheet::export::filtered_rows(source);
+                        oo_xlsx::write_xlsx_with_projection(
+                            &workbook, &assets, &notes, &arrays, &filtered,
+                        )
+                        .map_err(|error| {
+                            AppError::UnsupportedCapability(format!("XLSX 导出失败：{error}"))
+                        })?
                     }
                     "csv" | "tsv" | "html" if linked.is_some() => linked
                         .unwrap()
@@ -1975,17 +2034,23 @@ pub async fn export(
             },
         }
     };
+    let bytes = if let Some(stamp) = &stamp {
+        crate::watermarked_export::generate(bytes, &format, stamp).await?
+    } else {
+        bytes
+    };
+    let min = if include_comments {
+        Role::Owner
+    } else if query.version.is_some() {
+        Role::Editor
+    } else {
+        Role::Viewer
+    };
+    let guard = state.write_lock.lock().await?;
+    let current = access
+        .verify(&guard, &state, &user, &meta, min, true)
+        .await?;
     if let Some(stamp) = stamp {
-        let pdf = crate::watermarked_export::generate(bytes, &format, &stamp).await?;
-        // The source revision, export policy and actor may change while rendering.
-        let _guard = state.write_lock.lock().await;
-        let min = if query.version.is_some() {
-            Role::Editor
-        } else {
-            Role::Viewer
-        };
-        let current = authorize(&state, &user, &id, min).await?;
-        crate::artifact_security::require_copy(&state, &user, &current).await?;
         crate::spreadsheet_protection::require_full_view(&state, &user, &current).await?;
         if current.version != meta.version
             || crate::watermarked_export::label(&state, &user, &current).await? != stamp
@@ -2002,7 +2067,7 @@ pub async fn export(
                     document_support::download_content_disposition(&name, "pdf"),
                 ),
             ],
-            pdf,
+            bytes,
         )
             .into_response());
     }
@@ -2108,7 +2173,7 @@ pub(crate) async fn owned_meta(
 
 /// 委派角色层级。owner 即 `artifacts.owner_id`，editor/viewer 来自
 /// 单文件、组织和共享空间授权的合并视图；owner 拥有全部能力，不需要出现在表里。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
     Viewer,
@@ -2228,7 +2293,7 @@ pub async fn list_collaborators(
     Path(id): Path<String>,
 ) -> Result<Json<db::CollaboratorList>, AppError> {
     authorize(&state, &user, &id, Role::Editor).await?;
-    let collaborators = db::list_collaborators(&state.pool, &id).await?;
+    let collaborators = db::visible_collaborators(&state.pool, &id, Some(&user.id)).await?;
     Ok(Json(db::CollaboratorList { collaborators }))
 }
 
@@ -2244,7 +2309,7 @@ pub async fn upsert_collaborator(
         .oidc
         .require_recipient(&headers, &user, &target_user)
         .await?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let meta = authorize(&state, &user, &id, Role::Owner).await?;
     if target_user == meta.owner_id
         || target_user.trim() != target_user
@@ -2274,7 +2339,7 @@ pub async fn delete_collaborator(
     user: CurrentUser,
     Path((id, target_user)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let meta = authorize(&state, &user, &id, Role::Owner).await?;
     if meta.kind == ArtifactKind::Spreadsheet {
         crate::spreadsheet_protection::revoke(&state, &id, &target_user, true).await?;
@@ -2288,25 +2353,7 @@ pub(crate) async fn load_artifact(
     user: &CurrentUser,
     id: &str,
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
-    load_artifact_checked(state, user, id, None).await
-}
-
-async fn load_artifact_checked(
-    state: &AppState,
-    user: &CurrentUser,
-    id: &str,
-    expected_protection: Option<i64>,
-) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
-    let (meta, mut artifact) = load_canonical_artifact(state, user, id).await?;
-    if let ArtifactPayload::Spreadsheet(model) = &mut artifact.payload {
-        let policy = crate::spreadsheet_protection::restrictions(state, user, &meta).await?;
-        if expected_protection
-            .is_some_and(|version| policy.access_scope().map(|scope| scope.0) != Some(version))
-        {
-            return Err(AppError::VersionConflict);
-        }
-        policy.include_merges(model).mask(model);
-    }
+    let (meta, artifact, _) = OutputAccess::load(state, user, id, None).await?;
     Ok((meta, artifact))
 }
 
@@ -2315,13 +2362,22 @@ pub(crate) async fn load_canonical_artifact(
     user: &CurrentUser,
     id: &str,
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
-    // 读路径（snapshot/events/export/source 与事务装载前的元数据检查）降至
-    // viewer+；写与管理面在各自入口再收紧到 editor/owner。
+    let (meta, blobs) = authorized_head(state, user, id, Role::Viewer).await?;
+    read_head(state, meta, blobs).await
+}
+
+/// Check the requested role on exactly the head that provides the snapshot key.
+pub(crate) async fn authorized_head(
+    state: &AppState,
+    user: &CurrentUser,
+    id: &str,
+    role: Role,
+) -> Result<(ArtifactMeta, db::ArtifactBlobKeys), AppError> {
     let (meta, blobs) = db::get_artifact_head(&state.pool, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("Artifact {id} 不存在")))?;
-    authorize_meta(state, user, &meta, Role::Viewer).await?;
-    read_head(state, meta, blobs).await
+    authorize_meta(state, user, &meta, role).await?;
+    Ok((meta, blobs))
 }
 
 /// Only call after authorization, including the restricted collection endpoint.
@@ -2332,12 +2388,28 @@ pub(crate) async fn read_head(
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
     let id = meta.id.as_str();
     let bytes = registered_bytes(state, id, &blobs.snapshot_key, "snapshot").await?;
-    let artifact: ArtifactEnvelope = serde_json::from_slice(&bytes)
+    let artifact = decode_head(&meta, &bytes)?;
+    Ok((meta, artifact))
+}
+
+fn decode_head(meta: &ArtifactMeta, bytes: &[u8]) -> Result<ArtifactEnvelope, AppError> {
+    check_head(meta, decode_envelope(bytes)?)
+}
+
+fn decode_envelope(bytes: &[u8]) -> Result<ArtifactEnvelope, AppError> {
+    let artifact: ArtifactEnvelope = serde_json::from_slice(bytes)
         .map_err(|error| AppError::Internal(format!("已保存的 Artifact JSON 无效：{error}")))?;
     artifact
         .validate()
         .map_err(|error| AppError::Internal(format!("已保存的 Artifact 无效：{error}")))?;
-    if artifact.artifact_id != id || artifact.kind != meta.kind {
+    Ok(artifact)
+}
+
+fn check_head(
+    meta: &ArtifactMeta,
+    artifact: ArtifactEnvelope,
+) -> Result<ArtifactEnvelope, AppError> {
+    if artifact.artifact_id != meta.id || artifact.kind != meta.kind {
         return Err(AppError::Internal(
             "Artifact id 或 kind 与元数据不一致".into(),
         ));
@@ -2345,7 +2417,7 @@ pub(crate) async fn read_head(
     if artifact.revision != u64::try_from(meta.version).unwrap_or_default() {
         return Err(AppError::Internal("Artifact 与元数据版本不一致".into()));
     }
-    Ok((meta, artifact))
+    Ok(artifact)
 }
 
 fn empty_payload(kind: ArtifactKind) -> ArtifactPayload {

@@ -45,7 +45,11 @@ pub(crate) fn static_value(value: CalculatedValue) -> Option<Value> {
 /// filter as SUBTOTAL and never persist user-specific import visibility.
 pub fn filtered_rows(model: &SpreadsheetModel) -> BTreeMap<String, Vec<[u32; 2]>> {
     let active = |sheet: &&SheetModel| {
-        sheet.metadata.auto_filter.as_ref().is_some_and(|f| !f.columns.is_empty())
+        sheet
+            .metadata
+            .auto_filter
+            .as_ref()
+            .is_some_and(|f| !f.columns.is_empty())
     };
     let mut sheets = model.sheets.iter().filter(active).peekable();
     if sheets.peek().is_none() || crate::imports::ImportPlan::scan(model).has_imports() {
@@ -56,36 +60,72 @@ pub fn filtered_rows(model: &SpreadsheetModel) -> BTreeMap<String, Vec<[u32; 2]>
         return BTreeMap::new();
     };
     calc.context = context.as_ref();
-    sheets.map(|s| (s.id.clone(), calc.filtered_rows_for_sheet(&s.id))).collect()
+    sheets
+        .map(|s| (s.id.clone(), calc.filtered_rows_for_sheet(&s.id)))
+        .collect()
 }
 
 /// Refresh local formula caches for readers that never run a calculation
 /// engine. Do not embed request-specific results in an editable file. A local
 /// formula can depend on an implicit spill position, so omit *all* caches in
 /// linked workbooks. The values-only action explicitly freezes those results.
+/// The returned copy includes virtual followers for serialization only. Derive
+/// array extents and filter visibility from the original, never from this copy.
 pub fn with_formula_caches(
     model: &SpreadsheetModel,
 ) -> Result<std::borrow::Cow<'_, SpreadsheetModel>, String> {
-    let targets = formula_addresses(model);
+    Ok(editable_xlsx(model, |_, _| true)?.workbook)
+}
+
+/// The XLSX writer must receive cache values and extents from the same
+/// authorization-aware layout. Virtual followers are never canonical cells.
+pub struct EditableXlsx<'a> {
+    pub workbook: std::borrow::Cow<'a, SpreadsheetModel>,
+    pub arrays: BTreeMap<CellAddress, oo_schema::GridRange>,
+}
+
+pub fn editable_xlsx(
+    model: &SpreadsheetModel,
+    visible: impl Fn(&str, oo_schema::GridRange) -> bool,
+) -> Result<EditableXlsx<'_>, String> {
+    let mut targets = formula_addresses(model);
     if targets.is_empty() {
-        return Ok(std::borrow::Cow::Borrowed(model));
+        return Ok(EditableXlsx {
+            workbook: std::borrow::Cow::Borrowed(model),
+            arrays: BTreeMap::new(),
+        });
     }
     let linked = crate::imports::ImportPlan::scan(model).has_imports();
+    let mut copy = model.clone();
+    let context = if linked {
+        None
+    } else {
+        crate::calculation::spill::local_visible(model, visible)
+    };
+    if let Some(ctx) = &context {
+        targets.extend(ctx.derived_cells().cloned());
+        ctx.place_array_cells(&mut copy);
+    }
     let mut values = if linked {
         BTreeMap::new()
     } else {
-        crate::calculation::calculate_targets_with_errors(model, &targets)
+        crate::calculation::calculate_targets_using(model, &targets, context.as_ref())
             .map_err(|e| e.to_string())?
             .values
     };
-    let mut copy = model.clone();
     for sheet in &mut copy.sheets {
-        for cell in sheet.cells.iter_mut().filter(|cell| cell.formula.is_some()) {
+        for cell in &mut sheet.cells {
+            if cell.formula.is_none() && context.is_none() {
+                continue;
+            }
             let address = CellAddress {
                 sheet_id: sheet.id.clone(),
                 row: cell.row,
                 column: cell.column,
             };
+            if cell.formula.is_none() && !values.contains_key(&address) {
+                continue;
+            }
             cell.value = match values.remove(&address) {
                 None | Some(CalculatedValue::Error { .. }) => None,
                 Some(CalculatedValue::Number(n)) if !n.is_finite() => None,
@@ -93,7 +133,10 @@ pub fn with_formula_caches(
             };
         }
     }
-    Ok(std::borrow::Cow::Owned(copy))
+    Ok(EditableXlsx {
+        workbook: std::borrow::Cow::Owned(copy),
+        arrays: crate::calculation::spill::ranges_for_context(model, context.as_ref()),
+    })
 }
 
 fn sheet_by_id_or_first<'a>(
@@ -508,6 +551,55 @@ mod tests {
     use super::*;
     use oo_schema::CellModel;
     use serde_json::json;
+
+    #[test]
+    fn array_caches_are_export_only_typed_and_omitted_for_linked_books() {
+        let mut model: SpreadsheetModel = serde_json::from_value(json!({
+            "sheets":[{"id":"a","name":"订单","cells":[
+                {"row":0,"column":0,"formula":"=SEQUENCE(2,2,100,5)"},
+                {"row":0,"column":2,"value":"文本"},
+                {"row":0,"column":3,"formula":"=TRANSPOSE(C1:C2)"},
+                {"row":1,"column":1,"style":{"numberFormat":"0.00"}},
+                {"row":1,"column":2,"value":true}
+            ]}]
+        }))
+        .unwrap();
+        let copy = with_formula_caches(&model).unwrap();
+        let cells = &copy.sheets[0].cells;
+        let values: Vec<_> = cells
+            .iter()
+            .map(|cell| cell.value.clone().unwrap())
+            .collect();
+        assert_eq!(
+            json!(values),
+            json!([100, 105, "文本", "文本", true, 110, 115, true])
+        );
+        assert_eq!(
+            cells[6].style.as_ref().unwrap().number_format.as_deref(),
+            Some("0.00")
+        );
+        let denied = editable_xlsx(&model, |_, area| area.start_column != 0).unwrap();
+        let masked = &denied.workbook.sheets[0].cells;
+        assert!(masked[0].value.is_none());
+        assert!(!masked.iter().any(|c| c.row == 0 && c.column == 1));
+        assert_eq!(denied.arrays.values().next().unwrap().end_column, 0);
+        assert_eq!(cells.iter().filter(|c| c.formula.is_some()).count(), 2);
+        assert_eq!(model.sheets[0].cells.len(), 5);
+        assert!(model.sheets[0].cells[3].value.is_none());
+        model.sheets[0].cells.push(CellModel {
+            row: 3,
+            column: 0,
+            formula: Some(r#"=IMPORTRANGE("src","A1")"#.into()),
+            ..Default::default()
+        });
+        let linked = with_formula_caches(&model).unwrap();
+        assert_eq!(linked.sheets[0].cells.len(), 6);
+        assert!(linked.sheets[0]
+            .cells
+            .iter()
+            .filter(|cell| cell.formula.is_some())
+            .all(|cell| cell.value.is_none()));
+    }
 
     #[test]
     fn exports_csv_tsv_and_html_with_calculated_formula_values() {

@@ -10,7 +10,8 @@ async fn saving_a_view_waits_for_an_unrelated_writer_before_reading_names() {
     let app = TestApp::with_database(true).await;
     let file = create(&app, "spreadsheet").await;
     let url = format!("{file}/spreadsheet-filter-views?sheetId=sheet-1");
-    let new = json!({"expectedRevision":1,"action":{"type":"create","name":"当前条件","spec":spec()}});
+    let new =
+        json!({"expectedRevision":1,"action":{"type":"create","name":"当前条件","spec":spec()}});
     let other = app.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let release = async {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -251,8 +252,22 @@ async fn saved_filter_views_support_condition_and_color_predicates_and_outline_c
     let (status, committed) = app.json(req).await;
     assert_eq!(status, StatusCode::OK, "响应：{committed}");
     assert_eq!(committed["revision"], 2);
-    let snap = call(&app, "alice", "GET", &format!("{file}/snapshot"), Value::Null, 200).await;
+    let snap = call(
+        &app,
+        "alice",
+        "GET",
+        &format!("{file}/snapshot"),
+        Value::Null,
+        200,
+    )
+    .await;
     let meta = &snap["artifact"]["payload"]["data"]["sheets"][0]["metadata"];
-    assert_eq!(meta["rowGroups"], json!([{"start": 1, "end": 5, "collapsed": true}]));
-    assert_eq!(meta["columnGroups"], json!([{"start": 1, "end": 3, "collapsed": true}]));
+    assert_eq!(
+        meta["rowGroups"],
+        json!([{"start": 1, "end": 5, "collapsed": true}])
+    );
+    assert_eq!(
+        meta["columnGroups"],
+        json!([{"start": 1, "end": 3, "collapsed": true}])
+    );
 }

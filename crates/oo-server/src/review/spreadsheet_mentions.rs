@@ -39,7 +39,7 @@ pub async fn candidates(
         return Err(AppError::Forbidden);
     }
     let members = state.oidc.active_members(&headers, &user).await?;
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let (meta, artifact) = load_canonical_artifact(&state, &user, &id).await?;
     let ArtifactPayload::Spreadsheet(model) = artifact.payload else {
         return Err(AppError::Forbidden);
@@ -78,8 +78,9 @@ async fn eligible(
         return Err(AppError::Forbidden);
     }
     let role = effective_role(state, user, meta).await?;
-    // Owners can search effective team grants. Editors already have access to
-    // the direct collaborator list. Readers do not gain a directory endpoint.
+    // Match the sharing panel even on a public column of a private workbook.
+    // The owner remains reachable without disclosing the other respondents.
+    let include_direct = role == Role::Editor && !policy.has_private();
     let rows=sqlx::query_as::<_,Person>(
         "WITH allowed(uid) AS (
            SELECT owner_id FROM artifacts WHERE id=?1
@@ -91,7 +92,7 @@ async fn eligible(
          FROM allowed a LEFT JOIN organization_directory d ON d.user_id=a.uid
            AND d.organization_id=(SELECT organization_id FROM organization_directory WHERE user_id=?2)
          WHERE a.uid<>?2 ORDER BY name,id")
-        .bind(&meta.id).bind(&user.id).bind(role==Role::Owner).bind(role==Role::Editor)
+        .bind(&meta.id).bind(&user.id).bind(role==Role::Owner).bind(include_direct)
         .fetch_all(&state.pool).await?;
     let active = members.map(|items| {
         items

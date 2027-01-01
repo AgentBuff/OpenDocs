@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { expect, test, type Page } from "@playwright/test";
 import { createDocumentFixture, deleteFixture, openDocument, readArtifactRevision } from "../support/fixtures.js";
 import { checkedControl, checkedGuard } from "../support/toolbarChecks.js";
@@ -9,11 +10,10 @@ async function showWatermark(page: Page) {
 }
 
 test("协作者修改水印时保留本地草稿，阻止过期应用和清除，重开显示最新水印", async ({ page, browser, request }, info) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const file = await createDocumentFixture(request, "双端水印核对");
   const id = file.artifactId;
-  const writer = "writer-" + crypto.randomUUID();
-  const other = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": writer } });
+  const writer = await fixtureMember("writer-" + crypto.randomUUID());
+  const other = await browser.newPage(actorSession(actorHeaders(writer)));
   try {
     const base = "http://127.0.0.1:8788/api/artifacts/" + id;
     expect((await request.put(base + "/collaborators/" + writer, { data: { role: "editor" } })).ok()).toBe(true);

@@ -54,7 +54,7 @@ pub(crate) async fn export(
     id: &str,
     revision: u64,
 ) -> Result<Vec<XlsxNote>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(state, user, id, Role::Owner).await?;
     // Reuse the review projection so private cells and invalid anchors never
     // leak through a second, unfiltered query.

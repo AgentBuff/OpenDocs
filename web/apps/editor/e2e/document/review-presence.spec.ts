@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 
 import {
@@ -47,6 +48,10 @@ test.describe("Document review and presence", () => {
   });
 
   test("persists mentions, accepts a semantic suggestion and renders remote selection", async ({ page, request }) => {
+    const reviewer = await fixtureMember("reviewer");
+    const grant = await request.put(`http://127.0.0.1:8788/api/artifacts/${fixture.artifactId}/collaborators/${reviewer}`,
+      { data: { role: "editor" } });
+    expect(grant.status()).toBe(204);
     await openDocument(page, fixture.artifactId);
     const editor = page.locator('.block-row__content[contenteditable="true"]').first();
     await editor.fill("A中🙂Z");
@@ -74,7 +79,7 @@ test.describe("Document review and presence", () => {
     const blockId = current.artifact.payload.data.root[0]!;
     const presenceResponse = await request.put(
       `http://127.0.0.1:8788/api/artifacts/${fixture.artifactId}/presence/remote-test`,
-      { data: {
+      { headers: actorHeaders(reviewer), data: {
         revision: current.artifact.revision,
         blockId,
         selectedNodeIds: [],
@@ -82,7 +87,7 @@ test.describe("Document review and presence", () => {
       } },
     );
     expect(presenceResponse.status()).toBe(204);
-    await expect(page.locator(`[data-block-id="${blockId}"]`)).toHaveAttribute("data-remote-presence", "开发用户", { timeout: 5_000 });
+    await expect(page.locator(`[data-block-id="${blockId}"]`)).toHaveAttribute("data-remote-presence", reviewer, { timeout: 5_000 });
 
     await page.reload();
     await page.getByRole("button", { name: "审阅" }).click();
@@ -91,10 +96,9 @@ test.describe("Document review and presence", () => {
   });
 
   test("格式修订同步到另一位成员的审阅栏，接受后双方正文同步，拒绝保持原版本", async ({ page, browser, request }) => {
-    test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
     const id = fixture.artifactId;
     const url = "http://127.0.0.1:8788/api/artifacts/" + id;
-    const writer = "writer-" + crypto.randomUUID();
+    const writer = await fixtureMember("writer-" + crypto.randomUUID());
     await openDocument(page, id);
     const original = page.locator(".block-row__content").first();
     await original.fill("一起审阅");
@@ -102,7 +106,7 @@ test.describe("Document review and presence", () => {
     const before = await snapshot(request, id);
     const share = await request.put(url + "/collaborators/" + writer, { data: { role: "editor" } });
     expect(share.ok()).toBeTruthy();
-    const other = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": writer } });
+    const other = await browser.newPage(actorSession(actorHeaders(writer)));
     try {
       await openDocument(other, id);
       const remote = other.locator(".block-row__content").first();

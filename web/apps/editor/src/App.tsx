@@ -1,4 +1,5 @@
-import { ownerStamp } from "./auth/offlineOwner.js";
+import { accountStorage } from "./auth/accountStorage.js";
+import { offlineMarker, offlineOwnerKey, ownerStamp } from "./auth/offlineOwner.js";
 import { useOptionalAuth } from "./auth/index.js";
 import { prefixOfficeApiUrl } from "./runtime/officeBase.js";
 import { directoryExpired, isDirectoryExpiry } from "./runtime/directoryAccess.js";
@@ -108,11 +109,12 @@ function ArtifactViewer({
   useEffect(() => {
     if (checkSharedAccess) return;
     let active = true, sequence = 0;
-    const offlineKey = "oo.offlineOwner." + view.id;
+    const storage = accountStorage();
     const recheck = (generation: number) => {
       const token = ++sequence;
+      const previousMarker = offlineMarker(view.id);
       return api.documentAccess(view.id).then(async value => {
-        if (!active || sequence !== token) return;
+        if (!active || sequence !== token || storage !== accountStorage()) return;
         if (value.role !== "owner") setCheckSharedAccess(true);
         else {
           if (directoryExpired() && !view.kind) {
@@ -123,28 +125,27 @@ function ArtifactViewer({
         }
         setPolicy(value.enforcedWatermark ? value : null);
         try {
-          if (value.enforcedWatermark || value.role !== "owner") localStorage.removeItem(offlineKey);
-          else {
+          if (value.kind !== "spreadsheet" && !value.enforcedWatermark && value.role === "owner") {
             const stamp = await ownerStamp(view.id);
-            if (stamp && active && sequence === token) localStorage.setItem(offlineKey, stamp);
+            if (stamp && active && sequence === token && storage === accountStorage()
+              && offlineMarker(view.id) === previousMarker) localStorage.setItem(offlineOwnerKey(view.id), stamp);
           }
         } catch { /* Storage can be unavailable in private windows. */ }
       }).catch(async reason => {
-        if (!active || sequence !== token) return;
+        if (!active || sequence !== token || storage !== accountStorage()) return;
         // Only reopen a known ordinary owner draft on a network failure.
         // Invalid responses and server errors must never disable watermarks.
         let offline = false;
         try {
-          if (reason instanceof ApiRequestError && ([401,403,404].includes(reason.status) || isDirectoryExpiry(reason))) localStorage.removeItem(offlineKey);
           const stamp = reason instanceof TypeError && await ownerStamp(view.id);
-          if (stamp && localStorage.getItem(offlineKey) === stamp) {
+          if (stamp && offlineMarker(view.id) === stamp) {
             // Chromium can report navigator.onLine=true during an offline reload.
             // A reachable server with a broken /access route must still deny entry.
             offline = await fetch(prefixOfficeApiUrl("/api/health"), {cache:"no-store",signal:AbortSignal.timeout(3000)})
-              .then(() => false, error => error instanceof TypeError);
+              .then(() => false, error => error instanceof TypeError && offlineMarker(view.id) === stamp);
           }
         } catch { /* No storage. */ }
-        if (!active || sequence !== token) return;
+        if (!active || sequence !== token || storage !== accountStorage()) return;
         if (offline) setPolicy(previous => previous ?? null);
         else setFailedCheck(true);
         if (!(reason instanceof ApiRequestError)) return;

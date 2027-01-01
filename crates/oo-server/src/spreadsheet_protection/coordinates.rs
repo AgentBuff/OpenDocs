@@ -252,7 +252,12 @@ impl CoordinatePlan {
     pub(crate) fn map_filters<'a>(
         sheet: &str,
         changes: Vec<(i64, String)>,
-        views: impl Iterator<Item = (i64, &'a mut Option<crate::spreadsheet_filter_views::PersonalSpec>)>,
+        views: impl Iterator<
+            Item = (
+                i64,
+                &'a mut Option<crate::spreadsheet_filter_views::PersonalSpec>,
+            ),
+        >,
     ) -> Result<(), AppError> {
         let mut history = Vec::new();
         for (version, raw) in changes {
@@ -287,15 +292,19 @@ impl CoordinatePlan {
                 let header = spec.range.start_row;
                 if edit.apply(&mut spec.range).is_err()
                     || (!edit.rows
-                        && spec.columns.iter_mut().map(|c| &mut c.column)
-                            .chain(spec.sort.iter_mut().flat_map(|sort| sort.columns_mut())).any(|column| {
-                            let mut anchor = point(header, *column);
-                            if edit.apply(&mut anchor).is_err() {
-                                return true;
-                            }
-                            *column = anchor.start_column;
-                            false
-                        }))
+                        && spec
+                            .columns
+                            .iter_mut()
+                            .map(|c| &mut c.column)
+                            .chain(spec.sort.iter_mut().flat_map(|sort| sort.columns_mut()))
+                            .any(|column| {
+                                let mut anchor = point(header, *column);
+                                if edit.apply(&mut anchor).is_err() {
+                                    return true;
+                                }
+                                *column = anchor.start_column;
+                                false
+                            }))
                 {
                     *view = None;
                     break;

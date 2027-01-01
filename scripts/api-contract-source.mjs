@@ -35,6 +35,11 @@ const ifMatch = {
   description: "Quoted snapshot revision; must equal baseRevision.",
   schema: { type: "string", pattern: '^\\"[0-9]+\\"$' },
 };
+const transactionMatch = {
+  ...ifMatch,
+  description: "Quoted baseRevision. Only for local spreadsheet single-value writes with advertised cellWriteMode ss-cell-v1, a quoted ss-cell-v1:<protectionVersion>:<baseRevision> also permits verified independent changes. The revision must match the request body.",
+  schema: { type: "string", pattern: '^"([0-9]+|ss-cell-v1:(0|[1-9][0-9]*):[1-9][0-9]*)"$' },
+};
 const transactionId = {
   name: "x-transaction-id",
   in: "header",
@@ -488,7 +493,7 @@ export function buildOpenApi() {
     },
     "/api/artifacts/{id}/transactions": {
       parameters: [artifactId],
-      post: { operationId: "submitTransaction", parameters: [ifMatch, transactionId], requestBody: jsonBody("ArtifactCommandEnvelope"), responses: { "200": commitResponse, "409": errorResponse, "501": errorResponse } },
+      post: { operationId: "submitTransaction", parameters: [transactionMatch, transactionId], requestBody: jsonBody("ArtifactCommandEnvelope"), responses: { "200": commitResponse, "400": errorResponse, "403": errorResponse, "409": errorResponse, "501": errorResponse } },
     },
     "/api/artifacts/{id}/outline": {
       parameters: [artifactId],

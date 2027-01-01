@@ -787,6 +787,36 @@ button.ss-grid__link { background: transparent; border: none; padding: 0; cursor
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
+.ss-grid__reference [data-ref-grip] {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+}
+/* Read-only formula bars and inactive drafts keep passive highlights. */
+.ss:not(:has(:is(.ss-grid__editor, .ss__formula-input):focus:read-write)) .ss-grid__reference [data-ref-grip] {
+  display: none;
+}
+.ss-grid__reference [data-ref-grip="top"],
+.ss-grid__reference [data-ref-grip="bottom"] { left: 0; right: 0; height: 6px; }
+.ss-grid__reference [data-ref-grip="left"],
+.ss-grid__reference [data-ref-grip="right"] { top: 0; bottom: 0; width: 6px; }
+.ss-grid__reference [data-ref-grip="top"] { top: -2px; }
+.ss-grid__reference [data-ref-grip="bottom"] { bottom: -2px; }
+.ss-grid__reference [data-ref-grip="left"] { left: -2px; }
+.ss-grid__reference [data-ref-grip="right"] { right: -2px; }
+.ss-grid__reference :is([data-ref-grip^="n"], [data-ref-grip^="s"]) {
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--oo-color-paper, white);
+}
+.ss-grid__reference [data-ref-grip="nw"] { left: -2px; top: -2px; cursor: nwse-resize; }
+.ss-grid__reference [data-ref-grip="ne"] { right: -2px; top: -2px; cursor: nesw-resize; }
+.ss-grid__reference [data-ref-grip="se"] { right: -2px; bottom: -2px; cursor: nwse-resize; }
+.ss-grid__reference [data-ref-grip="sw"] { left: -2px; bottom: -2px; cursor: nesw-resize; }
+
 .ss-grid__append {
   position: absolute;
   display: flex;

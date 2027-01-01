@@ -270,6 +270,12 @@ pub async fn connect_online(url: &str, journal: &str) -> Result<SqlitePool, sqlx
 }
 
 async fn connect_pool(options: SqliteConnectOptions) -> Result<SqlitePool, sqlx::Error> {
+    let pool = open_pool(options).await?;
+    migrate(&pool).await?;
+    Ok(pool)
+}
+
+pub(crate) async fn open_pool(options: SqliteConnectOptions) -> Result<SqlitePool, sqlx::Error> {
     use sqlx::ConnectOptions;
     let options = options.create_if_missing(true).foreign_keys(true);
     let key = crate::storage_cipher::database_key()?;
@@ -298,7 +304,6 @@ async fn connect_pool(options: SqliteConnectOptions) -> Result<SqlitePool, sqlx:
             return Err(sqlx::Error::Configuration("SQLCipher 不可用".into()));
         }
     }
-    migrate(&pool).await?;
     Ok(pool)
 }
 
@@ -2773,11 +2778,26 @@ pub async fn list_collaborators(
     pool: &SqlitePool,
     artifact_id: &str,
 ) -> Result<Vec<Collaborator>, sqlx::Error> {
+    // Internal roster validation must see all directly granted members.
+    visible_collaborators(pool, artifact_id, None).await
+}
+
+/// Apply privacy in the same database read that selects the list. A private
+/// sheet editor may see their own direct grant but not enumerate respondents.
+pub(crate) async fn visible_collaborators(
+    pool: &SqlitePool,
+    artifact_id: &str,
+    requester: Option<&str>,
+) -> Result<Vec<Collaborator>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT user_id, role, created_at FROM artifact_collaborators \
-         WHERE artifact_id = ? ORDER BY created_at, user_id",
+        "SELECT user_id, role, created_at FROM artifact_collaborators
+         WHERE artifact_id=?1 AND (?2 IS NULL OR user_id=?2 OR NOT EXISTS (
+            SELECT 1 FROM spreadsheet_protections p JOIN artifacts a ON a.id=p.artifact_id
+            WHERE p.artifact_id=?1 AND a.owner_id<>?2 AND p.privacy_json!='[]'
+         )) ORDER BY created_at, user_id",
     )
     .bind(artifact_id)
+    .bind(requester)
     .fetch_all(pool)
     .await?;
     rows.into_iter()

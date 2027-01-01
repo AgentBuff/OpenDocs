@@ -1,4 +1,4 @@
-import { isOfficeGatewaySubpath } from "../runtime/officeBase.js";
+import { getOfficeBasePath } from "../runtime/officeBase.js";
 
 /** Only cache readiness lives here; canonical sessions own document persistence and HTTP writes. */
 let registration: Promise<ServiceWorkerRegistration> | null = null;
@@ -19,27 +19,50 @@ export function trackOfflineEngineLoad<T>(promise: Promise<T>): Promise<T> {
 }
 function cacheableResource(raw: string): boolean {
   const url = new URL(raw, location.origin);
-  return url.origin === location.origin && !url.pathname.endsWith("/oo-offline-worker.js")
-    && (!url.pathname.startsWith("/api/") || /^\/api\/artifacts\/[^/]+\/assets\/[^/]+$/.test(url.pathname));
+  if (getOfficeBasePath()) {
+    return url.origin === location.origin && !url.search && /^\/(office\/)?(assets|fonts)\//.test(url.pathname);
+  }
+  if (url.origin !== location.origin) return false;
+  if (import.meta.env.MODE === "development") return /^\/(?:@|node_modules\/|src\/|assets\/|fonts\/|packages\/)/.test(url.pathname);
+  return !url.search && (/^\/assets\/.+\.(?:js|css|wasm)$/.test(url.pathname) || /^\/fonts\/[\w./-]+\.woff2?$/.test(url.pathname));
+}
+// A document initially opened at /office is outside /office/ until its next
+// navigation. Wait for this specific registration, even after replaceState.
+async function waitForActivation(reg: ServiceWorkerRegistration) {
+  if (reg.active?.state === "activated") return;
+  const worker = reg.installing ?? reg.waiting ?? reg.active;
+  if (!worker) throw new Error("Office 离线服务尚未安装");
+  await new Promise<void>((resolve, reject) => {
+    const check = () => {
+      if (worker.state !== "activated" && worker.state !== "redundant") return;
+      worker.removeEventListener("statechange", check);
+      if (worker.state === "activated") resolve();
+      else reject(new Error("Office 离线服务未能激活"));
+    };
+    worker.addEventListener("statechange", check);
+    check();
+  });
 }
 export async function registerOfflineShell(): Promise<void> {
   if (!("serviceWorker" in navigator) || !window.isSecureContext || registration) return;
-  // Never register a root-scoped Service Worker when mounted under `/office` on the unified
-  // gateway (`:8000`), otherwise it would intercept sibling products (`/core`, `/studio`, etc.).
-  if (isOfficeGatewaySubpath()) {
-    document.documentElement.dataset.offlineShell = "skipped-subpath";
+  const base = getOfficeBasePath();
+  const scope = base + "/";
+  // The gateway only caches a production build with a concrete asset manifest.
+  if (base && import.meta.env.MODE === "development") {
+    document.documentElement.dataset.offlineShell = "unavailable";
     return;
   }
+  if (base && location.pathname === base) history.replaceState(history.state, "", scope + location.search + location.hash);
   document.documentElement.dataset.offlineShell = "preparing";
   try {
-    registration = navigator.serviceWorker.register("/oo-offline-worker.js", { scope: "/", updateViaCache: "none" });
-    await registration;
-    const ready = await navigator.serviceWorker.ready;
+    registration = navigator.serviceWorker.register(scope + "oo-offline-worker.js", { scope, updateViaCache: "none" });
+    const ready = await registration;
+    await waitForActivation(ready);
     let scheduled: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
     let dirty = false;
     let validationGeneration = 0;
-    const observedResources = new Set<string>([new URL("/", location.origin).href]);
+    const observedResources = new Set<string>([new URL(scope, location.origin).href]);
     const confirmedResources = new Set<string>();
     const rememberResources = (entries: readonly PerformanceEntry[]) => {
       let changed = false;
@@ -52,7 +75,7 @@ export async function registerOfflineShell(): Promise<void> {
     const warm = () => {
       scheduled = undefined;
       if (inFlight) { dirty = true; return; }
-      const worker = navigator.serviceWorker.controller ?? ready.active;
+      const worker = ready.active;
       if (!worker) return;
       if (rememberResources(performance.getEntriesByType("resource"))) resourceGeneration += 1;
       // Only send unconfirmed resources, in bounded batches. Font Unicode subsets can
@@ -112,10 +135,7 @@ export async function registerOfflineShell(): Promise<void> {
     imageChanged();
     scheduleWarm();
     window.addEventListener("online", () => {
-      // Recheck viewed protected assets after reconnect; their access may have changed.
-      // An older offline batch must not confirm those assets after this invalidation.
       validationGeneration += 1;
-      for (const url of confirmedResources) if (new URL(url).pathname.startsWith("/api/")) confirmedResources.delete(url);
       resourceGeneration += 1; scheduleWarm?.();
     });
     navigator.serviceWorker.addEventListener("controllerchange", () => {

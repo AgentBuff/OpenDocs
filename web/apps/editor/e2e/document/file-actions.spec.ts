@@ -1,3 +1,4 @@
+import { actorHeaders, fixtureMember } from "../support/officeIdentity.js";
 import { checkHeaderThemes, expectTheme, themeCycle } from "../support/themeChecks.js";
 import { test as base, expect, type Page, type APIRequestContext } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -134,8 +135,8 @@ test("审阅面板和分享链接，实测授予与撤销查看权限", async ({
   await top(page, "分享").click();
   const panel = page.getByRole("complementary", { name: "文档分享" });
   await expect(panel.getByLabel("文档链接")).toHaveValue(new URL("/?doc=" + doc + "&shared=1", page.url()).href);
-  const user = "reader-" + doc;
-  const access = async () => (await request.get(api + doc + "/snapshot", { headers: { "x-oo-user": user } })).status();
+  const user = await fixtureMember("reader-" + doc);
+  const access = async () => (await request.get(api + doc + "/snapshot", { headers: actorHeaders(user) })).status();
   const blocked = await access();
   expect([403, 404]).toContain(blocked);
   await panel.getByLabel("用户 ID").fill(user);

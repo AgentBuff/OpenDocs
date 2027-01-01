@@ -1,0 +1,32 @@
+{
+  "name": "@agentbuff/shell",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./context-bridge": "./src/context-bridge.ts",
+    "./products": "./src/products.ts",
+    "./style.css": "./src/shell.css",
+    "./css": "./src/shell.css"
+  },
+  "dependencies": {
+    "@agentbuff/tokens": "workspace:*"
+  },
+  "peerDependencies": {
+    "lucide-react": ">=0.400.0",
+    "react": ">=18.0.0 <20.0.0",
+    "react-dom": ">=18.0.0 <20.0.0"
+  },
+  "devDependencies": {
+    "lucide-react": "^0.475.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5"
+  }
+}

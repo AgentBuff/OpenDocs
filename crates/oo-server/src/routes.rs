@@ -241,6 +241,11 @@ pub async fn get_snapshot(
     Path((id, version)): Path<(String, i64)>,
 ) -> Result<Json<SnapshotEnvelope>, AppError> {
     let snapshot = load_snapshot(&state, &user, &id, version).await?;
+    // Snapshot loads during copy and restore already hold the writer guard.
+    // A direct historical GET must recheck after its disk read as well.
+    let _guard = state.write_lock.lock().await?;
+    let current = load_owned(&state, &user, &id).await?;
+    crate::spreadsheet_protection::require_full_view(&state, &user, &current).await?;
     Ok(Json(snapshot))
 }
 
@@ -309,16 +314,27 @@ pub(crate) async fn commit_document_commands(
     prepared: transaction_kernel::PreparedTransaction,
     accepted_review: Option<crate::review::Acceptance<'_>>,
 ) -> Result<Json<TransactionCommit>, AppError> {
+    let _write_guard = state.write_lock.lock().await?;
+    commit_locked(state.clone(), user, id, prepared, accepted_review).await
+}
+
+/// Caller holds the Office write lock across authorization and persistence.
+pub(crate) async fn commit_locked(
+    state: AppState,
+    user: CurrentUser,
+    id: String,
+    prepared: transaction_kernel::PreparedTransaction,
+    accepted_review: Option<crate::review::Acceptance<'_>>,
+) -> Result<Json<TransactionCommit>, AppError> {
     // Document transaction 使用独立日志做幂等。重试时即使文档已经进入更高 revision，
     // 也返回原提交摘要，不重复应用 block 操作。
-    let _write_guard = state.write_lock.lock().await;
     let (meta, snapshot) =
         transaction_kernel::load_target(&state, &user, &id, ArtifactKind::Document).await?;
     if let Some(replay) = transaction_kernel::replay_if_committed(
         &state,
-        &id,
+        &user,
         &meta,
-        &prepared.transaction_id,
+        transaction_kernel::Replay::Commands(&prepared.envelope),
         |changed_entities, structure_changed| {
             document_invalidation(changed_entities, &[], structure_changed)
         },

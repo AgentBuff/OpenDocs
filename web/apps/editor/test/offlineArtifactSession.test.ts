@@ -80,6 +80,51 @@ beforeEach(() => { online = true; vi.spyOn(window.navigator, "onLine", "get").mo
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("durable semantic offline session", () => {
+  it("drops only synchronized copies and keeps later offline edits in memory", async () => {
+    const h = harness(), session = h.create();
+    await session.open();
+    const prefix = "open-office:offline-artifact:v1:sheet:";
+    const clean = h.storage.getItem(prefix + "tab")!;
+    expect(clean).toBeTruthy();
+    h.storage.setItem(prefix + "peer", clean);
+    h.storage.setItem(prefix + "malformed", "{");
+    h.storage.setItem("open-office:offline-artifact:v1:sheet-2:tab", clean);
+    h.storage.setItem("open-office:input-draft:v1:sheet:peer:spreadsheet", "unfinished");
+    online = false;
+    await session.submit([command(0, "before")]);
+    const unsent = h.storage.getItem(prefix + "tab");
+    session.restrictSheetCopies();
+    expect(h.storage.getItem(prefix + "peer")).toBeNull();
+    expect(h.storage.getItem("open-office:offline-snapshot:v1:sheet")).toBeNull();
+    expect(h.storage.getItem(prefix + "malformed")).toBe("{");
+    expect(h.storage.getItem("open-office:offline-artifact:v1:sheet-2:tab")).toBe(clean);
+    expect(h.storage.getItem("open-office:input-draft:v1:sheet:peer:spreadsheet")).toBe("unfinished");
+    expect(await session.submit([command(1, "after")])).toBe(true);
+    expect(h.storage.getItem(prefix + "tab")).toBe(unsent);
+    expect(session.readState()).toMatchObject({ memoryOnly: true, pendingCount: 2 });
+    online = true;
+    await session.retry();
+    await session.refresh();
+    expect(value(h.remote, 1)).toBe("after");
+    expect(session.readState().memoryOnly).toBe(true);
+    expect(h.storage.getItem("open-office:offline-snapshot:v1:sheet")).toBeNull();
+    session.dispose();
+  });
+  it("never opens a stored base after a privacy notice and failed remote read", async () => {
+    const h = harness(), first = h.create();
+    await first.open();
+    online = false;
+    await first.submit([command(0, "old")]);
+    first.dispose();
+    h.available = false;
+    const next = h.create();
+    next.restrictSheetCopies();
+    expect(await next.open()).toBeNull();
+    expect(next.readState().error).toContain("联网打开");
+    expect(next.readState().snapshot).toBeNull();
+    expect(h.storage.getItem("open-office:offline-artifact:v1:sheet:tab")).toContain("old");
+    next.dispose();
+  });
   it("refreshes stale synchronized caches, preserving old pending drafts for explicit offline upgrade",async()=>{
     const key="open-office:offline-artifact:v1:sheet:tab";
     const h=harness();
@@ -500,6 +545,35 @@ describe("shared spreadsheet session", () => {
     expect([...h.storage.data]).toEqual(saved);
     session.dispose();
   });
+  it("pins the cell policy across lost responses and respects the server's final conflict", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    let version = 3;
+    const submit = vi.fn(async (_id: string, _tx: ArtifactCommandEnvelope, _mentions?: readonly string[], _options?: { cellProtectionVersion: number }) => {
+      if (version === 3) {
+        version++;
+        h.remoteEdit(1, "remote");
+        throw new TypeError("Failed to fetch");
+      }
+      throw new ArtifactApiError(409, "stale", { code: "version_conflict", error: "stale", requestId: "1", retryable: false });
+    });
+    const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+      independentTarget: () => "cell:0", storage: h.storage, adapter: { apply }, scopes: () => ({}),
+      transport: { ...h.transport, cellProtectionVersion: () => version, submit } });
+    try {
+      await session.open();
+      const result = session.submit([{ typeId: "spreadsheet.setCell", payload: {
+        type: "setCell", sheetId: "s", row: 0, column: 0, value: "mine", formula: null, attrs: {},
+      } }]);
+      await vi.runAllTimersAsync();
+      expect(await result).toBe(false);
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(submit.mock.calls[0][3]).toEqual({ cellProtectionVersion: 3 });
+      expect(submit.mock.calls[1]).toEqual(submit.mock.calls[0]);
+      expect(value(session.readState().snapshot, 1)).toBe("remote");
+      expect(h.storage.length).toBe(0);
+    } finally { session.dispose(); vi.useRealTimers(); }
+  });
   for (const overlapping of [true, false]) it("rechecks a shared cell after a stale write, overlap=" + overlapping, async () => {
     const h = harness();
     const submit = vi.fn(async (id: string, envelope: ArtifactCommandEnvelope) => {
@@ -592,6 +666,51 @@ describe("shared spreadsheet session", () => {
       } finally { session.dispose(); vi.useRealTimers(); }
     });
   }
+  for (const fault of ["before", "after", "read", "read-down", "read-denied", "revoked", "closed", "offline", "invalid"] as const) {
+    it("recovers a shared edit without duplicating it or caching it: " + fault, async () => {
+      vi.useFakeTimers();
+      const h = harness();
+      h.failAfterCommit = fault === "after";
+      let writes = 0, reads = 0;
+      const transport = {
+        submit: async (id: string, tx: ArtifactCommandEnvelope) => {
+          writes++;
+          if (fault === "invalid") throw new ApiRequestError(400, "invalid", "bad_request");
+          if (fault === "revoked" && writes > 1) throw new ApiRequestError(403, "revoked", "forbidden");
+          if (fault === "offline" || (writes === 1 && ["before", "closed", "revoked"].includes(fault)))
+            throw new ApiRequestError(502, "unavailable", "bad_gateway");
+          return h.transport.submit(id, tx);
+        },
+        readSnapshot: async () => {
+          reads++;
+          if (reads > 1 && fault === "read-denied") throw new ApiRequestError(403, "revoked", "forbidden");
+          if ((reads === 2 && fault === "read") || (reads > 1 && fault === "read-down")) throw new TypeError("Failed to fetch");
+          return h.transport.readSnapshot();
+        },
+      };
+      const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+        independentTarget: () => "cell:0", storage: h.storage, adapter: { apply }, scopes, transport });
+      try {
+        await session.open();
+        const result = session.submit([command(0, "mine")]);
+        await vi.advanceTimersByTimeAsync(0);
+        if (fault === "closed") session.dispose();
+        await vi.runAllTimersAsync();
+        const saved = ["before", "after", "read", "read-down", "read-denied"].includes(fault);
+        expect(await result).toBe(saved);
+        expect(writes).toBe(fault === "offline" ? 3 : ["before", "after", "revoked"].includes(fault) ? 2 : 1);
+        if (fault === "after") expect(h.attempts[1]).toEqual(h.attempts[0]);
+        if (fault === "read-down" || fault === "read-denied") {
+          expect(reads).toBe(fault === "read-down" ? 4 : 2);
+          expect(session.readState().error).toContain("已保存");
+        } else if (saved) expect(value(session.readState().snapshot, 0)).toBe("mine");
+        expect(h.remote.artifact.revision).toBe(saved ? 2 : 1);
+        expect(session.readState().pendingCount).toBe(0);
+        expect(h.storage.length).toBe(0);
+      } finally { session.dispose(); vi.useRealTimers(); }
+    });
+  }
+
   it("does not apply, queue or replay a rejected command", async () => {
     const h = harness();
     const submit = vi.fn(async () => { throw Object.assign(new Error("forbidden"), { status: 403 }); });
@@ -608,5 +727,61 @@ describe("shared spreadsheet session", () => {
     expect(submit).toHaveBeenCalledTimes(1);
     expect(h.storage.length).toBe(0);
     session.dispose();
+  });
+});
+
+
+describe("shared sheet revision delivery", () => {
+  it("queued hints behind a write use its verified snapshot and still process a later revision", async () => {
+    const h = harness();
+    let resolve!: () => void;
+    const gate = new Promise<void>(r => { resolve = r; });
+    const readSnapshot = vi.fn(h.transport.readSnapshot);
+    const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+      adapter: {apply}, scopes, transport: {readSnapshot, submit: async (id, tx) => {
+        const result = await h.transport.submit(id, tx);
+        await gate;
+        return result;
+      }}});
+    await session.open();
+    const writing = session.submit([command(0, "mine")]);
+    await vi.waitFor(() => expect(h.attempts).toHaveLength(1));
+    h.remoteEdit(1, "peer");
+    const notices = [2, 3, 2, 3].map(revision => session.refreshFromRevision(revision));
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+    resolve();
+    expect(await writing).toBe(true);
+    await Promise.all(notices);
+    expect(readSnapshot).toHaveBeenCalledTimes(2);
+    expect(value(session.readState().snapshot, 1)).toBe("peer");
+    h.remoteEdit(2, "new");
+    await session.refreshFromRevision(4);
+    expect(value(session.readState().snapshot, 2)).toBe("new");
+    expect(readSnapshot).toHaveBeenCalledTimes(3);
+    await session.refresh();
+    expect(readSnapshot).toHaveBeenCalledTimes(4);
+  });
+
+  it("a notice received during a read is rechecked against the delivered revision", async () => {
+    const h = harness();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    let reads = 0;
+    const session = new OfflineArtifactSession({ artifactId: "sheet", kind: "spreadsheet", actorId: "shared", onlineOnly: true,
+      adapter: {apply}, scopes, transport: {...h.transport, readSnapshot: async () => {
+        const result = await h.transport.readSnapshot();
+        if (++reads === 2) await gate;
+        return result;
+      }}});
+    await session.open();
+    h.remoteEdit(0, "one");
+    const first = session.refreshFromRevision(2);
+    await vi.waitFor(() => expect(reads).toBe(2));
+    h.remoteEdit(0, "two");
+    const second = session.refreshFromRevision(3);
+    release();
+    await Promise.all([first, second]);
+    expect(reads).toBe(3);
+    expect(value(session.readState().snapshot, 0)).toBe("two");
   });
 });

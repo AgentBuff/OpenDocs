@@ -322,10 +322,16 @@ pub(super) fn read<R: Read + Seek>(
     }
     let sheet_rels = format!("xl/worksheets/_rels/sheet{n}.xml.rels");
     let expected = hyperlinks::relationships(sheet, Some(n));
-    if archive.read_xml_part(&sheet_rels)?.as_deref() != expected.as_deref().map(str::as_bytes) {
+    let Some(raw) = archive.read_xml_part(&sheet_rels)? else {
+        return Ok(false);
+    };
+    let mut parts = Vec::new();
+    if Some(raw.as_slice()) == expected.as_deref().map(str::as_bytes) {
+        parts.push(sheet_rels);
+    } else if !pivots::shares_drawing_links(&raw, expected.as_deref()) {
         return Ok(false);
     }
-    let mut parts = vec![sheet_rels];
+    // Shared relationships are accounted for after all sheets are available.
     for (part, expected) in drawing_parts(n, &frames, &entries)? {
         let bytes = if path == part {
             links.as_slice()

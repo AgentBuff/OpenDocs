@@ -84,9 +84,7 @@ pub fn verify_studio_headers(
     if headers.contains_key("x-oo-user") {
         return Err(AppError::Unauthorized);
     }
-    let user_header = headers
-        .get("x-studio-user")
-        .ok_or(AppError::Unauthorized)?;
+    let user_header = headers.get("x-studio-user").ok_or(AppError::Unauthorized)?;
     let user_num = user_header
         .to_str()
         .ok()

@@ -4,16 +4,19 @@
 //! to a canonical cell. IMPORTRANGE can only use caller-supplied, authorized data.
 mod arrays;
 mod calendar;
+mod display;
 mod lookup;
 pub(crate) mod spill;
-mod display;
 pub(crate) use display::display_number;
 pub mod imports;
 mod private_row;
+mod review;
+pub(crate) use private_row::inspect_inputs;
 pub use private_row::private_row_formula;
-mod series;
+pub use review::{review_formula_inputs, FormulaReview};
 mod lists;
 mod references;
+mod series;
 pub(super) use references::LocalArea;
 
 use std::collections::{BTreeMap, HashMap};
@@ -692,13 +695,36 @@ pub fn spreadsheet_function_catalog() -> &'static [SpreadsheetFunctionDescriptor
             volatile: false,
         },
         // ---- 扩展查找与引用 ----
-        SpreadsheetFunctionDescriptor { name: "FILTER", category: C::Lookup, volatile: false },
-        SpreadsheetFunctionDescriptor { name: "UNIQUE", category: C::Lookup, volatile: false },
-        SpreadsheetFunctionDescriptor { name: "SORT", category: C::Lookup, volatile: false },
-        SpreadsheetFunctionDescriptor { name: "SORTBY", category: C::Lookup, volatile: false },
-        SpreadsheetFunctionDescriptor { name: "TRANSPOSE", category: C::Lookup, volatile: false },
-        SpreadsheetFunctionDescriptor { name: "SEQUENCE", category: C::Math, volatile: false },
-
+        SpreadsheetFunctionDescriptor {
+            name: "FILTER",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "UNIQUE",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SORT",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SORTBY",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "TRANSPOSE",
+            category: C::Lookup,
+            volatile: false,
+        },
+        SpreadsheetFunctionDescriptor {
+            name: "SEQUENCE",
+            category: C::Math,
+            volatile: false,
+        },
         SpreadsheetFunctionDescriptor {
             name: "ROW",
             category: C::Lookup,
@@ -1091,7 +1117,7 @@ impl Matrix<'_> {
                 row: origin.row + row,
                 column: origin.column + column,
             }),
-            MatrixSource::Computed(values) => values.get(row,column),
+            MatrixSource::Computed(values) => values.get(row, column),
             MatrixSource::Values(values, stride) => {
                 Ok(values[(row * stride + column) as usize].clone())
             }
@@ -1277,17 +1303,21 @@ impl<'a> Calculator<'a> {
                 })
             } else {
                 // Parse failures must also unwind the visit stack below.
-                Parser::new(&self.names.bind(&address.sheet_id, formula)).parse(address).and_then(|expression| {
-                    let result = self.evaluate_expression(address, &expression)?;
-                    // A direct reference displays zero. Keep nested blanks
-                    // distinct for ISBLANK, COUNT and other functions.
-                    if (matches!(expression, Expr::Reference(_)) || expression.dynamic_reference()) && result == CalculatedValue::Blank
-                    {
-                        Ok(CalculatedValue::Number(0.0))
-                    } else {
-                        Ok(result)
-                    }
-                })
+                Parser::new(&self.names.bind(&address.sheet_id, formula))
+                    .parse(address)
+                    .and_then(|expression| {
+                        let result = self.evaluate_expression(address, &expression)?;
+                        // A direct reference displays zero. Keep nested blanks
+                        // distinct for ISBLANK, COUNT and other functions.
+                        if (matches!(expression, Expr::Reference(_))
+                            || expression.dynamic_reference())
+                            && result == CalculatedValue::Blank
+                        {
+                            Ok(CalculatedValue::Number(0.0))
+                        } else {
+                            Ok(result)
+                        }
+                    })
             }
         } else {
             constant_value(address, cell.value.as_ref())
@@ -1418,8 +1448,9 @@ impl<'a> Calculator<'a> {
             self.transient_input.set(true);
         }
         match function.as_str() {
-            _ if arrays::returns_array(&function, args) =>
-                self.array_function(current, &function, args)?.lookup_value(self, 0),
+            _ if arrays::returns_array(&function, args) => self
+                .array_function(current, &function, args)?
+                .lookup_value(self, 0),
             "IMPORTRANGE" => Ok(self.import_values(current, args)?[0].clone()),
             // ---- 数学（10）----
             "ROUND" => {
@@ -1940,9 +1971,11 @@ impl<'a> Calculator<'a> {
                 Err(_) => self.evaluate_expression(current, second_arg(args)?),
             },
             "IFNA" => match self.evaluate_expression(current, first_arg(args)?) {
-                Err(FormulaCalculationError::NotAvailable { .. }) |
-                Ok(CalculatedValue::Error { code: FormulaErrorCode::NotAvailable, .. }) =>
-                    self.evaluate_expression(current, second_arg(args)?),
+                Err(FormulaCalculationError::NotAvailable { .. })
+                | Ok(CalculatedValue::Error {
+                    code: FormulaErrorCode::NotAvailable,
+                    ..
+                }) => self.evaluate_expression(current, second_arg(args)?),
                 other => other,
             },
             "IFS" => {
@@ -1958,7 +1991,9 @@ impl<'a> Calculator<'a> {
                         return self.evaluate_expression(current, &pair[1]);
                     }
                 }
-                Err(FormulaCalculationError::NotAvailable { cell: current.clone() })
+                Err(FormulaCalculationError::NotAvailable {
+                    cell: current.clone(),
+                })
             }
             "SWITCH" => {
                 if args.len() < 3 {
@@ -1979,7 +2014,9 @@ impl<'a> Calculator<'a> {
                 if i < args.len() {
                     return self.evaluate_expression(current, &args[i]);
                 }
-                Err(FormulaCalculationError::NotAvailable { cell: current.clone() })
+                Err(FormulaCalculationError::NotAvailable {
+                    cell: current.clone(),
+                })
             }
             "XOR" => {
                 let mut truthy_count = 0usize;
@@ -2222,7 +2259,8 @@ impl<'a> Calculator<'a> {
                 let months = self.single_number(current, args, 1)?.trunc() as i64;
                 if !(-120_000..=120_000).contains(&months) {
                     return Err(FormulaCalculationError::TypeMismatch {
-                        cell: current.clone(), operation: "月份偏移超出范围".into(),
+                        cell: current.clone(),
+                        operation: "月份偏移超出范围".into(),
                     });
                 }
                 let (year, month, day) =
@@ -2404,11 +2442,16 @@ impl<'a> Calculator<'a> {
                 self.evaluate_expression(current, first_arg(args)?),
                 Ok(CalculatedValue::Bool(_))
             ))),
-            "NA" if args.is_empty() => Err(FormulaCalculationError::NotAvailable { cell: current.clone() }),
+            "NA" if args.is_empty() => Err(FormulaCalculationError::NotAvailable {
+                cell: current.clone(),
+            }),
             "ISERROR" | "ISNA" | "ISERR" => {
                 let matches = match self.evaluate_expression(current, first_arg(args)?) {
-                    Err(FormulaCalculationError::NotAvailable { .. }) |
-                    Ok(CalculatedValue::Error { code: FormulaErrorCode::NotAvailable, .. }) => function != "ISERR",
+                    Err(FormulaCalculationError::NotAvailable { .. })
+                    | Ok(CalculatedValue::Error {
+                        code: FormulaErrorCode::NotAvailable,
+                        ..
+                    }) => function != "ISERR",
                     Err(_) | Ok(CalculatedValue::Error { .. }) => function != "ISNA",
                     _ => false,
                 };
@@ -2885,11 +2928,7 @@ impl<'a> Calculator<'a> {
             }
         }
 
-        let nums: Vec<f64> = values
-            .iter()
-            .cloned()
-            .filter_map(range_number)
-            .collect();
+        let nums: Vec<f64> = values.iter().cloned().filter_map(range_number).collect();
         match op {
             // 1 / 101: AVERAGE
             1 => {
@@ -2934,8 +2973,8 @@ impl<'a> Calculator<'a> {
                     });
                 }
                 let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-                let variance = nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
-                    / (nums.len() - 1) as f64;
+                let variance =
+                    nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (nums.len() - 1) as f64;
                 finite_number(current, variance.sqrt())
             }
             // 8 / 108: STDEVP (population)
@@ -2960,8 +2999,8 @@ impl<'a> Calculator<'a> {
                     });
                 }
                 let mean = nums.iter().sum::<f64>() / nums.len() as f64;
-                let variance = nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
-                    / (nums.len() - 1) as f64;
+                let variance =
+                    nums.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (nums.len() - 1) as f64;
                 finite_number(current, variance)
             }
             // 11 / 111: VARP (population)
@@ -3581,10 +3620,25 @@ impl Parser {
                         if matches!(self.peek(), Token::Comma | Token::RightParen)
                             && matches!(
                                 function.to_ascii_uppercase().as_str(),
-                                "ADDRESS" | "OFFSET" | "INDIRECT" | "WEEKNUM" | "WEEKDAY"
-                                    | "WORKDAY" | "WORKDAY.INTL" | "NETWORKDAYS" | "NETWORKDAYS.INTL"
-                                    | "XLOOKUP" | "XMATCH" | "VLOOKUP" | "HLOOKUP" | "MATCH"
-                                    | "FILTER" | "SORT" | "SORTBY" | "SEQUENCE" | "UNIQUE"
+                                "ADDRESS"
+                                    | "OFFSET"
+                                    | "INDIRECT"
+                                    | "WEEKNUM"
+                                    | "WEEKDAY"
+                                    | "WORKDAY"
+                                    | "WORKDAY.INTL"
+                                    | "NETWORKDAYS"
+                                    | "NETWORKDAYS.INTL"
+                                    | "XLOOKUP"
+                                    | "XMATCH"
+                                    | "VLOOKUP"
+                                    | "HLOOKUP"
+                                    | "MATCH"
+                                    | "FILTER"
+                                    | "SORT"
+                                    | "SORTBY"
+                                    | "SEQUENCE"
+                                    | "UNIQUE"
                             )
                         {
                             args.push(Expr::Omitted);
@@ -3692,8 +3746,14 @@ impl Lexer {
             }
         }
         match character {
-            '#' if self.chars.get(self.position..self.position + 4)
-                .is_some_and(|s| s.iter().zip("#N/A".chars()).all(|(c, want)| c.eq_ignore_ascii_case(&want))) =>
+            '#' if self
+                .chars
+                .get(self.position..self.position + 4)
+                .is_some_and(|s| {
+                    s.iter()
+                        .zip("#N/A".chars())
+                        .all(|(c, want)| c.eq_ignore_ascii_case(&want))
+                }) =>
             {
                 self.position += 4;
                 Token::NotAvailable
@@ -3859,7 +3919,9 @@ impl Lexer {
         {
             self.position += 1;
         }
-        if self.chars.get(self.position) == Some(&'!') && self.chars.get(self.position + 1) != Some(&'=') {
+        if self.chars.get(self.position) == Some(&'!')
+            && self.chars.get(self.position + 1) != Some(&'=')
+        {
             let sheet = self.chars[start..self.position].iter().collect::<String>();
             self.position += 1;
             return self.read_reference(Some(sheet));
@@ -3989,6 +4051,19 @@ fn parse_reference(value: &str, sheet: Option<String>) -> Option<Reference> {
         row,
         column: column.checked_sub(1)?,
     })
+}
+
+fn expr_contains_subtotal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Function { name, args } => {
+            name.eq_ignore_ascii_case("SUBTOTAL") || args.iter().any(expr_contains_subtotal)
+        }
+        Expr::Unary { value, .. } => expr_contains_subtotal(value),
+        Expr::Span(left, right) | Expr::Binary { left, right, .. } => {
+            expr_contains_subtotal(left) || expr_contains_subtotal(right)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -4800,73 +4875,134 @@ mod tests {
 
     #[test]
     fn sorted_thresholds_reverse_keys_and_binary_search_agree() {
-        let cells = [(0,0,"10"),(1,0,"20"),(2,0,"40"),(3,0,"80"),
-                     (0,1,"80"),(1,1,"40"),(2,1,"20"),(3,1,"10")];
-        for (formula,expected) in [
-            ("=VLOOKUP(35,A1:B4,2)",40.),
-            ("=VLOOKUP(35,A1:B4,2,TRUE)",40.),
-            ("=IFNA(VLOOKUP(35,A1:B4,2,FALSE),-1)",-1.),
-            ("=HLOOKUP(77,A1:B4,2,TRUE)",20.),
-            ("=MATCH(35,A1:A4)",2.),
-            ("=MATCH(35,B1:B4,-1)",2.),
-            ("=LOOKUP(35,A1:B4)",40.),
-            ("=LOOKUP(35,A1:A4,B1:B4)",40.),
-            ("=XMATCH(35,A1:A4,1,2)",3.),
-            ("=XMATCH(35,B1:B4,-1,-2)",3.),
-            ("=XMATCH(20,A1:A4,,2)",2.),
-            ("=XLOOKUP(35,B1:B4,A1:A4,,1,-2)",20.),
-            ("=XLOOKUP(35,A1:A4,B1:B4,,-1,2)",40.),
-            ("=XLOOKUP(35,A1:A4,B1:B4,99)",99.),
-            ("=XLOOKUP(10,A1:A4,B1:B4,1/0)",80.),
-            ("=XLOOKUP(,A1:A5,B1:B5)",0.),
-            ("=XLOOKUP(40,A:A,B:B,,0,-1)",20.),
-            ("=XMATCH(10,1:1)",1.),
-            ("=XLOOKUP(10,OFFSET(A1,0,0,4),INDIRECT(\"B1:B4\"))",80.),
+        let cells = [
+            (0, 0, "10"),
+            (1, 0, "20"),
+            (2, 0, "40"),
+            (3, 0, "80"),
+            (0, 1, "80"),
+            (1, 1, "40"),
+            (2, 1, "20"),
+            (3, 1, "10"),
+        ];
+        for (formula, expected) in [
+            ("=VLOOKUP(35,A1:B4,2)", 40.),
+            ("=VLOOKUP(35,A1:B4,2,TRUE)", 40.),
+            ("=IFNA(VLOOKUP(35,A1:B4,2,FALSE),-1)", -1.),
+            ("=HLOOKUP(77,A1:B4,2,TRUE)", 20.),
+            ("=MATCH(35,A1:A4)", 2.),
+            ("=MATCH(35,B1:B4,-1)", 2.),
+            ("=LOOKUP(35,A1:B4)", 40.),
+            ("=LOOKUP(35,A1:A4,B1:B4)", 40.),
+            ("=XMATCH(35,A1:A4,1,2)", 3.),
+            ("=XMATCH(35,B1:B4,-1,-2)", 3.),
+            ("=XMATCH(20,A1:A4,,2)", 2.),
+            ("=XLOOKUP(35,B1:B4,A1:A4,,1,-2)", 20.),
+            ("=XLOOKUP(35,A1:A4,B1:B4,,-1,2)", 40.),
+            ("=XLOOKUP(35,A1:A4,B1:B4,99)", 99.),
+            ("=XLOOKUP(10,A1:A4,B1:B4,1/0)", 80.),
+            ("=XLOOKUP(,A1:A5,B1:B5)", 0.),
+            ("=XLOOKUP(40,A:A,B:B,,0,-1)", 20.),
+            ("=XMATCH(10,1:1)", 1.),
+            ("=XLOOKUP(10,OFFSET(A1,0,0,4),INDIRECT(\"B1:B4\"))", 80.),
         ] {
-            assert_eq!(eval_one(formula,&cells),CalculatedValue::Number(expected),"{formula}");
+            assert_eq!(
+                eval_one(formula, &cells),
+                CalculatedValue::Number(expected),
+                "{formula}"
+            );
         }
-        for formula in ["=XMATCH(1,A1:A4,5)","=XMATCH(1,A1:A4,2,2)","=XLOOKUP(1,A1:A4,B1:B3,1)",
-            "=MATCH(3,A1:B4,0)","=MATCH(2,A1:A4,2)","=VLOOKUP(1,A1:B4,2,TRUE,TRUE)"] {
-            assert!(matches!(eval_one(formula,&cells),CalculatedValue::Error{..}),"{formula}");
+        for formula in [
+            "=XMATCH(1,A1:A4,5)",
+            "=XMATCH(1,A1:A4,2,2)",
+            "=XLOOKUP(1,A1:A4,B1:B3,1)",
+            "=MATCH(3,A1:B4,0)",
+            "=MATCH(2,A1:A4,2)",
+            "=VLOOKUP(1,A1:B4,2,TRUE,TRUE)",
+        ] {
+            assert!(
+                matches!(eval_one(formula, &cells), CalculatedValue::Error { .. }),
+                "{formula}"
+            );
         }
     }
 
     #[test]
     fn wildcard_escapes_unicode_and_numeric_identity() {
-        let cells = [(0,0,"小吴"),(1,0,"小张"),(2,0,"小吴"),(3,0,"工号*"),
-            (4,0,"工号?"),(5,0,"工号~"),(6,0,"Hello"),(7,0,"7"),(8,0,"小张三")];
-        for (formula,expected) in [
-            (r#"=MATCH("小?",A1:A9,0)"#,1.),
-            (r#"=XMATCH("小?",A1:A9,2,-1)"#,3.),
-            (r#"=XMATCH("小*",A1:A9,2,-1)"#,9.),
-            (r#"=XMATCH("小吴",A1:A9,0,-1)"#,3.),
-            (r#"=XMATCH("工号~*",A1:A9,2)"#,4.),
-            (r#"=XMATCH("工号~?",A1:A9,2)"#,5.),
-            (r#"=XMATCH("工号~~",A1:A9,2)"#,6.),
-            (r#"=XMATCH("H*l?o",A1:A9,2)"#,7.),
-            (r#"=COUNTIF(A1:A9,"小?")"#,3.),
-            (r#"=COUNTIF(A1:A9,"工号~*")"#,1.),
-            (r#"=IFNA(XMATCH("小*",A1:A9),-1)"#,-1.),
-            (r#"=IFNA(XMATCH("007",A1:A9),-1)"#,-1.),
+        let cells = [
+            (0, 0, "小吴"),
+            (1, 0, "小张"),
+            (2, 0, "小吴"),
+            (3, 0, "工号*"),
+            (4, 0, "工号?"),
+            (5, 0, "工号~"),
+            (6, 0, "Hello"),
+            (7, 0, "7"),
+            (8, 0, "小张三"),
+        ];
+        for (formula, expected) in [
+            (r#"=MATCH("小?",A1:A9,0)"#, 1.),
+            (r#"=XMATCH("小?",A1:A9,2,-1)"#, 3.),
+            (r#"=XMATCH("小*",A1:A9,2,-1)"#, 9.),
+            (r#"=XMATCH("小吴",A1:A9,0,-1)"#, 3.),
+            (r#"=XMATCH("工号~*",A1:A9,2)"#, 4.),
+            (r#"=XMATCH("工号~?",A1:A9,2)"#, 5.),
+            (r#"=XMATCH("工号~~",A1:A9,2)"#, 6.),
+            (r#"=XMATCH("H*l?o",A1:A9,2)"#, 7.),
+            (r#"=COUNTIF(A1:A9,"小?")"#, 3.),
+            (r#"=COUNTIF(A1:A9,"工号~*")"#, 1.),
+            (r#"=IFNA(XMATCH("小*",A1:A9),-1)"#, -1.),
+            (r#"=IFNA(XMATCH("007",A1:A9),-1)"#, -1.),
         ] {
-            assert_eq!(eval_one(formula,&cells),CalculatedValue::Number(expected),"{formula}");
+            assert_eq!(
+                eval_one(formula, &cells),
+                CalculatedValue::Number(expected),
+                "{formula}"
+            );
         }
     }
 
     #[test]
     fn missing_keys_remain_distinct_from_other_errors_and_unselected_values() {
         let model = SpreadsheetModel {
-            sheets:vec![SheetModel {
-                id:"main".into(),name:"Main".into(),
-                cells:["=NA()","=1/0","=IFNA(A1,42)","=IFNA(B1,99)","=ISNA(B1)","=ISERR(A1)",
-                    "=ISERR(B1)","=ISNA(#N/A)","=IFERROR(B1,7)","=1","=2","=XLOOKUP(1,J1:K1,C1:D1)"]
-                    .iter().enumerate().map(|(i,f)|CellModel{column:i as u32,formula:Some(f.to_string()),..Default::default()}).collect(),
+            sheets: vec![SheetModel {
+                id: "main".into(),
+                name: "Main".into(),
+                cells: [
+                    "=NA()",
+                    "=1/0",
+                    "=IFNA(A1,42)",
+                    "=IFNA(B1,99)",
+                    "=ISNA(B1)",
+                    "=ISERR(A1)",
+                    "=ISERR(B1)",
+                    "=ISNA(#N/A)",
+                    "=IFERROR(B1,7)",
+                    "=1",
+                    "=2",
+                    "=XLOOKUP(1,J1:K1,C1:D1)",
+                ]
+                .iter()
+                .enumerate()
+                .map(|(i, f)| CellModel {
+                    column: i as u32,
+                    formula: Some(f.to_string()),
+                    ..Default::default()
+                })
+                .collect(),
                 ..Default::default()
-            }],..Default::default()
+            }],
+            ..Default::default()
         };
-        let result=calculate_with_errors(&model).unwrap();
-        let values:Vec<_>=result.values.values().map(as_text).collect();
-        assert_eq!(values,["#N/A","#DIV/0!","42","#DIV/0!","FALSE","FALSE","TRUE","TRUE","7","1","2","42"]);
+        let result = calculate_with_errors(&model).unwrap();
+        let values: Vec<_> = result.values.values().map(as_text).collect();
+        assert_eq!(
+            values,
+            [
+                "#N/A", "#DIV/0!", "42", "#DIV/0!", "FALSE", "FALSE", "TRUE", "TRUE", "7", "1",
+                "2", "42"
+            ]
+        );
     }
 
     #[test]
@@ -5021,8 +5157,13 @@ mod tests {
 
     #[test]
     fn workdays_skip_unique_holidays_and_support_custom_calendars() {
-        let holidays = [(0, 0, "45293"), (1, 0, "45293.5"), (2, 0, "45297"),
-                        (3, 0, "2024年1月4日"), (1048575, 0, "2024-01-08")];
+        let holidays = [
+            (0, 0, "45293"),
+            (1, 0, "45293.5"),
+            (2, 0, "45297"),
+            (3, 0, "2024年1月4日"),
+            (1048575, 0, "2024-01-08"),
+        ];
         for (formula, expected) in [
             ("=NETWORKDAYS(45292,45298,A:A)", 3.),
             ("=NETWORKDAYS(45298,45292,A:A)", -3.),
@@ -5040,17 +5181,32 @@ mod tests {
             (r#"=WORKDAY("2024-01-05",1)"#, 45299.),
             ("=NETWORKDAYS(1,2958465)", 2113190.),
         ] {
-            assert_eq!(eval_one(formula, &holidays), CalculatedValue::Number(expected), "{formula}");
+            assert_eq!(
+                eval_one(formula, &holidays),
+                CalculatedValue::Number(expected),
+                "{formula}"
+            );
         }
         for invalid in [
-            "=WORKDAY.INTL(45292,1,0)", "=NETWORKDAYS.INTL(45292,45293,8)",
-            r#"=WORKDAY.INTL(45292,1,"1111111")"#, r#"=NETWORKDAYS.INTL(1,2,"010")"#,
-            "=WORKDAY(1,-1E20)", "=NETWORKDAYS(1,1E20)", "=WORKDAY(2958465,1)",
-            "=WEEKDAY(45292,8)", "=WEEKNUM(45292,3)", "=ISOWEEKNUM(45292,2)",
-            r#"=DATEVALUE("2023-02-29")"#, r#"=TIMEVALUE("23:60")"#,
-            "=NETWORKDAYS(1,2,1/0)", "=WORKDAY.INTL(,1,1)",
+            "=WORKDAY.INTL(45292,1,0)",
+            "=NETWORKDAYS.INTL(45292,45293,8)",
+            r#"=WORKDAY.INTL(45292,1,"1111111")"#,
+            r#"=NETWORKDAYS.INTL(1,2,"010")"#,
+            "=WORKDAY(1,-1E20)",
+            "=NETWORKDAYS(1,1E20)",
+            "=WORKDAY(2958465,1)",
+            "=WEEKDAY(45292,8)",
+            "=WEEKNUM(45292,3)",
+            "=ISOWEEKNUM(45292,2)",
+            r#"=DATEVALUE("2023-02-29")"#,
+            r#"=TIMEVALUE("23:60")"#,
+            "=NETWORKDAYS(1,2,1/0)",
+            "=WORKDAY.INTL(,1,1)",
         ] {
-            assert!(matches!(eval_one(invalid, &[]), CalculatedValue::Error { .. }), "{invalid}");
+            assert!(
+                matches!(eval_one(invalid, &[]), CalculatedValue::Error { .. }),
+                "{invalid}"
+            );
         }
     }
 
@@ -5073,7 +5229,11 @@ mod tests {
             (r#"=TIMEVALUE("6:00 PM")"#, 0.75),
             (r#"=DAY("2024年2月29日")"#, 29.),
         ] {
-            assert_eq!(eval_one(formula, &[]), CalculatedValue::Number(expected), "{formula}");
+            assert_eq!(
+                eval_one(formula, &[]),
+                CalculatedValue::Number(expected),
+                "{formula}"
+            );
         }
     }
 
@@ -5270,15 +5430,45 @@ mod tests {
             id: "main".into(),
             name: "Main".into(),
             cells: vec![
-                CellModel { row: 1, column: 0, formula: Some("=SEQUENCE(3,1)".into()), ..Default::default() },
-                CellModel { row: 1, column: 1, value: Some(serde_json::json!(10)), ..Default::default() },
-                CellModel { row: 2, column: 1, value: Some(serde_json::json!(20)), ..Default::default() },
-                CellModel { row: 3, column: 1, value: Some(serde_json::json!(30)), ..Default::default() },
-                CellModel { row: 4, column: 1, formula: Some("=SUBTOTAL(109,B2:B4)".into()), ..Default::default() },
+                CellModel {
+                    row: 1,
+                    column: 0,
+                    formula: Some("=SEQUENCE(3,1)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 1,
+                    column: 1,
+                    value: Some(serde_json::json!(10)),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 2,
+                    column: 1,
+                    value: Some(serde_json::json!(20)),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 3,
+                    column: 1,
+                    value: Some(serde_json::json!(30)),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 4,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(109,B2:B4)".into()),
+                    ..Default::default()
+                },
             ],
             metadata: oo_schema::SheetMetadata {
                 auto_filter: Some(oo_schema::FilterSpec {
-                    range: oo_schema::GridRange { start_row: 0, end_row: 3, start_column: 0, end_column: 1 },
+                    range: oo_schema::GridRange {
+                        start_row: 0,
+                        end_row: 3,
+                        start_column: 0,
+                        end_column: 1,
+                    },
                     columns: vec![oo_schema::FilterColumn {
                         column: 0,
                         predicate: oo_schema::FilterPredicate::Equals(serde_json::json!(2)),
@@ -5287,10 +5477,20 @@ mod tests {
                 ..Default::default()
             },
         };
-        let model = SpreadsheetModel { sheets: vec![sheet], ..Default::default() };
-        assert_eq!(crate::export::filtered_rows(&model)["main"], [[1, 2], [3, 4]]);
+        let model = SpreadsheetModel {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::export::filtered_rows(&model)["main"],
+            [[1, 2], [3, 4]]
+        );
         let result = calculate_with_errors(&model).unwrap();
-        let total = CellAddress { sheet_id: "main".into(), row: 4, column: 1 };
+        let total = CellAddress {
+            sheet_id: "main".into(),
+            row: 4,
+            column: 1,
+        };
         assert_eq!(result.value(&total), Some(&CalculatedValue::Number(20.0)));
     }
 
@@ -5305,45 +5505,200 @@ mod tests {
             name: "Main".into(),
             cells: vec![
                 // Row 0: header
-                CellModel { row: 0, column: 0, value: Some(serde_json::json!("区域")), ..Default::default() },
-                CellModel { row: 0, column: 1, value: Some(serde_json::json!("金额")), ..Default::default() },
+                CellModel {
+                    row: 0,
+                    column: 0,
+                    value: Some(serde_json::json!("区域")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 0,
+                    column: 1,
+                    value: Some(serde_json::json!("金额")),
+                    ..Default::default()
+                },
                 // Row 1: 华东 10 (visible)
-                CellModel { row: 1, column: 0, value: Some(serde_json::json!("华东")), ..Default::default() },
-                CellModel { row: 1, column: 1, value: Some(serde_json::json!(10)), ..Default::default() },
+                CellModel {
+                    row: 1,
+                    column: 0,
+                    value: Some(serde_json::json!("华东")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 1,
+                    column: 1,
+                    value: Some(serde_json::json!(10)),
+                    ..Default::default()
+                },
                 // Row 2: 华北 20 (will be filtered out by autoFilter)
-                CellModel { row: 2, column: 0, value: Some(serde_json::json!("华北")), ..Default::default() },
-                CellModel { row: 2, column: 1, value: Some(serde_json::json!(20)), ..Default::default() },
+                CellModel {
+                    row: 2,
+                    column: 0,
+                    value: Some(serde_json::json!("华北")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 2,
+                    column: 1,
+                    value: Some(serde_json::json!(20)),
+                    ..Default::default()
+                },
                 // Row 3: 华东 30 (manually hidden via row_layout)
-                CellModel { row: 3, column: 0, value: Some(serde_json::json!("华东")), ..Default::default() },
-                CellModel { row: 3, column: 1, value: Some(serde_json::json!(30)), ..Default::default() },
+                CellModel {
+                    row: 3,
+                    column: 0,
+                    value: Some(serde_json::json!("华东")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 3,
+                    column: 1,
+                    value: Some(serde_json::json!(30)),
+                    ..Default::default()
+                },
                 // Row 4: 华东 40 (inside collapsed row outline group)
-                CellModel { row: 4, column: 0, value: Some(serde_json::json!("华东")), ..Default::default() },
-                CellModel { row: 4, column: 1, value: Some(serde_json::json!(40)), ..Default::default() },
+                CellModel {
+                    row: 4,
+                    column: 0,
+                    value: Some(serde_json::json!("华东")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 4,
+                    column: 1,
+                    value: Some(serde_json::json!(40)),
+                    ..Default::default()
+                },
                 // Row 5: nested SUBTOTAL cell (must always be ignored by outer SUBTOTAL)
-                CellModel { row: 5, column: 0, value: Some(serde_json::json!("华东")), ..Default::default() },
-                CellModel { row: 5, column: 1, formula: Some("=SUBTOTAL(9, B2:B5)".into()), ..Default::default() },
+                CellModel {
+                    row: 5,
+                    column: 0,
+                    value: Some(serde_json::json!("华东")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 5,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(9, B2:B5)".into()),
+                    ..Default::default()
+                },
                 // Row 6: text label in col B for COUNTA vs COUNT
-                CellModel { row: 6, column: 0, value: Some(serde_json::json!("华东")), ..Default::default() },
-                CellModel { row: 6, column: 1, value: Some(serde_json::json!("备注")), ..Default::default() },
+                CellModel {
+                    row: 6,
+                    column: 0,
+                    value: Some(serde_json::json!("华东")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 6,
+                    column: 1,
+                    value: Some(serde_json::json!("备注")),
+                    ..Default::default()
+                },
                 // Row 7: 华东 50 (visible)
-                CellModel { row: 7, column: 0, value: Some(serde_json::json!("华东")), ..Default::default() },
-                CellModel { row: 7, column: 1, value: Some(serde_json::json!(50)), ..Default::default() },
+                CellModel {
+                    row: 7,
+                    column: 0,
+                    value: Some(serde_json::json!("华东")),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 7,
+                    column: 1,
+                    value: Some(serde_json::json!(50)),
+                    ..Default::default()
+                },
                 // Row 8+: outer SUBTOTAL formulas over B2:B8
-                CellModel { row: 8, column: 1, formula: Some("=SUBTOTAL(9, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 9, column: 1, formula: Some("=SUBTOTAL(109, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 10, column: 1, formula: Some("=SUBTOTAL(1, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 11, column: 1, formula: Some("=SUBTOTAL(101, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 12, column: 1, formula: Some("=SUBTOTAL(2, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 13, column: 1, formula: Some("=SUBTOTAL(3, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 14, column: 1, formula: Some("=SUBTOTAL(103, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 15, column: 1, formula: Some("=SUBTOTAL(4, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 16, column: 1, formula: Some("=SUBTOTAL(5, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 17, column: 1, formula: Some("=SUBTOTAL(106, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 18, column: 1, formula: Some("=SUBTOTAL(107, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 19, column: 1, formula: Some("=SUBTOTAL(108, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 20, column: 1, formula: Some("=SUBTOTAL(110, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 21, column: 1, formula: Some("=SUBTOTAL(111, B2:B8)".into()), ..Default::default() },
-                CellModel { row: 22, column: 1, formula: Some("=SUBTOTAL(99, B2:B8)".into()), ..Default::default() },
+                CellModel {
+                    row: 8,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(9, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 9,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(109, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 10,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(1, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 11,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(101, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 12,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(2, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 13,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(3, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 14,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(103, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 15,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(4, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 16,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(5, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 17,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(106, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 18,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(107, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 19,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(108, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 20,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(110, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 21,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(111, B2:B8)".into()),
+                    ..Default::default()
+                },
+                CellModel {
+                    row: 22,
+                    column: 1,
+                    formula: Some("=SUBTOTAL(99, B2:B8)".into()),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
@@ -5388,35 +5743,42 @@ mod tests {
         // Codes 101-111 ALSO ignore manually hidden row 3 (30) and collapsed outline row 4 (40), keeping 10, 50 (+ "备注").
         assert_eq!(val(9), Some(CalculatedValue::Number(60.0)), "SUBTOTAL(109)");
         assert_eq!(val(10), Some(CalculatedValue::Number(32.5)), "SUBTOTAL(1)");
-        assert_eq!(val(11), Some(CalculatedValue::Number(30.0)), "SUBTOTAL(101)");
+        assert_eq!(
+            val(11),
+            Some(CalculatedValue::Number(30.0)),
+            "SUBTOTAL(101)"
+        );
         assert_eq!(val(12), Some(CalculatedValue::Number(4.0)), "SUBTOTAL(2)");
         assert_eq!(val(13), Some(CalculatedValue::Number(5.0)), "SUBTOTAL(3)");
         assert_eq!(val(14), Some(CalculatedValue::Number(3.0)), "SUBTOTAL(103)");
         assert_eq!(val(15), Some(CalculatedValue::Number(50.0)), "SUBTOTAL(4)");
         assert_eq!(val(16), Some(CalculatedValue::Number(10.0)), "SUBTOTAL(5)");
-        assert_eq!(val(17), Some(CalculatedValue::Number(500.0)), "SUBTOTAL(106)");
+        assert_eq!(
+            val(17),
+            Some(CalculatedValue::Number(500.0)),
+            "SUBTOTAL(106)"
+        );
         // Sample variance of [10, 50]: mean=30, sum_sq=800, var=800, stdev=sqrt(800)
         // Pop variance of [10, 50]: mean=30, sum_sq=800, varp=400, stdevp=20
         match val(18) {
             Some(CalculatedValue::Number(n)) => assert!((n - 800.0_f64.sqrt()).abs() < 1e-9),
             other => panic!("SUBTOTAL(107) = {other:?}"),
         }
-        assert_eq!(val(19), Some(CalculatedValue::Number(20.0)), "SUBTOTAL(108)");
-        assert_eq!(val(20), Some(CalculatedValue::Number(800.0)), "SUBTOTAL(110)");
-        assert_eq!(val(21), Some(CalculatedValue::Number(400.0)), "SUBTOTAL(111)");
+        assert_eq!(
+            val(19),
+            Some(CalculatedValue::Number(20.0)),
+            "SUBTOTAL(108)"
+        );
+        assert_eq!(
+            val(20),
+            Some(CalculatedValue::Number(800.0)),
+            "SUBTOTAL(110)"
+        );
+        assert_eq!(
+            val(21),
+            Some(CalculatedValue::Number(400.0)),
+            "SUBTOTAL(111)"
+        );
         assert!(matches!(val(22), Some(CalculatedValue::Error { .. })));
-    }
-}
-
-fn expr_contains_subtotal(expr: &Expr) -> bool {
-    match expr {
-        Expr::Function { name, args } => {
-            name.eq_ignore_ascii_case("SUBTOTAL") || args.iter().any(expr_contains_subtotal)
-        }
-        Expr::Unary { value, .. } => expr_contains_subtotal(value),
-        Expr::Span(left, right) | Expr::Binary { left, right, .. } => {
-            expr_contains_subtotal(left) || expr_contains_subtotal(right)
-        }
-        _ => false,
     }
 }

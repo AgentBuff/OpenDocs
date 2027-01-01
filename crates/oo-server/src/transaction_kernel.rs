@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use oo_protocol::{ArtifactCommandEnvelope, CommitResult, DomainEventRecord, Invalidation};
 use oo_schema::{ArtifactEnvelope, AssetReference};
 
-use crate::artifact_routes::{authorize, load_canonical_artifact, Role};
+use crate::artifact_routes::{authorized_head, read_head, Role};
 use crate::auth::CurrentUser;
 use crate::db::{self, ArtifactKind, ArtifactMeta};
 use crate::document_support::TransactionCommit;
@@ -62,29 +62,67 @@ pub async fn load_target(
     artifact_id: &str,
     expected_kind: ArtifactKind,
 ) -> Result<(ArtifactMeta, ArtifactEnvelope), AppError> {
-    authorize(state, user, artifact_id, Role::Editor).await?;
-    let (meta, snapshot) = load_canonical_artifact(state, user, artifact_id).await?;
+    let (meta, blobs) = target_head(state, user, artifact_id, expected_kind).await?;
+    read_head(state, meta, blobs).await
+}
+
+pub(crate) async fn target_head(
+    state: &AppState,
+    user: &CurrentUser,
+    artifact_id: &str,
+    expected_kind: ArtifactKind,
+) -> Result<(ArtifactMeta, db::ArtifactBlobKeys), AppError> {
+    let (meta, blobs) = authorized_head(state, user, artifact_id, Role::Editor).await?;
     if meta.kind != expected_kind {
         return Err(AppError::UnsupportedArtifact(meta.kind));
     }
-    Ok((meta, snapshot))
+    Ok((meta, blobs))
+}
+
+pub enum Replay<'a> {
+    Commands(&'a ArtifactCommandEnvelope),
+    Restore(&'a str),
 }
 
 pub async fn replay_if_committed<F>(
     state: &AppState,
-    artifact_id: &str,
+    user: &CurrentUser,
     meta: &ArtifactMeta,
-    transaction_id: &str,
+    request: Replay<'_>,
     invalidation: F,
 ) -> Result<Option<TransactionCommit>, AppError>
 where
     F: FnOnce(&[String], bool) -> Invalidation,
 {
+    let artifact_id = meta.id.as_str();
+    let transaction_id = match request {
+        Replay::Commands(tx) => &tx.transaction_id,
+        Replay::Restore(id) => id,
+    };
     let Some(record) =
         db::get_artifact_transaction(&state.pool, artifact_id, transaction_id).await?
     else {
         return Ok(None);
     };
+    // An idempotency key is not proof of authorship. Check the authenticated
+    // principal before reconstructing entity hints or returning a receipt.
+    if record.author_id != user.id {
+        return Err(AppError::Forbidden);
+    }
+    // A retry can arrive after the head advances. Match the original semantic
+    // batch, independent of the current head and JSON object key order.
+    let same_intent = match request {
+        Replay::Commands(tx) => {
+            let commands: Vec<oo_protocol::CommandRecord> =
+                serde_json::from_str(&record.commands_json)
+                    .map_err(|_| AppError::Internal("事务命令记录无效".into()))?;
+            commands == tx.commands && serde_json::json!(tx.origin) == record.origin
+        }
+        Replay::Restore(_) => record.origin == "import" && record.commands_json == "[]",
+    };
+    if !same_intent {
+        return Err(AppError::BadRequest("此事务编号已用于其他操作".into()));
+    }
     let revision = u64::try_from(record.version)
         .map_err(|_| AppError::Internal("事务 revision 超出协议范围".into()))?;
     let (can_undo, can_redo) = db::artifact_history_state(&state.pool, artifact_id).await?;

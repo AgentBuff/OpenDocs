@@ -222,7 +222,7 @@ pub async fn toggle(
     Path(id): Path<String>,
     Json(input): Json<Toggle>,
 ) -> Result<Json<Policy>, AppError> {
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     authorize(&state, &user, &id, Role::Owner).await?;
     let (_, snapshot) = load_artifact(&state, &user, &id).await?;
     let ArtifactPayload::Spreadsheet(model) = snapshot.payload else {

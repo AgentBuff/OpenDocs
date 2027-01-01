@@ -331,7 +331,7 @@ pub async fn change(
             .require_recipient(&headers, &user, user_id)
             .await?;
     }
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let space = access(&mut tx, &id, &user).await?;
     let owner = space.role == "owner";

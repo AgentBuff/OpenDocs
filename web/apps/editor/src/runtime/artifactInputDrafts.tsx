@@ -1,3 +1,4 @@
+import { accountStorage } from "../auth/accountStorage.js";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 
 interface InputDraftContextValue { artifactId: string; ownerId: string }
@@ -11,6 +12,7 @@ interface InputDraft<T> { value: T; baseline: string }
 export function useArtifactInputDraft<T>(key: string, initial: T, validate: (value: unknown) => value is T, explicitContext?: InputDraftContextValue) {
   const inherited = useContext(InputDraftContext);
   const context = explicitContext ?? inherited;
+  const storage = accountStorage();
   const storageKey = context ? `open-office:input-draft:v1:${encodeURIComponent(context.artifactId)}:${encodeURIComponent(context.ownerId)}:${encodeURIComponent(key)}` : null;
   const [draft, setDraft] = useState<InputDraft<T> | null>(null);
   const draftRef = useRef<InputDraft<T> | null>(null);
@@ -21,7 +23,7 @@ export function useArtifactInputDraft<T>(key: string, initial: T, validate: (val
     draftKeyRef.current = storageKey; draftRef.current = null; setDraft(null); setWarning(null);
     if (!storageKey) return;
     try {
-      const raw = localStorage.getItem(storageKey);
+      const raw = storage.getItem(storageKey);
       if (!raw) return;
       const stored = JSON.parse(raw) as InputDraft<T>;
       if (typeof stored.baseline !== "string" || !validate(stored.value)) throw new Error("invalid draft");
@@ -31,20 +33,20 @@ export function useArtifactInputDraft<T>(key: string, initial: T, validate: (val
   const update = useCallback((value: T) => {
     const next = { value, baseline: draftKeyRef.current === storageKey ? draftRef.current?.baseline ?? baseline : baseline };
     draftKeyRef.current = storageKey;
-    try { if (storageKey) localStorage.setItem(storageKey, JSON.stringify(next)); }
+    try { if (storageKey) storage.setItem(storageKey, JSON.stringify(next)); }
     catch { setWarning("输入草稿无法保存到本机，请保持页面打开并完成保存。"); }
     draftRef.current = next; setDraft(next);
   }, [storageKey, baseline]);
   const clear = useCallback(() => {
-    try { if (storageKey) localStorage.removeItem(storageKey); }
+    try { if (storageKey) storage.removeItem(storageKey); }
     catch { setWarning("无法清除本机输入草稿。"); }
     if (draftKeyRef.current === storageKey) { draftRef.current = null; setDraft(null); }
   }, [storageKey]);
   const clearIf = useCallback((value: T) => {
     if (draftKeyRef.current !== storageKey) {
       try {
-        const raw = storageKey && localStorage.getItem(storageKey);
-        if (raw && JSON.stringify((JSON.parse(raw) as InputDraft<T>).value) === JSON.stringify(value)) localStorage.removeItem(storageKey!);
+        const raw = storageKey && storage.getItem(storageKey);
+        if (raw && JSON.stringify((JSON.parse(raw) as InputDraft<T>).value) === JSON.stringify(value)) storage.removeItem(storageKey!);
       } catch { setWarning("无法清除本机输入草稿。"); }
       return;
     }
@@ -54,7 +56,7 @@ export function useArtifactInputDraft<T>(key: string, initial: T, validate: (val
     const current = draftRef.current;
     if (!current) return;
     const next = { ...current, baseline };
-    try { if (storageKey) localStorage.setItem(storageKey, JSON.stringify(next)); }
+    try { if (storageKey) storage.setItem(storageKey, JSON.stringify(next)); }
     catch { setWarning("输入草稿无法保存到本机，请保持页面打开并完成保存。"); }
     draftRef.current = next; setDraft(next);
   }, [storageKey, baseline]);
@@ -70,11 +72,12 @@ export function useArtifactInputDraft<T>(key: string, initial: T, validate: (val
 }
 
 export function artifactInputDraftKeys(artifactId: string, ownerId: string): string[] {
+  const storage = accountStorage();
   const prefix = `open-office:input-draft:v1:${encodeURIComponent(artifactId)}:${encodeURIComponent(ownerId)}:`;
   try {
     const keys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
       if (key?.startsWith(prefix)) keys.push(decodeURIComponent(key.slice(prefix.length)));
     }
     return keys;

@@ -9,14 +9,22 @@
  * - Whiteboard: `ab://<tenant>/office/whiteboard/<id>#obj-<id>`
  */
 
-import { useCallback, useEffect, useState } from "react";
 import {
+  AGENT_CONTEXT_STORAGE_KEY,
   buildAbUri,
-  publishProposalDecision,
-  subscribeAgentProposals,
   type AgentContextPayload,
-  type AgentRevisionProposal,
 } from "@agentbuff/shell";
+
+// Older shell releases left a pending selection on the Office origin even when
+// Studio opened on another port. Do not disturb pending messages from other apps.
+export function clearLegacyOfficeSelection() {
+  try {
+    const raw = localStorage.getItem(AGENT_CONTEXT_STORAGE_KEY);
+    if (raw && JSON.parse(raw)?.app === "office") localStorage.removeItem(AGENT_CONTEXT_STORAGE_KEY);
+  } catch {
+    // Storage may be disabled or owned by a different client version.
+  }
+}
 
 export type OfficeAgentFormat = "doc" | "sheet" | "deck" | "mindmap" | "whiteboard";
 
@@ -63,42 +71,4 @@ export function buildOfficeAgentContext(
     },
     returnUrl: typeof window !== "undefined" ? window.location.href : undefined,
   };
-}
-
-export function useOfficeAgentProposals(
-  artifactId: string,
-  format: OfficeAgentFormat,
-  onAccept?: (proposal: AgentRevisionProposal) => void | Promise<void>,
-) {
-  const [proposals, setProposals] = useState<AgentRevisionProposal[]>([]);
-
-  useEffect(() => {
-    const marker = `/office/${format}/${artifactId}`;
-    return subscribeAgentProposals((proposal) => {
-      if (!proposal.uri.includes(marker)) return;
-      setProposals((prev) => {
-        const next = prev.filter((item) => item.id !== proposal.id);
-        return [proposal, ...next].slice(0, 5);
-      });
-    });
-  }, [artifactId, format]);
-
-  const accept = useCallback(
-    async (proposal: AgentRevisionProposal) => {
-      try {
-        await onAccept?.(proposal);
-      } finally {
-        publishProposalDecision(proposal.id, proposal.uri, "accepted");
-        setProposals((prev) => prev.filter((item) => item.id !== proposal.id));
-      }
-    },
-    [onAccept],
-  );
-
-  const reject = useCallback((proposal: AgentRevisionProposal) => {
-    publishProposalDecision(proposal.id, proposal.uri, "rejected");
-    setProposals((prev) => prev.filter((item) => item.id !== proposal.id));
-  }, []);
-
-  return { proposals, accept, reject };
 }

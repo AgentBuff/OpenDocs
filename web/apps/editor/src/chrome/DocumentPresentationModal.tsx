@@ -1,3 +1,4 @@
+import { AssetImage } from "../hooks/AssetImage.js";
 import { scriptParts } from "../typography/scriptFonts.js";
 import { capsCss, secondWaveCss, underlineCss } from "../blocks/characterStyles.js";
 import { characterWidthStyle } from "../blocks/richText.js";
@@ -235,7 +236,7 @@ function SlideItemView({ item, assetUrl }: { item: SlideItem; assetUrl: (id: str
         </table>
       );
     case "image":
-      return <img className="doc-present__image" src={assetUrl(item.assetId)} alt={item.alt} />;
+      return <AssetImage className="doc-present__image" src={assetUrl(item.assetId)} alt={item.alt} />;
     case "divider":
       return <hr className="doc-present__divider" />;
   }

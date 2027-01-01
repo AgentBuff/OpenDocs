@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import {test,expect} from "@playwright/test";
 import {checkedControl} from "../support/toolbarChecks.js";
 
@@ -7,7 +8,7 @@ test("正文提及保留原文，撤权时拒绝插入，站内提醒跳转到�
   const url=root+"/"+id;
   const peer="design-01";
   const grant=url+"/collaborators/"+peer;
-  const headers={"x-oo-user":peer};
+  const headers=actorHeaders(peer);
   const inbox=async()=> (await (await request.get(root+"/notifications",{headers})).json()).items
     .filter((item:{event:string;artifactId:string})=>item.event==="mention" && item.artifactId===id);
   try {
@@ -42,7 +43,7 @@ test("正文提及保留原文，撤权时拒绝插入，站内提醒跳转到�
     expect((await inbox())[0].threadId).toBe(threads[0].threadId);
     await page.reload();
     await expect(body).toHaveText("预算 @design-01 复核");
-    const recipient = await browser.newPage({baseURL,extraHTTPHeaders:headers});
+    const recipient = await browser.newPage({baseURL,...actorSession(headers)});
     try {
       await recipient.goto("/");
       await recipient.getByRole("button",{name:"协作通知",exact:true}).click();

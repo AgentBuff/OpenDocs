@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { unzipSync, strFromU8 } from "fflate";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
@@ -139,7 +140,7 @@ test("形状浮动不占正文行，叠放、置底、撤销、重开、打印�
       ).ok(),
     ).toBeTruthy();
     const viewer = await browser.newPage({
-      extraHTTPHeaders: { "x-oo-user": user },
+      ...actorSession(actorHeaders(user)),
     });
     try {
       await viewer.goto("/?doc=" + doc.url.split("/").pop() + "&shared=1");

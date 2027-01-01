@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "../support/officeIdentity.js";
 import { checkedControl } from "../support/toolbarChecks.js";
 import { expect, test, type Page } from "@playwright/test";
 import type { SceneElement, SnapshotEnvelope } from "@open-office/schema/artifact";
@@ -171,9 +172,9 @@ board("topic toolbar, lock, separate roots, clipboard, reader and history copies
     const snapshot = await (await request.get(base + "/" + copy.id + "/snapshot")).json();
     expect(snapshot.artifact.payload.data.elements).toEqual(original.elements);
   } finally { await deleteFixture(request, { artifactId: copy.id, revision: 1 }); }
-  if (process.env.OO_TRUST_USER_HEADER === "1") {
+  if (hasTestIdentities) {
     expect((await request.put(base + "/" + id + "/collaborators/topic-reader", { data: { role: "viewer" } })).ok()).toBeTruthy();
-    const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "topic-reader" } });
+    const reader = await browser.newPage(actorSession(actorHeaders("topic-reader")));
     try {
       await reader.goto("/?doc=" + id + "&shared=1");
       await expect(reader.getByRole("main", { name: "只读白板" })).toBeVisible();

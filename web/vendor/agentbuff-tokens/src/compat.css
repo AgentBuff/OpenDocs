@@ -1,0 +1,301 @@
+/* ============================================================================
+ * @agentbuff/tokens — Backward-Compatible Alias Layer
+ * Seamlessly maps legacy CSS variables across all 6 apps:
+ *   Core   (--bg-*, --text-*, --border-*, --brand*, --radius-*, --shadow-*)
+ *   Studio / Kiln / Frame / Rivet (--theme-*, --oas-*, --stage-shadow, --island-*)
+ *   Office (--oo-color-*, --oo-radius-*, --oo-shadow-*, --oo-motion-*)
+ *
+ * IMPORTANT: All legacy asymmetric sculpted corners (--radius-stage,
+ * --oo-radius-stage, --oo-radius-btn, --oo-radius-card, etc.) are unified to
+ * symmetric --ab-radius-* steps here.
+ * ============================================================================ */
+
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"],
+:root[data-theme="soft"],
+[data-theme="light"],
+[data-theme="dark"],
+[data-theme="soft"],
+.oo-theme-root,
+.oo-theme--light,
+.oo-theme--dark,
+.oo-theme--soft,
+.oo-theme--office-light,
+.oo-theme--office-dark,
+.oo-theme--office-soft {
+  /* ---- Brand & Core aliases ---- */
+  --brand: var(--ab-primary);
+  --brand-hover: var(--ab-primary-hover);
+  --brand-active: var(--ab-primary-active);
+  --brand-contrast: var(--ab-primary-fg);
+  --brand-plate-start: var(--ab-primary);
+  --brand-plate-end: var(--ab-primary-hover);
+  --brand-plate-fg: var(--ab-primary-fg);
+  --brand-plate-spark: var(--ab-fg-subtle);
+
+  --bg-canvas: var(--ab-bg-canvas);
+  --bg-stage: var(--ab-bg-stage);
+  --bg-surface: var(--ab-bg-surface);
+  --bg-card: var(--ab-bg-surface);
+  --bg-subtle: var(--ab-bg-subtle);
+  --bg-hover: var(--ab-bg-hover);
+  --bg-active: var(--ab-bg-active);
+  --bg-code: var(--ab-bg-code);
+  --bg-code-light: var(--ab-bg-code-subtle);
+
+  --border-subtle: var(--ab-border-subtle);
+  --border-default: var(--ab-border);
+  --border-color: var(--ab-border);
+  --border-strong: var(--ab-border-strong);
+  --border-focus: var(--ab-border-focus);
+
+  --text-primary: var(--ab-fg);
+  --text-secondary: var(--ab-fg-secondary);
+  --text-muted: var(--ab-fg-muted);
+  --text-subtle: var(--ab-fg-subtle);
+  --text-inverse: var(--ab-fg-inverse);
+
+  --accent: var(--ab-primary);
+  --accent-hover: var(--ab-primary-hover);
+  --accent-active: var(--ab-primary-active);
+  --accent-soft: var(--ab-primary-soft);
+  --accent-border: var(--ab-border-strong);
+  --accent-ring: var(--ab-ring-focus);
+
+  /* Semantic palette aliases (Core / Studio / Kiln) */
+  --emerald-bg: var(--ab-success-bg);
+  --emerald-text: var(--ab-success);
+  --emerald-border: var(--ab-success-border);
+  --emerald-solid: var(--ab-success);
+
+  --amber-bg: var(--ab-warning-bg);
+  --amber-text: var(--ab-warning);
+  --amber-border: var(--ab-warning-border);
+  --amber-solid: var(--ab-warning);
+
+  --rose-bg: var(--ab-danger-bg);
+  --rose-text: var(--ab-danger);
+  --rose-border: var(--ab-danger-border);
+  --rose-solid: var(--ab-danger);
+
+  --blue-bg: var(--ab-bg-subtle);
+  --blue-text: var(--ab-fg);
+  --blue-border: var(--ab-border);
+
+  --violet-bg: var(--ab-bg-subtle);
+  --violet-text: var(--ab-fg-secondary);
+  --violet-border: var(--ab-border);
+
+  --slate-bg: var(--ab-bg-subtle);
+  --slate-text: var(--ab-fg-secondary);
+  --slate-border: var(--ab-border);
+
+  /* ---- Studio / Kiln / Frame / Rivet (--theme-* & --oas-*) ---- */
+  --theme-canvas: var(--ab-bg-canvas);
+  --theme-stage-bg: var(--ab-bg-stage);
+  --theme-surface: var(--ab-bg-surface);
+  --theme-surface-soft: var(--ab-bg-subtle);
+  --theme-surface-raised: var(--ab-bg-surface-raised);
+  --theme-surface-muted: var(--ab-bg-muted);
+  --theme-selection: var(--ab-bg-active);
+  --theme-hover: var(--ab-bg-hover);
+  --theme-active-bg: var(--ab-bg-active);
+
+  --theme-text: var(--ab-fg);
+  --theme-text-primary: var(--ab-fg);
+  --theme-text-secondary: var(--ab-fg-secondary);
+  --theme-text-muted: var(--ab-fg-muted);
+  --theme-text-on-color: var(--ab-primary-fg);
+
+  --theme-border: var(--ab-border);
+  --theme-border-soft: var(--ab-border-subtle);
+  --theme-accent-border: var(--ab-border-strong);
+  --theme-accent: var(--ab-primary);
+  --theme-accent-fill: var(--ab-primary);
+  --theme-accent-soft: var(--ab-primary-soft);
+
+  --theme-success: var(--ab-success);
+  --theme-warning: var(--ab-warning);
+  --theme-danger: var(--ab-danger);
+  --theme-violet: var(--ab-fg-secondary);
+  --theme-cyan: var(--ab-fg-secondary);
+
+  --theme-tint-blue: var(--ab-bg-subtle);
+  --theme-tint-green: var(--ab-success-bg);
+  --theme-tint-amber: var(--ab-warning-bg);
+  --theme-tint-violet: var(--ab-bg-subtle);
+  --theme-tint-cyan: var(--ab-bg-subtle);
+  --theme-tint-rose: var(--ab-danger-bg);
+
+  --theme-editor-bg: var(--ab-bg-stage);
+  --theme-editor-text: var(--ab-fg);
+  --theme-overlay: var(--ab-bg-overlay);
+
+  --stage-shadow: var(--ab-shadow-plane);
+  --island-bg: var(--ab-bg-surface);
+  --island-border: var(--ab-border);
+  --table-header-bg: var(--ab-table-header-bg);
+  --table-row-hover: var(--ab-table-row-hover);
+  --table-divider: var(--ab-table-divider);
+  --table-chip-bg: var(--ab-bg-subtle);
+  --table-chip-border: var(--ab-border);
+
+  --oas-primary: var(--ab-primary);
+  --oas-primary-light: var(--ab-primary-hover);
+  --oas-primary-bg: var(--ab-primary-soft);
+  --oas-primary-bg-hover: var(--ab-primary-soft-hover);
+  --oas-text: var(--ab-fg);
+  --oas-text-secondary: var(--ab-fg-secondary);
+  --oas-text-muted: var(--ab-fg-muted);
+  --oas-border: var(--ab-border);
+  --oas-bg: var(--ab-bg-canvas);
+  --oas-surface: var(--ab-bg-surface);
+  --oas-tint-blue: var(--ab-bg-subtle);
+  --oas-tint-green: var(--ab-success-bg);
+  --oas-tint-amber: var(--ab-warning-bg);
+  --oas-tint-violet: var(--ab-bg-subtle);
+  --oas-tint-cyan: var(--ab-bg-subtle);
+  --oas-tint-rose: var(--ab-danger-bg);
+  --oas-shadow-sm: var(--ab-shadow-xs);
+  --oas-shadow-card: var(--ab-shadow-frame);
+  --oas-shadow-hover: var(--ab-shadow-toast);
+  --oas-shadow-pop: var(--ab-shadow-popover);
+
+  /* ---- Typography, Radius (strictly symmetric), Shadow, Layout ---- */
+  --font-sans: var(--ab-font-sans);
+  --font-mono: var(--ab-font-mono);
+  --fs-display: var(--ab-fs-display);
+  --fs-h2: var(--ab-fs-lg);
+  --fs-h3: var(--ab-fs-body);
+  --fs-body: var(--ab-fs-body);
+  --fs-sm: var(--ab-fs-sm);
+  --fs-xs: var(--ab-fs-xs);
+
+  --radius-xs: var(--ab-radius-xs);
+  --radius-sm: var(--ab-radius-sm);
+  --radius-md: var(--ab-radius-md);
+  --radius-lg: var(--ab-radius-lg);
+  --radius-xl: var(--ab-radius-xl);
+  --radius-2xl: var(--ab-radius-2xl);
+  --radius-stage: var(--ab-radius-xl);
+  --radius-full: var(--ab-radius-pill);
+
+  --shadow-xs: var(--ab-shadow-xs);
+  --shadow-sm: var(--ab-shadow-frame);
+  --shadow-md: var(--ab-shadow-toast);
+  --shadow-lg: var(--ab-shadow-dialog);
+
+  --sidebar-width: var(--ab-sidebar-w);
+  --topbar-height: var(--ab-topbar-h);
+  --content-max-width: var(--ab-content-max-w);
+  --ease-out: var(--ab-ease);
+  --duration-fast: var(--ab-duration-fast);
+  --duration-base: var(--ab-duration-base);
+
+  /* ---- Office (--oo-*) full compat layer ---- */
+  --oo-font-sans: var(--ab-font-sans);
+  --oo-font-mono: var(--ab-font-mono);
+  --oo-theme-mode: var(--ab-theme-mode);
+
+  --oo-color-canvas: var(--ab-bg-canvas);
+  --oo-color-stage: var(--ab-bg-stage);
+  --oo-color-surface: var(--ab-bg-surface);
+  --oo-color-surface-raised: var(--ab-bg-surface-raised);
+  --oo-color-surface-soft: var(--ab-bg-subtle);
+  --oo-color-surface-muted: var(--ab-bg-muted);
+  --oo-color-surface-hover: var(--ab-bg-hover);
+  --oo-color-surface-active: var(--ab-bg-active);
+  --oo-color-editor-bg: var(--ab-bg-canvas);
+  --oo-color-paper: var(--ab-bg-surface);
+
+  --oo-color-border: var(--ab-border);
+  --oo-color-border-soft: var(--ab-border-subtle);
+  --oo-color-border-strong: var(--ab-border-strong);
+  --oo-color-border-focus: var(--ab-border-focus);
+
+  --oo-color-text: var(--ab-fg);
+  --oo-color-text-secondary: var(--ab-fg-secondary);
+  --oo-color-text-muted: var(--ab-fg-muted);
+  --oo-color-text-tertiary: var(--ab-fg-muted);
+  --oo-color-text-disabled: var(--ab-fg-disabled);
+  --oo-color-text-inverse: var(--ab-fg-inverse);
+
+  --oo-color-accent: var(--ab-primary);
+  --oo-color-accent-fill: var(--ab-primary);
+  --oo-color-accent-hover: var(--ab-primary-hover);
+  --oo-color-accent-active: var(--ab-primary-active);
+  --oo-color-accent-strong: var(--ab-primary-hover);
+  --oo-color-accent-soft: var(--ab-primary-soft);
+  --oo-color-accent-border: var(--ab-border-strong);
+
+  --oo-color-brand-plate-start: var(--ab-primary);
+  --oo-color-brand-plate-end: var(--ab-primary-hover);
+  --oo-color-brand-plate-fg: var(--ab-primary-fg);
+  --oo-color-brand-plate-spark: var(--ab-fg-subtle);
+
+  --oo-color-success: var(--ab-success);
+  --oo-color-success-soft: var(--ab-success-bg);
+  --oo-color-warning: var(--ab-warning);
+  --oo-color-warning-soft: var(--ab-warning-bg);
+  --oo-color-danger: var(--ab-danger);
+  --oo-color-danger-soft: var(--ab-danger-bg);
+  --oo-color-violet: var(--ab-fg-secondary);
+  --oo-color-violet-soft: var(--ab-bg-subtle);
+  --oo-color-cyan: var(--ab-fg-secondary);
+  --oo-color-cyan-soft: var(--ab-bg-subtle);
+  --oo-color-overlay: var(--ab-bg-overlay);
+
+  /* Office radii unified to symmetric --ab-radius-* (ZERO asymmetric corners) */
+  --oo-radius-none: var(--ab-radius-none);
+  --oo-radius-sm: var(--ab-radius-xs);
+  --oo-radius-md: var(--ab-radius-sm);
+  --oo-radius-lg: var(--ab-radius-lg);
+  --oo-radius-xl: var(--ab-radius-xl);
+  --oo-radius-round: var(--ab-radius-pill);
+  --oo-radius-stage: var(--ab-radius-xl);
+  --oo-radius-stage-top: var(--ab-radius-xl);
+  --oo-radius-card: var(--ab-radius-xl);
+  --oo-radius-kpi: var(--ab-radius-lg);
+  --oo-radius-island-left: var(--ab-radius-md);
+  --oo-radius-island-mid: var(--ab-radius-md);
+  --oo-radius-island-right: var(--ab-radius-md);
+  --oo-radius-pill-asym: var(--ab-radius-pill);
+  --oo-radius-btn: var(--ab-radius-md);
+  --oo-radius-badge: var(--ab-radius-pill);
+  --oo-radius-dialog: var(--ab-radius-xl);
+  --oo-radius-drawer-rtl: var(--ab-radius-xl);
+  --oo-radius-popover: var(--ab-radius-md);
+  --oo-radius-nav-wing: var(--ab-radius-sm);
+  --oo-radius-nav-hero: var(--ab-radius-md);
+  --oo-button-radius: var(--ab-radius-md);
+  --oo-toolbar-item-radius: var(--ab-radius-sm);
+  --oo-menu-radius: var(--ab-radius-md);
+  --oo-radius-overlay: var(--ab-radius-md);
+
+  /* Office shadows & motion */
+  --oo-shadow-1: var(--ab-shadow-xs);
+  --oo-shadow-2: var(--ab-shadow-toast);
+  --oo-shadow-3: var(--ab-shadow-dialog);
+  --oo-stage-shadow: var(--ab-shadow-plane);
+  --oo-shadow-card: var(--ab-shadow-frame);
+  --oo-shadow-card-hover: var(--ab-shadow-toast);
+  --oo-shadow-popover: var(--ab-shadow-popover);
+  --oo-focus-ring: var(--ab-focus-ring);
+  --oo-selection-bg: var(--ab-bg-selection);
+  --oo-scrollbar-thumb: var(--ab-scrollbar-thumb);
+  --oo-switch-track-off: var(--ab-switch-track-off);
+  --oo-switch-thumb-off: var(--ab-switch-thumb);
+  --oo-motion-fast: var(--ab-duration-fast);
+  --oo-motion-normal: var(--ab-duration-base);
+  --oo-motion-slow: var(--ab-duration-slow);
+  --oo-motion-ease: var(--ab-ease);
+  --oo-island-bg: var(--ab-bg-subtle);
+  --oo-island-border: var(--ab-border);
+  --oo-table-header-bg: var(--ab-table-header-bg);
+  --oo-table-row-hover: var(--ab-table-row-hover);
+  --oo-table-divider: var(--ab-table-divider);
+  --oo-table-chip-bg: var(--ab-bg-subtle);
+  --oo-table-chip-border: var(--ab-border);
+  --oo-canvas-glow: var(--ab-bg-canvas);
+}

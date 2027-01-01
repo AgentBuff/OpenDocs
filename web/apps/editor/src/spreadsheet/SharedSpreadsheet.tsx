@@ -5,11 +5,12 @@ import { SavedFilterViews } from "./SavedFilterViews.js";
 import { SpreadsheetFindPanel, useSpreadsheetFind } from "./SpreadsheetFindPanel.js";
 import { SpreadsheetPrint, usePrintShortcut } from "./SpreadsheetPrint.js";
 import type { PrintSource } from "./spreadsheetPrintData.js";
-import type { RosterDraft } from "./movedRosterDraft.js";
+import { nextSheetAccess, type SheetAccess } from "./sharedSheetAccess.js";
+import { reconnectLifetime, type RosterDraft } from "./movedRosterDraft.js";
 import { changedFilter, inferredFilter, useFilterView } from "./spreadsheetFilterView.js";
-import { watchSpreadsheetAccess } from "../runtime/fileAccessUpdates.js";
+import { watchSpreadsheetAccess, watchSpreadsheetClaims } from "../runtime/fileAccessUpdates.js";
 import { SpreadsheetPeople, useSpreadsheetPresence } from "./SpreadsheetPresence.js";
-import { downloadAuthenticatedFile } from "../auth/index.js";
+import { downloadAuthenticatedFile, useOptionalAuth } from "../auth/index.js";
 import { useArtifactVisit } from "../hooks/useArtifactVisit.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { mergedAnchor, selectionRange, type CellSelection } from "@open-office/spreadsheet-ui";
@@ -24,53 +25,61 @@ import { useSpreadsheetSession } from "./useSpreadsheetSession.js";
 type Props = { id: string; title: string; onBack(): void };
 type ViewerOptions = { canComment: boolean; canCopy: boolean; recheck(): void };
 export function SharedSpreadsheet({ role, recheck, canComment, canCopy, ...props }: Props & ViewerOptions & { role: "viewer" | "editor" }) {
-  const [policy, setPolicy] = useState<(SpreadsheetPolicy & { sessionKey: number })>();
+  const [session, setSession] = useState<SheetAccess>();
+  const policy = session?.policy;
+  const actor = useOptionalAuth()?.actor;
+  const principal = actor && JSON.stringify([actor.tenantId, actor.userId]);
   const rosterDraft = useRef<RosterDraft | null>(null);
   useLayoutEffect(() => {
-    if (!policy || role !== "editor") rosterDraft.current = null;
-  }, [policy, role]);
+    const saved = rosterDraft.current;
+    if (!saved) return;
+    if (!principal || saved.principal !== principal || saved.id !== props.id || role !== "editor" ||
+        (!policy && saved.disconnectedAt === undefined)) {
+      rosterDraft.current = null;
+    } else if (!policy) {
+      const expiry = window.setTimeout(() => {
+        if (rosterDraft.current === saved) rosterDraft.current = null;
+      }, Math.max(0, saved.disconnectedAt! + reconnectLifetime - Date.now()));
+      return () => window.clearTimeout(expiry);
+    }
+  }, [policy, role, props.id, principal]);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true, sequence = 0, known = -1, required = -1;
+    let stopClaims: (() => void) | undefined;
     const read = async () => {
+      if (!navigator.onLine) return;
       const n = ++sequence;
       try {
         const [permissions, access] = await Promise.all([api.spreadsheetProtections(props.id), api.documentAccess(props.id)]);
         if (!active || n !== sequence) return;
-        if (permissions.version < required) {
-          setPolicy(undefined); setError("权限已更改，正在重新核对…"); return;
+        if (permissions.version < Math.max(known, required)) {
+          setSession(undefined); setError("权限已更改，正在重新核对…"); return;
         }
         known = permissions.version;
-        if (access.role !== role) { setPolicy(undefined); recheck(); return; }
-        // Effective merge coverage can change even if no owner edited the protection rules.
-        setPolicy(current => {
-          // A tail display change invalidates hints via policy.version, but does
-          // not change the cell permissions or assignments in a roster draft.
-          const grants = (p: SpreadsheetPolicy) => JSON.stringify(p.privateColumns?.map(({maskRules: _, ...c}) => c));
-          const same = current && current.collectionSheetId === permissions.collectionSheetId &&
-            JSON.stringify(current.rules) === JSON.stringify(permissions.rules) &&
-            grants(current) === grants(permissions);
-          if (same && current.version === permissions.version) return current;
-          // Editing someone else's assignment must not drop my unsaved entry.
-          // First-writer policies also change with cell writes at the same policy version.
-          const masksChanged = same && JSON.stringify(current.privateColumns?.map(c => c.maskRules)) !==
-            JSON.stringify(permissions.privateColumns?.map(c => c.maskRules));
-          const unaffected = same && permissions.privateColumns?.length &&
-            (masksChanged || permissions.privateColumns.every(column => column.assignedRows !== undefined));
-          return { ...permissions, sessionKey: unaffected ? current.sessionKey : permissions.version };
-        });
+        if (access.role !== role) { rosterDraft.current = null; setSession(undefined); recheck(); return; }
+        if (permissions.privateColumns?.some(c => c.assignedRows === undefined)) {
+          stopClaims ??= watchSpreadsheetClaims(props.id, read);
+        } else {
+          stopClaims?.();
+          stopClaims = undefined;
+        }
+        setSession(current => nextSheetAccess(current, permissions));
         setChecking(false);
         setError("");
       } catch (reason) {
         if (!active || n !== sequence) return;
-        setPolicy(undefined); setError("无法确认访问权限，请联网重试。");
-        if (reason instanceof ApiRequestError && [401, 403, 404].includes(reason.status)) recheck();
+        setSession(undefined); setError("无法确认访问权限，请联网重试。");
+        if (reason instanceof ApiRequestError && [401, 403, 404].includes(reason.status)) {
+          rosterDraft.current = null;
+          recheck();
+        }
       }
     };
     const stop = watchSpreadsheetAccess(props.id, notice => {
       if (notice.role !== role) {
-        sequence++; setPolicy(undefined); recheck(); return;
+        sequence++; rosterDraft.current = null; setSession(undefined); recheck(); return;
       }
       if (notice.protectionVersion <= Math.max(known, required)) return;
       required = notice.protectionVersion;
@@ -79,7 +88,11 @@ export function SharedSpreadsheet({ role, recheck, canComment, canCopy, ...props
     });
     const offline = () => {
       sequence++;
-      setPolicy(undefined);
+      const saved = rosterDraft.current;
+      if (saved && saved.disconnectedAt === undefined) {
+        rosterDraft.current = { ...saved, disconnectedAt: Date.now() };
+      }
+      setSession(undefined);
       setError("网络已断开，请联网后重新核对表格权限。");
     };
     const visible = () => { if (!document.hidden) void read(); };
@@ -94,19 +107,19 @@ export function SharedSpreadsheet({ role, recheck, canComment, canCopy, ...props
     window.addEventListener("offline", offline);
     document.addEventListener("visibilitychange", visible);
     return () => {
-      active = false; stop(); clearTimeout(timer);
+      active = false; stop(); stopClaims?.(); clearTimeout(timer);
       window.removeEventListener("focus", read);
       window.removeEventListener("online", read);
       window.removeEventListener("offline", offline);
       document.removeEventListener("visibilitychange", visible);
     };
   }, [props.id, recheck, role]);
-  if (!policy) return <main className="viewer-error"><p role="status">{error || "正在确认表格权限…"}</p><button onClick={props.onBack}>返回文件列表</button></main>;
+  if (!session || !policy) return <main className="viewer-error"><p role="status">{error || "正在确认表格权限…"}</p><button onClick={props.onBack}>返回文件列表</button></main>;
   return <div style={{ display: "contents" }} className={checking ? "ss-rechecking" : undefined}
     onKeyDownCapture={event => { if (checking) { event.preventDefault(); event.stopPropagation(); } }}
     onCopyCapture={event => { if (checking) event.preventDefault(); }}>
-    {role === "editor" ? <SpreadsheetStudio rosterDraft={rosterDraft} key={policy.sessionKey} {...props} policy={policy} />
-      : <SpreadsheetReader {...{ canComment, canCopy, recheck }} key={policy.sessionKey} {...props} policy={policy} />}
+    {role === "editor" ? <SpreadsheetStudio rosterDraft={rosterDraft} key={JSON.stringify([principal, session.generation])} {...props} policy={policy} />
+      : <SpreadsheetReader {...{ canComment, canCopy, recheck }} key={session.generation} {...props} policy={policy} />}
   </div>;
 }
 
@@ -117,14 +130,15 @@ function SpreadsheetReader({ id, title, onBack, policy, canComment, canCopy, rec
   const [dismissed, dismiss] = useState<string>();
   const smart = session.fullModel?.sheets.find(s => s.id === session.activeSheetId && s.metadata.smartTable);
   const [selection, setSelection] = useState<CellSelection | null>(null);
-  const [extra, setExtra] = useState<PrintSource["areas"]>([]);
-  const select=(value:React.SetStateAction<CellSelection | null>)=>{setExtra([]);setSelection(value);};
-  useLayoutEffect(()=>setExtra([]),[policy.version,session.activeSheetId]);
+  const [located,setLocated]=useState<{sheetId:string; extras:PrintSource["areas"]}>();
+  const extra=located && located.sheetId===session.activeSheetId ? located.extras : [];
+  const select=(value:React.SetStateAction<CellSelection | null>)=>{setLocated(undefined);setSelection(value);};
+  useLayoutEffect(()=>setLocated(undefined),[policy.version]);
   const full = session.fullModel?.sheets.find(s => s.id === session.activeSheetId);
   const allowPersonalSort=!policy.privateColumns?.length && !policy.rules.some(r=>r.defaultAccess==="hidden");
   const view = useFilterView(full, session.projectWindow, undefined,allowPersonalSort);
   const personalSort=view.own?.sort;
-  useLayoutEffect(()=>setExtra([]),[personalSort]);
+  useLayoutEffect(()=>{if (personalSort) setLocated(undefined);},[personalSort]);
   const traceAllowed=allowPersonalSort && !personalSort && !!session.fullModel && !session.loading;
   const trace=useFormulaTrace(session.offlineState.snapshot,JSON.stringify([id,policy.version]),traceAllowed);
   const selected=selectionRange(selection, session.bounds, sheet?.metadata.mergedRanges);
@@ -207,14 +221,15 @@ function SpreadsheetReader({ id, title, onBack, policy, canComment, canCopy, rec
       }}>下载 Excel</button>}
     </header>
     {find.tab && session.fullModel && sheet && <SpreadsheetFindPanel
-      locator={{bounds:session.bounds,snapshot:session.offlineState.snapshot ?? undefined,focus:selection?.kind==="cells" ? selection.active ?? selection.anchor :
-        {row:selected?.startRow ?? 0,column:selected?.startColumn ?? 0},apply:matches=>{
+      locator={{bounds:session.bounds,boundsFor:session.boundsFor,snapshot:session.offlineState.snapshot ?? undefined,focus:selection?.kind==="cells" ? selection.active ?? selection.anchor :
+        {row:selected?.startRow ?? 0,column:selected?.startColumn ?? 0},apply:(sheetId,matches)=>{
         const [first,...extras]=matches;
         const anchor={row:first.startRow,column:first.startColumn};
-        dismiss(sheet.id);
+        dismiss(sheetId);
+        session.setActiveSheetId(sheetId);
         setSelection({kind:"cells",anchor,focus:{row:first.endRow,column:first.endColumn}});
-        setExtra(extras);
-        setDestination({sheetId:sheet.id,...anchor});
+        setLocated({sheetId,extras});
+        setDestination({sheetId,...anchor});
       }}}
       sample={searchArea && !view.rows.has(searchArea.startRow) ? {row:searchArea.startRow,column:searchArea.startColumn} : undefined}
       tab={find.tab} open={find.open} highlight={find.highlight} onClose={find.onClose}

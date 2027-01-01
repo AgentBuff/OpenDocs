@@ -4,19 +4,19 @@
   margin: auto;
   width: min(416px, calc(100vw - 28px));
   max-height: calc(100dvh - 36px);
-  padding: 22px;
-  border: 1px solid var(--oo-color-border);
-  border-radius: 16px;
-  box-shadow: var(--oo-shadow-popover);
-  color: var(--oo-color-text);
-  background: var(--oo-color-surface-raised);
+  padding: var(--ab-dialog-padding, 24px);
+  border: 0;
+  border-radius: var(--ab-radius-xl, 16px);
+  box-shadow: var(--ab-shadow-dialog, var(--oo-shadow-3));
+  color: var(--ab-text-primary, var(--oo-color-text));
+  background: var(--ab-bg-popover, var(--oo-color-surface-raised));
   text-align: start;
   white-space: normal;
   overflow: auto;
   overscroll-behavior: contain;
 }
-.file-security::backdrop { background: rgb(18 22 31 / 40%); }
-.file-security h2 { margin: 0 0 18px; font-size: 18px; font-weight: 650; }
+.file-security::backdrop { background: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22)); }
+.file-security h2 { margin: 0 0 18px; font-size: 16px; font-weight: 600; letter-spacing: -0.015em; }
 .file-security fieldset { min-inline-size: 0; margin: 0; border: none; padding: 0; }
 .file-security legend { margin-bottom: 10px; font-size: 12px; color: var(--oo-color-text-secondary); padding: 0; }
 .document-share .file-security label { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 500; color: inherit; margin: 0; }

@@ -84,7 +84,7 @@ function run(plan) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OO_|VITE_|PLAYWRIGHT_JSON_|DATABASE_URL$)/.test(key)));
   const result = spawnSync(process.execPath, [cli, "test", "-c", path, ...args], {
     cwd: web, stdio: ["ignore", plan ? "ignore" : "inherit", "inherit"],
-    env: { ...env, OO_TRUST_USER_HEADER: "1", PLAYWRIGHT_JSON_OUTPUT_FILE: reports(plan ? "plan.json" : "run.json") },
+    env: { ...env, SHEET_TEST_KEY: "", OO_LEGACY_CANDIDATE: "1", OO_TRUST_USER_HEADER: "1", PLAYWRIGHT_JSON_OUTPUT_FILE: reports(plan ? "plan.json" : "run.json") },
   });
   if (result.error) throw result.error;
   if (result.signal || (plan && result.status !== 0)) throw new Error("Playwright 运行失败，请检查回归目录");

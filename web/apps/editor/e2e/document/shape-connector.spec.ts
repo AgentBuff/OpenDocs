@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
@@ -214,7 +215,7 @@ test("只读分享、分页预览和打印保留连接，不暴露编辑操作",
       ).ok(),
     ).toBeTruthy();
     const viewer = await browser.newPage({
-      extraHTTPHeaders: { "x-oo-user": user },
+      ...actorSession(actorHeaders(user)),
     });
     try {
       await viewer.goto("/?doc=" + doc.url.split("/").pop() + "&shared=1");

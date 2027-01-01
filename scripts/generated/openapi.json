@@ -311,10 +311,10 @@
             "name": "If-Match",
             "in": "header",
             "required": true,
-            "description": "Quoted snapshot revision; must equal baseRevision.",
+            "description": "Quoted baseRevision. Only for local spreadsheet single-value writes with advertised cellWriteMode ss-cell-v1, a quoted ss-cell-v1:<protectionVersion>:<baseRevision> also permits verified independent changes. The revision must match the request body.",
             "schema": {
               "type": "string",
-              "pattern": "^\\\"[0-9]+\\\"$"
+              "pattern": "^\"([0-9]+|ss-cell-v1:(0|[1-9][0-9]*):[1-9][0-9]*)\"$"
             }
           },
           {
@@ -347,6 +347,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CommitResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Stable machine-readable error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }

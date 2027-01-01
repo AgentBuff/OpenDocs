@@ -1,3 +1,4 @@
+import { accountStorage } from "../auth/accountStorage.js";
 import { claimStoredDraftOwner } from "../runtime/browserDraftLease.js";
 import { parseDocumentSuggestion, parseDocumentReviewAnchor, type CreateDocumentReview, type DocumentReviewAnchor, type DocumentSuggestion, type DocumentReviewThread } from "@open-office/schema/api";
 
@@ -86,24 +87,24 @@ export function parseReviewDraft(value: unknown): ReviewDraft {
 }
 
 export function loadReviewDraft(artifactId: string, ownerId = owner()): ReviewDraft | null {
-  const raw = window.localStorage.getItem(reviewDraftKey(artifactId, ownerId));
+  const raw = accountStorage().getItem(reviewDraftKey(artifactId, ownerId));
   return raw ? parseReviewDraft(JSON.parse(raw)) : null;
 }
 
 export function saveReviewDraft(artifactId: string, draft: ReviewDraft, ownerId = owner()): void {
   const key = reviewDraftKey(artifactId, ownerId);
-  if (!draft.body && !draft.replacement && !draft.pending && !draft.actions.length && !Object.values(draft.replies).some(Boolean)) window.localStorage.removeItem(key);
-  else window.localStorage.setItem(key, JSON.stringify(draft));
+  if (!draft.body && !draft.replacement && !draft.pending && !draft.actions.length && !Object.values(draft.replies).some(Boolean)) accountStorage().removeItem(key);
+  else accountStorage().setItem(key, JSON.stringify(draft));
 }
 
 export async function claimReviewDraft(artifactId: string) {
   const prefix = reviewPrefix(artifactId);
-  const lease = await claimStoredDraftOwner(window.localStorage, prefix, prefix, owner(), raw => Boolean(parseReviewDraft(JSON.parse(raw))));
+  const lease = await claimStoredDraftOwner(accountStorage(), prefix, prefix, owner(), raw => Boolean(parseReviewDraft(JSON.parse(raw))));
   try { window.sessionStorage.setItem(ownerKey, lease.ownerId); } catch { fallbackOwner = lease.ownerId; }
   return lease;
 }
 
 // Read-only collaboration metadata cache; presence is deliberately excluded.
 export function saveReviewCache(page: import("@open-office/schema/api").DocumentReviewPage): void {
-  try { window.localStorage.setItem(`open-office:review-cache:v2:${encodeURIComponent(page.artifactId)}`, JSON.stringify(page)); } catch { /* Online reads remain usable when cache storage is unavailable. */ }
+  try { accountStorage().setItem(`open-office:review-cache:v2:${encodeURIComponent(page.artifactId)}`, JSON.stringify(page)); } catch { /* Online reads remain usable when cache storage is unavailable. */ }
 }

@@ -1,3 +1,4 @@
+import { actorHeaders } from "../support/officeIdentity.js";
 import { test, expect } from "@playwright/test";
 
 test("键入 @ 区分邮箱和提及，撤权后不写入，选人后须明确发送才提醒", async ({ page, request }) => {
@@ -7,7 +8,7 @@ test("键入 @ 区分邮箱和提及，撤权后不写入，选人后须明确�
   const peer = "design-01";
   const grant = url + "/collaborators/" + peer;
   const inbox = async () => (await (await request.get(root + "/notifications", {
-    headers: { "x-oo-user": peer },
+    headers: actorHeaders(peer),
   })).json()).items.filter((item: { artifactId: string; event: string }) => item.artifactId === id && item.event === "mention");
   try {
     expect((await request.put(grant, { data: { role: "editor" } })).ok()).toBeTruthy();

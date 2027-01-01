@@ -86,16 +86,49 @@ async fn writer_is_the_authenticated_principal_and_private_results_do_not_escape
     )
     .await;
     assert_eq!(data["mutations"], json!([]));
-    submit(
+    assert_eq!(data["invalidation"]["changedEntities"], json!([]));
+    let replay = submit(
         &app,
         &f,
-        "chris",
+        "bob",
         2,
         "write",
         vec![set(1, "bob-private")],
         200,
     )
     .await;
+    assert_eq!(replay["revision"], data["revision"]);
+    assert_eq!(replay["invalidation"], data["invalidation"]);
+    // Both sessions send the same client actor ID. Only the authenticated
+    // author can recover this receipt, and only for the same commands.
+    let denied = submit(
+        &app,
+        &f,
+        "chris",
+        2,
+        "write",
+        vec![set(1, "bob-private")],
+        403,
+    )
+    .await;
+    assert!(denied.get("invalidation").is_none());
+    submit(&app, &f, "bob", 2, "write", vec![set(1, "different")], 400).await;
+    let conflict = submit(
+        &app,
+        &f,
+        "chris",
+        2,
+        "stale-edit",
+        vec![set(2, "another")],
+        409,
+    )
+    .await;
+    assert_eq!(conflict["code"], "version_conflict");
+    assert!(conflict["details"]["changedEntities"].is_null());
+    assert_eq!(
+        read(&app, "alice", &snapshot).await["artifact"]["revision"],
+        3
+    );
     let b = read(&app, "bob", &snapshot).await.to_string();
     assert!(b.contains("bob-private") && !b.contains("old-private"));
     let a = read(&app, "alice", &snapshot).await.to_string();
@@ -1092,20 +1125,35 @@ async fn roster_formulas_stay_in_the_assigned_row_and_recheck_translated_pastes(
     .await;
     // D2:D3 becomes D4:E4. E4 must be checked against D3's
     // coordinates, so =B2 would reference somebody else's C3.
-    let transposed = |text: &str| json!({"type":"pasteRange","sheetId":"sheet-1",
+    let transposed = |text: &str| {
+        json!({"type":"pasteRange","sheetId":"sheet-1",
         "startRow":3,"startColumn":3,"rowCount":1,"columnCount":2,"mode":"all",
         "options":{"sourceTransposed":true,"skipBlanks":true},
         "sourceOrigin":{"row":1,"column":3},
-        "cells":[{"rowOffset":0,"columnOffset":1,"formula":text}]});
-    submit(&app, &file, "bob", 3, "transposed-other-row",
-        vec![num(3, 1, 900), transposed("=B2")],400).await;
+        "cells":[{"rowOffset":0,"columnOffset":1,"formula":text}]})
+    };
+    submit(
+        &app,
+        &file,
+        "bob",
+        3,
+        "transposed-other-row",
+        vec![num(3, 1, 900), transposed("=B2")],
+        400,
+    )
+    .await;
     submit(
         &app,
         &file,
         "bob",
         3,
         "relative",
-        vec![num(3, 1, 7), num(3, 2, 8), paste("=SUM(B2:C2)"),transposed("=B3")],
+        vec![
+            num(3, 1, 7),
+            num(3, 2, 8),
+            paste("=SUM(B2:C2)"),
+            transposed("=B3"),
+        ],
         200,
     )
     .await;
@@ -1218,7 +1266,16 @@ async fn mixed_column_paste_checks_each_formula_destination_and_rejects_the_whol
     .await;
     let mut arithmetic = paste(secret.clone(), on_public.clone());
     arithmetic["options"] = json!({"operation":"multiply","skipBlanks":true});
-    submit(&app, &file, "bob", 1, "private-arithmetic", vec![arithmetic], 400).await;
+    submit(
+        &app,
+        &file,
+        "bob",
+        1,
+        "private-arithmetic",
+        vec![arithmetic],
+        400,
+    )
+    .await;
     let empty = read(&app, "alice", &snapshot).await;
     assert_eq!(empty["artifact"]["revision"], 1);
     assert_eq!(
@@ -1434,4 +1491,57 @@ async fn named_ranges_are_workbook_edits_and_do_not_leak_into_private_views() {
         .await
         .to_string()
         .contains("PrivateTarget"));
+}
+
+#[tokio::test]
+async fn private_workbook_scopes_directory_reads_and_prevents_response_reuse() {
+    let app = TestApp::new().await;
+    let file = setup(&app).await;
+    let roster = format!("{file}/collaborators");
+    let directory = format!("{file}/spreadsheet-mention-candidates");
+    let public_cell = json!({"sheetId":"sheet-1","row":0,"column":1});
+    let policy = format!("{file}/spreadsheet-protections");
+    for (version, private) in [(0, true), (1, false)] {
+        call(
+            &app,
+            "alice",
+            "PATCH",
+            &policy,
+            toggle(version, 1, private),
+            200,
+        )
+        .await;
+        let expected = if private { 1 } else { 2 };
+        let direct = read(&app, "bob", &roster).await;
+        let people = call(&app, "bob", "POST", &directory, public_cell.clone(), 200).await;
+        let grants = direct["collaborators"].as_array().unwrap();
+        assert_eq!(grants.len(), expected);
+        assert!(grants.iter().any(|row| row["userId"] == "bob"));
+        let candidates = people.as_array().unwrap();
+        assert_eq!(candidates.len(), expected);
+        assert!(candidates.iter().any(|row| row["id"] == "alice"));
+        assert_eq!(
+            read(&app, "alice", &roster).await["collaborators"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        for (user, status) in [(Some("bob"), 200), (Some("outsider"), 403), (None, 401)] {
+            let mut request = Request::get(format!("{file}/snapshot"));
+            if let Some(user) = user {
+                request = request.header("authorization", bearer(user));
+            }
+            let response = app
+                .router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), status);
+            let mut values = response.headers().get_all("cache-control").iter();
+            assert_eq!(values.next().unwrap(), "private, no-store");
+            assert!(values.next().is_none());
+        }
+    }
 }

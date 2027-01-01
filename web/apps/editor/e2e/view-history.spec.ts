@@ -1,3 +1,4 @@
+import { actorHeaders, signInAs } from "./support/officeIdentity.js";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { checkedControl } from "./support/toolbarChecks.js";
@@ -47,14 +48,14 @@ for (const [kind, editor] of Object.entries(editors)) {
       if (kind === "document") {
         const user = "read-only-user";
         expect((await request.put(url + "/collaborators/" + user, { data: { role: "viewer" } })).ok()).toBeTruthy();
-        await reader.setExtraHTTPHeaders({ "x-oo-user": user });
+        await signInAs(reader, actorHeaders(user));
         await openTrackedPage(reader, id, true);
         await expect(reader.getByRole("article", { name: "文档正文" })).toBeVisible();
         await click("刷新记录");
         await expect(entries).toHaveCount(2);
         await expect(entries.first()).toContainText(user);
         await expect(views).toContainText("浏览人数 2");
-        expect((await reader.request.get(url + "/views", { headers: { "x-oo-user": user } })).status()).toBe(403);
+        expect((await reader.request.get(url + "/views", { headers: actorHeaders(user) })).status()).toBe(403);
       }
       const visits = kind === "document" ? 2 : 1;
       for (let i = visits; i < 21; i++)

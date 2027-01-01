@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import {
   expect,
   test,
@@ -535,11 +536,10 @@ test("分享阅读器初次打开和实时更新都按父级计算编号", async
   request,
   browser,
 }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const file = await createDocumentFixture(request, "分级编号只读");
-  const viewer = "viewer-" + crypto.randomUUID();
+  const viewer = await fixtureMember("viewer-" + crypto.randomUUID());
   const reader = await browser.newPage({
-    extraHTTPHeaders: { "x-oo-user": viewer },
+    ...actorSession(actorHeaders(viewer)),
   });
   try {
     const t = await prepare(page, request, file.artifactId);

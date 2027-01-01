@@ -40,6 +40,20 @@ struct Notification {
     seen: bool,
 }
 
+// A file can disappear or be unshared between the inbox query and the
+// discussion check. Drop its entire group, including any earlier share notice.
+fn visible_threads(
+    result: Result<Json<review::ReviewPage>, AppError>,
+) -> Result<Option<HashSet<String>>, AppError> {
+    match result {
+        Ok(Json(page)) => Ok(Some(
+            page.threads.into_iter().map(|t| t.thread_id).collect(),
+        )),
+        Err(AppError::NotFound(_) | AppError::Forbidden) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -52,7 +66,8 @@ pub async fn list(
     }
     crate::collection::flush_due(&state).await?;
     crate::smart_automation::flush_due(&state).await?;
-    let mut items = Vec::new();
+    let mut items: Vec<Notification> = Vec::new();
+    let mut inaccessible = HashSet::new();
     let mut visible: HashMap<String, HashSet<String>> = HashMap::new();
     // Scan beyond hidden messages so page lengths and cursors cannot reveal
     // which protected ranges have discussion threads.
@@ -75,6 +90,9 @@ pub async fn list(
         let count = rows.len();
         for mut row in rows {
             before = row.id;
+            if inaccessible.contains(&row.artifact_id) {
+                continue;
+            }
             if let Some(id) = &row.form_id {
                 let Some(title) = crate::collection::reminder_title(&state, &user, id).await?
                 else {
@@ -90,16 +108,20 @@ pub async fn list(
                 if let Some(thread) = &row.thread_id {
                     if !visible.contains_key(&row.artifact_id) {
                         // Use the same range and scene visibility rules as GET /reviews.
-                        let Json(page) = review::list(
+                        let result = review::list(
                             State(state.clone()),
                             user.clone(),
                             Path(row.artifact_id.clone()),
                         )
-                        .await?;
-                        visible.insert(
-                            row.artifact_id.clone(),
-                            page.threads.into_iter().map(|t| t.thread_id).collect(),
-                        );
+                        .await;
+                        let Some(threads) = visible_threads(result)? else {
+                            // A directory-wide revocation still fails the whole request.
+                            user.require_membership(&state).await?;
+                            items.retain(|item| item.artifact_id != row.artifact_id);
+                            inaccessible.insert(row.artifact_id);
+                            continue;
+                        };
+                        visible.insert(row.artifact_id.clone(), threads);
                     }
                     if !visible[&row.artifact_id].contains(thread) {
                         continue;
@@ -155,4 +177,34 @@ pub async fn mark_seen(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_discussions_are_hidden_without_masking_session_or_service_errors() {
+        for error in [AppError::NotFound("deleted".into()), AppError::Forbidden] {
+            assert!(visible_threads(Err(error)).unwrap().is_none());
+        }
+        for error in [
+            AppError::CoreAccessRevoked,
+            AppError::DirectoryExpired,
+            AppError::Unauthorized,
+            AppError::Database(sqlx::Error::RowNotFound),
+        ] {
+            assert!(visible_threads(Err(error)).is_err());
+        }
+        let page = review::ReviewPage {
+            viewer: None,
+            artifact_id: "active".into(),
+            revision: 1,
+            threads: vec![],
+        };
+        assert_eq!(
+            visible_threads(Ok(Json(page))).unwrap(),
+            Some(HashSet::new())
+        );
+    }
 }

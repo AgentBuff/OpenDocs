@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { strFromU8, unzipSync } from "fflate";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -276,7 +277,7 @@ test("格式修改、拖动、共享阅览、撤销和只读保护", async ({
       ).ok(),
     ).toBeTruthy();
     const reader = await browser.newPage({
-      extraHTTPHeaders: { "x-oo-user": user },
+      ...actorSession(actorHeaders(user)),
     });
     try {
       await reader.goto("/?doc=" + doc.url.split("/").pop() + "&shared=1");

@@ -165,7 +165,7 @@ export function SpreadsheetPrivacy({ id, target, sheet, revision, locate, close,
         <p>开启后，每个单元格的内容仅填写者和文件所有者可见。其他编辑者可以填写空白单元格。</p>
         <p>本列已有内容仅所有者可见。插入行列时，权限随原单元格移动。不能直接删除隐私列。</p>
       </>)}
-      {policy && (!enabled || savingRoster) && <p>隐私填写期间不能排序、撤销、恢复版本或转交所有权。</p>}
+      {policy && (!enabled || savingRoster) && <p>隐私填写期间不能排序、撤销、恢复版本或转交所有权。开启后不再自动保存离线副本，关闭页面前请完成同步。</p>}
       {policy && <p>{policy.storageEncrypted === true
         ? "服务端数据库和文件已加密存储。下载和离线副本需另行保护。"
         : policy.storageEncrypted === false

@@ -37,11 +37,40 @@ function gridReference(token: string): GridRange | null {
   return { startRow: Math.min(ra,rb), endRow: Math.max(ra,rb), startColumn: Math.min(ca,cb), endColumn: Math.max(ca,cb) };
 }
 
+// A modifier can append a separate function argument, but must not turn
+// ordinary arithmetic, text, or a grouping parenthesis into a list.
+export function canAppendReference(value: string, caret: number) {
+  if (!value.trimStart().startsWith("=") || !/^\s*(?:[,)]|$)/.test(value.slice(caret))) return false;
+  let matched = false;
+  for (const m of value.matchAll(tokens)) {
+    if (m.index >= caret) break;
+    if (m.index + m[0].length !== caret || /^["']/.test(m[0])) continue;
+    matched = !!gridReference(m[0]);
+    break;
+  }
+  if (!matched) return false;
+  const stack: boolean[] = [];
+  let quote = "";
+  for (let i = 0; i < caret; i++) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === quote && value[i+1] === quote) i++;
+      else if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(") stack.push(/[A-Za-z0-9_.]\s*$/.test(value.slice(0, i)));
+    else if (ch === ")") stack.pop();
+  }
+  return !quote && stack.at(-1) === true;
+}
+
+export type ReferenceToken = { index: number; text: string };
+export type ReferenceHighlight = { range: GridRange; color: string; tokens: ReferenceToken[] };
+
 const colors = ["#2563eb", "#c04418", "#078264", "#8736bf", "#bb286a", "#077893"];
 export function referenceHighlights(value: string | undefined, sheet: { id: string; name: string }, local: boolean) {
-  const result: { range: GridRange; color: string }[] = [];
+  const result: ReferenceHighlight[] = [];
   if (!value?.trimStart().startsWith("=")) return result;
-  const seen = new Set<string>();
+  const seen = new Map<string, ReferenceToken[]>();
   let n = 0;
   for (const token of value.matchAll(tokens)) {
     if (/^["']/.test(token[0])) continue;
@@ -51,11 +80,14 @@ export function referenceHighlights(value: string | undefined, sheet: { id: stri
       /(?:'((?:[^']|'')*)'|([\p{L}\p{N}_.]+))!$/u.exec(value.slice(0, token.index)) : null;
     const name = prefix && (prefix[1]?.replaceAll("''", "'") ?? prefix[2]).toLowerCase();
     const key = [name, range.startRow, range.startColumn, range.endRow, range.endColumn].join("/");
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const occurrence = { index: token.index, text: token[0] };
+    const prior = seen.get(key);
+    if (prior) { prior.push(occurrence); continue; }
+    const occurrences = [occurrence];
+    seen.set(key, occurrences);
     const color = colors[n++ % colors.length];
     if (name ? sheet.name.toLowerCase() !== name && sheet.id.toLowerCase() !== name : !local) continue;
-    result.push({ range, color });
+    result.push({ range, color, tokens: occurrences });
   }
   return result;
 }

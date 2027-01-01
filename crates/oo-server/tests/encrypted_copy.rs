@@ -131,6 +131,7 @@ fn contents(path: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 #[tokio::test]
 async fn copy_reopens_with_original_rows_and_encrypted_objects() {
     let f = Fixture::new().await;
+    fs::write(f.0.join("source/.oo-write.lock"), []).unwrap();
     let before = contents(&f.0.join("source"));
     let output = f.run("encrypted", "key");
     assert!(
@@ -144,6 +145,7 @@ async fn copy_reopens_with_original_rows_and_encrypted_objects() {
         assert!(!bytes.starts_with(b"SQLite format 3"));
         assert!(!bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
     }
+    assert!(!encrypted.join(".oo-write.lock").exists());
     let saved = contents(&encrypted);
     assert!(!f.run("encrypted", "wrong").status.success());
     assert_eq!(saved, contents(&encrypted));
@@ -211,6 +213,9 @@ async fn invalid_sources_never_publish_or_change_originals() {
         assert_eq!(contents(&root), prior);
     };
     fail("dest", "");
+    fs::write(root.join(".oo-write.lock"), SECRET).unwrap();
+    fail("dest", "key");
+    fs::remove_file(root.join(".oo-write.lock")).unwrap();
     fail("source/nested", "key");
     fs::copy(f.0.join("key"), root.join("blobs/key")).unwrap();
     fail("dest", "source/blobs/key");

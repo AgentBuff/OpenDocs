@@ -504,15 +504,13 @@ pub(super) fn reorder(
     let mut cells = sheet.cells.clone();
     for cell in &mut cells {
         if let Some(new_row) = new_row_of.get(&cell.row) {
-            if inside_range(cell.row, cell.column, range) {
-                if cell.row != *new_row {
-                    if let Some(formula) = &mut cell.formula {
-                        let delta = i64::from(*new_row) - i64::from(cell.row);
-                        *formula = translate_formula_for_copy(formula, delta, 0);
-                        cell.value = None;
-                    }
-                    cell.row = *new_row;
+            if inside_range(cell.row, cell.column, range) && cell.row != *new_row {
+                if let Some(formula) = &mut cell.formula {
+                    let delta = i64::from(*new_row) - i64::from(cell.row);
+                    *formula = translate_formula_for_copy(formula, delta, 0);
+                    cell.value = None;
                 }
+                cell.row = *new_row;
             }
         }
     }
@@ -542,7 +540,7 @@ mod tests {
 
     #[test]
     fn personal_order_uses_projected_keys_and_keeps_source_ids() {
-        let rows = vec![
+        let rows = [
             (21, json!(7)),
             (7, json!("7")),
             (9, json!(null)),

@@ -786,6 +786,20 @@ describe("Artifact snapshot boundary", () => {
       },
     };
     expect(() => parseSnapshot(snapshot)).toThrow("重复 cell 坐标");
+    const payload = snapshot.artifact.payload;
+    if (payload.kind !== "spreadsheet") throw new Error("Expected spreadsheet");
+    const sheet = payload.data.sheets[0]!;
+    const a = { row: 0, column: 0, attrs: {} };
+    const b = { row: 0, column: 1, attrs: {} };
+    const c = { row: 1, column: 0, attrs: {} };
+    for (const cells of [[a, b, c], [a, c, b]]) {
+      const input = { ...snapshot, artifact: { ...snapshot.artifact, payload: {
+        ...payload, data: { ...payload.data, sheets: [{ ...sheet, cells }] },
+      } } };
+      expect(() => parseSnapshot(input)).not.toThrow();
+      cells.push(a);
+      expect(() => parseSnapshot(input)).toThrow("重复 cell 坐标");
+    }
   });
 
   it("parses typed named ranges and rejects duplicate or dangling references", () => {

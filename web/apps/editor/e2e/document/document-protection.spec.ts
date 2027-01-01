@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../support/officeIdentity.js";
 import { unzipSync, strFromU8 } from "fflate";
 import { expect, test, type Page } from "@playwright/test";
 import {
@@ -35,7 +36,7 @@ test("所有者启用整篇只读，协作者同步受限，接受修订也不�
   const file = await createDocumentFixture(request);
   const id = file.artifactId;
   const url = endpoint + id;
-  const writer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "writer" } });
+  const writer = await browser.newPage(actorSession(actorHeaders("writer")));
   try {
     await openDocument(page, id);
     await body(page).fill("alpha");
@@ -138,7 +139,7 @@ test("仅填写控件允许协作者逐字填写，保留正文、日期、状�
   const file = await createDocumentFixture(request);
   const id = file.artifactId;
   const url = endpoint + id;
-  const writer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "writer" } });
+  const writer = await browser.newPage(actorSession(actorHeaders("writer")));
   try {
     await openDocument(page, id);
     await body(page).fill("项目说明");
@@ -303,13 +304,12 @@ test("保护状态离线沿用，重新联网后同步解除，窄屏可取消",
 
 for (const [mode, label] of [["commentsOnly","仅批注"],["suggestionsOnly","仅修订"]] as const) {
   test(label + "保护保留评论，跨账号限制正文写入与修订决定", async ({page,request,browser}) => {
-    test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需要独立协作者");
     const file = await createDocumentFixture(request);
     const id = file.artifactId;
     const url = endpoint + id;
-    const editor = {"x-oo-user":"review-writer"};
-    const viewer = {"x-oo-user":"review-reader"};
-    const writer = await browser.newPage({extraHTTPHeaders:editor});
+    const editor = actorHeaders("review-writer");
+    const viewer = actorHeaders("review-reader");
+    const writer = await browser.newPage(actorSession(editor));
     try {
       await openDocument(page,id);
       await body(page).fill("alpha");
@@ -375,11 +375,10 @@ for (const [mode, label] of [["commentsOnly","仅批注"],["suggestionsOnly","�
 }
 
 test("只读例外限指定成员和段落，混合写入整批拒绝，降权再加入不恢复旧例外", async ({ page, request, browser }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需多用户身份");
   const file = await createDocumentFixture(request,"局部编辑");
   const id = file.artifactId, url = endpoint + id;
-  const headers = {"x-oo-user":"partial-writer"};
-  const peer = await browser.newPage({extraHTTPHeaders:headers});
+  const headers = actorHeaders("partial-writer");
+  const peer = await browser.newPage(actorSession(headers));
   const snapshot = async () => (await (await request.get(url+"/snapshot")).json()).artifact;
   const grant = async (role:string) =>
     expect((await request.put(url + "/collaborators/partial-writer",{data:{role}})).status()).toBe(204);
@@ -399,7 +398,7 @@ test("只读例外限指定成员和段落，混合写入整批拒绝，降权�
     await activate(page);
     const before = await snapshot();
     const [first,second] = before.payload.data.root;
-    const policy = async (who:string) => (await (await request.get(url+"/document-protection",{headers:{"x-oo-user":who}})).json());
+    const policy = async (who:string) => (await (await request.get(url+"/document-protection",{headers:actorHeaders(who)})).json());
     expect((await policy("partial-writer")).editableBlocks).toEqual([second]);
     expect((await policy("other-editor")).editableBlocks).toBeUndefined();
     const write = async (ids:string[])=>{

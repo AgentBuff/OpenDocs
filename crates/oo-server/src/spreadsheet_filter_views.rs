@@ -168,7 +168,7 @@ async fn handle(
     change: Option<Change>,
 ) -> Result<Json<Page>, AppError> {
     // Serialize access changes, named-view edits and the coordinate journal with the same head.
-    let _guard = state.write_lock.lock().await;
+    let _guard = state.write_lock.lock().await?;
     let (meta, snapshot) = load_canonical_artifact(state, user, id).await?;
     let ArtifactPayload::Spreadsheet(model) = snapshot.payload else {
         return Err(AppError::BadRequest("仅在线表格可保存筛选视图".into()));

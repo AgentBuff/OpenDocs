@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession } from "../e2e/support/officeIdentity.js";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { pdfFixture } from "../e2e/support/pdfFixture.js";
 
 const root = "/api/artifacts";
-const headers = (user: string) => ({ "x-oo-user": user });
+const headers = (user: string) => (actorHeaders(user));
 function pixels(bytes: Buffer, page: number) {
   return execFileSync(process.env.OO_PDFTOPPM || "pdftoppm", [
     "-f", String(page), "-l", String(page), "-scale-to","450","-singlefile","-",
@@ -99,7 +100,7 @@ for (const [kind,format] of [["document","docx"],["spreadsheet","xlsx"],["presen
       }
       expect((await request.put(url+"/security",{data:{...current,allowCopy:false}})).ok()).toBe(true);
       expect((await request.get(path,{headers:headers("viewer")})).status()).toBe(403);
-      const peer=await browser.newPage({extraHTTPHeaders:headers("viewer")});
+      const peer=await browser.newPage(actorSession(headers("viewer")));
       try {
         await peer.goto("/?doc="+id+"&shared=1");
         await expect(peer.locator(".space-watermark span").first()).toHaveText("viewer");
@@ -128,5 +129,34 @@ test("未确认安全设置时不打开编辑器，重试成功后显示强制�
     await retry.click();
     await expect(page.locator(".space-watermark span").first()).toBeVisible();
     await expect(page.getByRole("button",{name:"下载水印 PDF"})).toBeVisible();
+  } finally { await request.delete(url); }
+});
+
+test("强制水印下普通表格的所有者也不能自动保存离线副本", async ({ page, request }) => {
+  const created = await request.post(root, { data: { kind: "spreadsheet", title: "水印与离线副本" } });
+  expect(created.status()).toBe(201);
+  const { id } = await created.json();
+  const url = root + "/" + id;
+  const draft = "尚未提交-" + randomUUID();
+  try {
+    await seed(request, id, "spreadsheet");
+    const response = await request.get(url + "/snapshot");
+    expect(response.status()).toBe(200);
+    expect(response.headers()["x-office-offline-copy"]).toBe("deny");
+    await page.goto("/?doc=" + id);
+    await expect(page.locator(".space-watermark span").first()).toBeVisible();
+    const cell = page.locator('[data-cell="0:0"]');
+    await expect(cell).toHaveText("Table data");
+    await expect(page.getByText("不保存离线副本", { exact: true })).toBeVisible();
+    await cell.dblclick();
+    await page.locator("input.ss-grid__editor").fill(draft);
+    const result = await page.evaluate(id => ({
+      stored: JSON.stringify([localStorage, sessionStorage]),
+      marker: localStorage.getItem("oo.offlineOwner." + id),
+    }), id);
+    expect(result.marker).toBeNull();
+    expect(result.stored.includes("Table data")).toBe(false);
+    expect(result.stored.includes(draft)).toBe(false);
+    await page.locator("input.ss-grid__editor").press("Escape");
   } finally { await request.delete(url); }
 });

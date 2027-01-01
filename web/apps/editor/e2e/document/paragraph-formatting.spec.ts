@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { select } from "../support/formattedDocument.js";
 import quickStyles from "../../../../../shared/document-styles.json" with { type: "json" };
 import { checkedControl } from "../support/toolbarChecks.js";
@@ -368,11 +369,10 @@ test("分散对齐、两端对齐和左对齐在多段间来回切换", async ({
 });
 
 test("查看者实时看到局部编号切换和撤销，刷新后保留项目符号", async ({ page, request, browser }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const fixture = await createDocumentFixture(request, "协作列表");
   const id = fixture.artifactId;
-  const viewer = "reader-" + crypto.randomUUID();
-  const reader = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": viewer } });
+  const viewer = await fixtureMember("reader-" + crypto.randomUUID());
+  const reader = await browser.newPage(actorSession(actorHeaders(viewer)));
   try {
     await seed(request, id, false, 4);
     const share = await request.put(endpoint + "/" + id + "/collaborators/" + viewer, { data: { role: "viewer" } });

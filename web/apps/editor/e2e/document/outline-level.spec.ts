@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { outlineFixture } from "../support/outlineFixture.js";
 import { openDocument } from "../support/fixtures.js";
 import { expect, test, type Page } from "@playwright/test";
@@ -502,11 +503,10 @@ test("只读访问者可以浏览大纲，不能生成或提交建议", async ({
   request,
   page,
 }) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "需启用本地多身份服务");
   const doc = await outlineFixture(request);
-  const user = "viewer-" + crypto.randomUUID();
+  const user = await fixtureMember("viewer-" + crypto.randomUUID());
   const other = await browser.newPage({
-    extraHTTPHeaders: { "x-oo-user": user },
+    ...actorSession(actorHeaders(user)),
   });
   try {
     const before = await doc.read();

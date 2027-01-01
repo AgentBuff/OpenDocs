@@ -93,9 +93,9 @@
 
   /* Primitive control sizes. Density maps these to semantic component vars. */
   --oo-size-control-mini: 24px;
-  --oo-size-control-small: 28px;
-  --oo-size-control-default: 34px;
-  --oo-size-control-large: 38px;
+  --oo-size-control-small: var(--ab-control-h-sm, 30px);
+  --oo-size-control-default: var(--ab-control-h, 36px);
+  --oo-size-control-large: var(--ab-control-h-lg, 40px);
   --oo-size-toolbar: 44px;
   --oo-size-toolbar-control: 28px;
   --oo-size-toolbar-icon: 16px;
@@ -165,7 +165,8 @@
   --oo-color-cyan-soft: #f4f4f6;
   --oo-color-search-highlight: #ffe58f;
   --oo-color-search-highlight-current: #ff9a2e;
-  --oo-color-overlay: rgba(24, 24, 27, 0.36);
+  --oo-color-overlay: var(--ab-bg-overlay, rgba(0, 0, 0, 0.22));
+  --oo-color-input: var(--ab-bg-input, #ffffff);
 
   /* Elevation & chrome */
   --oo-shadow-color: rgba(0, 0, 0, 0.08);
@@ -181,7 +182,7 @@
   --oo-table-chip-bg: #f4f4f6;
   --oo-table-chip-border: #e5e5ea;
   --oo-canvas-glow: var(--oo-color-canvas);
-  --oo-focus-ring: 0 0 0 3px rgba(24, 24, 27, 0.12);
+  --oo-focus-ring: 0 0 0 3px var(--ab-ring-halo, rgba(24, 24, 27, 0.12));
   --oo-selection-bg: #e4e4e7;
   --oo-scrollbar-thumb: #d4d4d8;
   --oo-switch-track-off: #d4d4d8;
@@ -283,7 +284,8 @@
   --oo-color-cyan-soft: rgba(255, 255, 255, 0.07);
   --oo-color-search-highlight: #6b5a1f;
   --oo-color-search-highlight-current: #e08b21;
-  --oo-color-overlay: rgba(0, 0, 0, 0.72);
+  --oo-color-overlay: var(--ab-bg-overlay, rgba(0, 0, 0, 0.56));
+  --oo-color-input: var(--ab-bg-input, rgba(255, 255, 255, 0.045));
 
   /* Elevation & chrome */
   --oo-shadow-color: rgba(0, 0, 0, 0.56);
@@ -299,7 +301,7 @@
   --oo-table-chip-bg: #222226;
   --oo-table-chip-border: rgba(255, 255, 255, 0.09);
   --oo-canvas-glow: var(--oo-color-canvas);
-  --oo-focus-ring: 0 0 0 3px rgba(255, 255, 255, 0.14);
+  --oo-focus-ring: 0 0 0 3px var(--ab-ring-halo, rgba(255, 255, 255, 0.14));
   --oo-selection-bg: rgba(255, 255, 255, 0.2);
   --oo-scrollbar-thumb: rgba(255, 255, 255, 0.18);
   --oo-switch-track-off: #2e2e34;
@@ -369,7 +371,8 @@
   --oo-color-cyan-soft: #f2ece1;
   --oo-color-search-highlight: #f5df94;
   --oo-color-search-highlight-current: #e69d35;
-  --oo-color-overlay: rgba(35, 31, 26, 0.36);
+  --oo-color-overlay: var(--ab-bg-overlay, rgba(27, 23, 20, 0.24));
+  --oo-color-input: var(--ab-bg-input, #fffdf9);
 
   /* Elevation & chrome */
   --oo-shadow-color: rgba(45, 38, 28, 0.09);
@@ -385,7 +388,7 @@
   --oo-table-chip-bg: #f2ece1;
   --oo-table-chip-border: #e5dfd3;
   --oo-canvas-glow: var(--oo-color-canvas);
-  --oo-focus-ring: 0 0 0 3px rgba(56, 50, 43, 0.12);
+  --oo-focus-ring: 0 0 0 3px var(--ab-ring-halo, rgba(56, 50, 43, 0.12));
   --oo-selection-bg: #e5dfd3;
   --oo-scrollbar-thumb: #d6cec0;
   --oo-switch-track-off: #d6cec0;

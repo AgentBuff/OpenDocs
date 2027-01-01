@@ -136,13 +136,26 @@ export async function specialSelection(ctx:SpecialContext,opts:SpecialOptions,si
   const holes=restrictions(ctx,editable);
   for (const [startRow,end] of rows.intervals) holes.push({...full,startRow,endRow:end-1});
   for (const c of cols) holes.push({...full,startColumn:c,endColumn:c});
+  function finish(scope:GridRange[],hits:GridRange[]|undefined,expandMerges:boolean) {
+    const areas=selectBands(scope,hits,holes,metadata.mergedRanges,expandMerges);
+    if (areas.some(a=>!covers(full,a) || !rangeVisible(policy,id,a) ||
+      (editable && !rangeEditable(policy,id,a,metadata.pivots)))) throw Error("选区已超出可用范围，请重新定位。");
+    return {areas,count:areas.reduce((n,a)=>n+areaSize(a),0),preview:areas.slice(0,4).map(rangeRef)};
+  }
   const anchors=new Map<string,Point>();
   const needValues=["formulas","errors","rowDifferences","columnDifferences"].includes(kind);
-  const needSpills=editable || kind==="array" || kind==="blanks" || kind==="region" || kind==="last" || opts.scope==="used";
+  const needSpills=editable || kind==="array" || kind==="blanks" || kind==="region" || kind==="last" || (kind!=="address" && opts.scope==="used");
   const values=needValues || needSpills
     ? await calculated(sheet,{...ctx,spillsOnly:!needValues},signal,anchors)
     : new Map<string,Computed>();
   signal.throwIfAborted();
+  if (editable) for (const k of anchors.keys()) {
+    const [row,column]=k.split(":").map(Number);
+    holes.push(point(row,column));
+  }
+  // A plain address only needs visibility and merge geometry. Editable
+  // selections also exclude spill children, without scanning other records.
+  if (kind==="address") return finish(custom!,undefined,true);
   // The engine also emits a blank result for style-only cells in a formula
   // window. Only real spill children reserve an otherwise empty position.
   for (const [k,v] of values) if (v.type==="blank" && !anchors.has(k)) values.delete(k);
@@ -171,10 +184,6 @@ export async function specialSelection(ctx:SpecialContext,opts:SpecialOptions,si
     include(p);
     records.set(k,dataCell(p,null,null,v));
   }
-  for (const [k] of anchors) {
-    const [row,column]=k.split(":").map(Number);
-    if (editable) holes.push(point(row,column));
-  }
   for (const media of metadata.media ?? []) {
     if (media.relationship==="floatingImage") continue;
     const p={row:media.anchor.startRow,column:media.anchor.startColumn};
@@ -190,9 +199,7 @@ export async function specialSelection(ctx:SpecialContext,opts:SpecialOptions,si
   let hits:GridRange[]|undefined;
   const cells=[...records.values()];
   const source=records.get(key(focus));
-  if (kind==="address") {
-    scope=custom!;
-  } else if (kind==="blanks") {
+  if (kind==="blanks") {
     for (const c of cells) holes.push(box(c));
   } else if (kind==="constants" || kind==="formulas" || kind==="errors") {
     hits=cells.filter(c=>{
@@ -238,8 +245,5 @@ export async function specialSelection(ctx:SpecialContext,opts:SpecialOptions,si
     else if (kind==="precedents") hits=referenceHighlights(source?.formula,sheet,true).map(x=>x.range);
     else hits=cells.filter(c=>c.formula && referenceHighlights(c.formula,sheet,true).some(x=>covers(x.range,box(focus)))).map(box);
   }
-  const areas=selectBands(scope,hits,holes,metadata.mergedRanges,kind==="address" || kind==="last");
-  if (areas.some(a=>!covers(full,a) || !rangeVisible(policy,id,a) ||
-    (editable && !rangeEditable(policy,id,a,metadata.pivots)))) throw Error("选区已超出可用范围，请重新定位。");
-  return {areas,count:areas.reduce((n,a)=>n+areaSize(a),0),preview:areas.slice(0,4).map(rangeRef)};
+  return finish(scope,hits,kind==="last");
 }

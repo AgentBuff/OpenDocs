@@ -7,8 +7,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use aws_lc_rs::digest::{digest, SHA256};
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
+
+pub(crate) mod timing;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -32,8 +34,9 @@ pub struct BlobDigest {
 }
 
 pub fn checksum(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex::encode(digest)
+    // Use the same SHA-256 format as existing integrity records. This provider
+    // is already linked for blob encryption and dispatches to CPU acceleration.
+    hex::encode(digest(&SHA256, bytes).as_ref())
 }
 
 pub async fn put_verified(
@@ -42,6 +45,7 @@ pub async fn put_verified(
     bytes: &[u8],
 ) -> Result<BlobDigest, StoreError> {
     store.put(key, bytes).await?;
+    timing::mark("putComplete");
     Ok(BlobDigest {
         checksum: checksum(bytes),
         size: bytes.len() as u64,
@@ -121,9 +125,8 @@ impl LocalFsStore {
                 {
                     return Err(std::io::Error::other("不能在已有明文对象目录上启用加密").into());
                 }
-                use tokio::io::AsyncWriteExt;
                 let mut file = tokio::fs::File::create_new(marker).await?;
-                file.write_all(&key.seal(KEY_CHECK, &[])?).await?;
+                write_and_flush(&mut file, &key.seal(KEY_CHECK, &[])?).await?;
                 file.sync_all().await?;
             }
             (None, true) => return Err(std::io::Error::other("加密对象目录需要密钥").into()),
@@ -156,6 +159,20 @@ impl LocalFsStore {
     }
 }
 
+// A successful Tokio write can still be buffered. Flush explicitly to
+// surface delayed write errors before sync_all and atomic publication.
+async fn write_and_flush(
+    file: &mut (impl tokio::io::AsyncWrite + Unpin),
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    file.write_all(bytes).await?;
+    timing::mark("write");
+    file.flush().await?;
+    timing::mark("flush");
+    Ok(())
+}
+
 #[async_trait]
 impl BlobStore for LocalFsStore {
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
@@ -163,6 +180,7 @@ impl BlobStore for LocalFsStore {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
+        timing::mark("prepare");
         let encrypted;
         let bytes = if let Some(cipher) = &self.cipher {
             encrypted = cipher.seal(key, bytes)?;
@@ -170,37 +188,46 @@ impl BlobStore for LocalFsStore {
         } else {
             bytes
         };
+        timing::mark("seal");
         // 写临时文件后在同一目录内 rename，避免进程崩溃留下被数据库指针引用的半文件。
         // 临时键不通过 path_for 解析，目标仍然已经过 key 校验且位于 store root 下。
         let temp_path = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        let mut temp_file = match tokio::fs::File::create(&temp_path).await {
-            Ok(file) => file,
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(error.into());
-            }
-        };
-        use tokio::io::AsyncWriteExt;
-        if let Err(error) = temp_file.write_all(bytes).await {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(error.into());
+        let mut temp_file = tokio::fs::File::create_new(&temp_path).await?;
+        timing::mark("create");
+        let result = async {
+            write_and_flush(&mut temp_file, bytes).await?;
+            let file = temp_file.into_std().await;
+            // Keep publication after the await. A cancelled write must not
+            // publish its temporary file when a slow sync finally returns.
+            timing::blocking("syncQueue", "syncReturn", move || {
+                file.sync_all()?;
+                timing::mark("fileSync");
+                Ok(())
+            })
+            .await?;
+            let staged = temp_path.clone();
+            timing::blocking("publishQueue", "publishReturn", move || {
+                std::fs::rename(staged, &path)?;
+                timing::mark("rename");
+                if let Some(parent) = path.parent() {
+                    // Unix supports opening directories. In particular, don't
+                    // hide resource exhaustion by skipping the directory fsync.
+                    #[cfg(unix)]
+                    std::fs::File::open(parent)?.sync_all()?;
+                    #[cfg(not(unix))]
+                    if let Ok(directory) = std::fs::File::open(parent) {
+                        directory.sync_all()?;
+                    }
+                }
+                timing::mark("directorySync");
+                Ok(())
+            })
+            .await
         }
-        if let Err(error) = temp_file.sync_all().await {
-            let _ = tokio::fs::remove_file(&temp_path).await;
+        .await;
+        if let Err(error) = result {
+            let _ = tokio::fs::remove_file(temp_path).await;
             return Err(error.into());
-        }
-        drop(temp_file);
-        if let Err(error) = tokio::fs::rename(&temp_path, &path).await {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(error.into());
-        }
-        // Persist the directory entry as well as file bytes where the platform
-        // supports directory fsync. A failure is surfaced instead of reporting
-        // a successful pointer commit that may disappear after a crash.
-        if let Some(parent) = path.parent() {
-            if let Ok(directory) = std::fs::File::open(parent) {
-                directory.sync_all()?;
-            }
         }
         Ok(())
     }
@@ -267,6 +294,109 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oo-store-{}", uuid::Uuid::new_v4()));
         let store = LocalFsStore::new(&dir).await.unwrap();
         (store, dir)
+    }
+
+    #[tokio::test]
+    async fn existing_integrity_records_and_new_puts_are_interoperable() {
+        use sha2::{Digest, Sha256};
+        let (store, dir) = temp_store().await;
+        let mut bytes = Vec::new();
+        for size in [0, 1, 55, 56, 63, 64, 65, 4096, 128 * 1024 + 1, 8_600_000] {
+            bytes.extend((bytes.len()..size).map(|n| (n % 251) as u8));
+            let legacy = hex::encode(Sha256::digest(&bytes));
+            assert_eq!(checksum(&bytes), legacy);
+            if size == 8_600_000 {
+                store.put("old", &bytes).await.unwrap();
+                assert_eq!(get_verified(&store, "old", &legacy).await.unwrap(), bytes);
+                let fresh = put_verified(&store, "new", &bytes).await.unwrap();
+                assert_eq!(fresh.checksum, legacy);
+                assert_eq!(fresh.size, size as u64);
+                bytes[size - 1] ^= 1;
+                store.put("new", &bytes).await.unwrap();
+                assert!(matches!(
+                    get_verified(&store, "new", &fresh.checksum).await,
+                    Err(StoreError::ChecksumMismatch(..))
+                ));
+            }
+        }
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pending_write_failure_aborts_before_sync() {
+        // BufWriter accepts this small write, but the disconnected receiver
+        // makes the deferred write fail only when we flush.
+        let (sender, receiver) = tokio::io::duplex(64);
+        drop(receiver);
+        let mut file = tokio::io::BufWriter::new(sender);
+        let (result, stages) = timing::measure(write_and_flush(&mut file, b"pending")).await;
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(stages.contains_key("write"));
+        assert!(!stages.contains_key("flush"));
+    }
+
+    #[tokio::test]
+    async fn real_file_rejects_delayed_write_error() {
+        let (store, dir) = temp_store().await;
+        store.put("original", b"before").await.unwrap();
+        let mut read_only = tokio::fs::File::open(dir.join("original")).await.unwrap();
+        // The final async write can return Ok even on a read-only handle.
+        // A later sync_all alone does not necessarily report that failure.
+        assert!(write_and_flush(&mut read_only, b"after").await.is_err());
+        drop(read_only);
+        assert_eq!(store.get("original").await.unwrap(), b"before");
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_publication_cleans_up_staged_file_and_keeps_existing_data() {
+        let (store, dir) = temp_store().await;
+        store.put("docs/keep", b"original").await.unwrap();
+        let (result, stages) = timing::measure(put_verified(&store, "docs", b"new")).await;
+        assert!(matches!(result, Err(StoreError::Io(_))));
+        assert!(stages.contains_key("fileSync"));
+        assert!(stages.contains_key("publishReturn"));
+        assert!(!stages.contains_key("rename"));
+        assert!(!stages.contains_key("putComplete"));
+        assert_eq!(store.get("docs/keep").await.unwrap(), b"original");
+        assert_eq!(store.list("").await.unwrap(), ["docs/keep"]);
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_put_timings_stay_with_their_own_request() {
+        let (store, dir) = temp_store().await;
+        let ((a, stages), (_, other)) = tokio::join!(
+            timing::measure(put_verified(&store, "private", b"cell value")),
+            timing::measure(async {
+                tokio::task::yield_now().await;
+                timing::mark("unrelated");
+            })
+        );
+        a.unwrap();
+        assert_eq!(stages.len(), 14);
+        for name in [
+            "prepare",
+            "seal",
+            "create",
+            "write",
+            "flush",
+            "syncQueue",
+            "fileSync",
+            "syncReturn",
+            "publishQueue",
+            "rename",
+            "directorySync",
+            "publishReturn",
+            "putComplete",
+            "checksum",
+        ] {
+            assert!(stages[name].is_u64());
+        }
+        assert_eq!(other.len(), 2);
+        assert!(other["unrelated"].is_u64());
+        assert!(other["checksum"].is_u64());
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]

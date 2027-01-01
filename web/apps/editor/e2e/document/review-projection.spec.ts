@@ -1,3 +1,4 @@
+import { actorHeaders } from "../support/officeIdentity.js";
 import { expectUnderline } from "../support/formattedDocument.js";
 import { expect, test as base, type APIRequestContext, type Page } from "@playwright/test";
 import type { DocumentCommand, SnapshotEnvelope } from "@open-office/schema/artifact";
@@ -70,7 +71,7 @@ async function setup(page: Page, request: APIRequestContext, id: string) {
     const ranges = [{ blockId, start, end }];
     if (last) ranges.push({ blockId: "last", start: 0, end: last });
     const result = await request.post(url + "/suggestions", {
-      headers: { "x-oo-user": "writer" },
+      headers: actorHeaders("writer"),
       data: {
         threadId: id + threadId,
         messageId: crypto.randomUUID(),
@@ -1789,7 +1790,6 @@ test("跨段行距四种修订视图区分原文和最终排版", async ({ page,
 });
 
 test("评论提及按姓名列出有权限的同名成员，撤权后重新查询", async ({page,doc,request}) => {
-  test.skip(process.env.OO_TRUST_USER_HEADER !== "1", "使用本地组织目录");
   const url = endpoint + "/" + doc.id;
   for (const user of ["design-01","pm-01"]) {
     expect((await request.put(url+"/collaborators/"+user,{data:{role:"editor"}})).status()).toBe(204);
@@ -1918,7 +1918,7 @@ function joinRequest(doc: Awaited<ReturnType<typeof setup>>) {
 
 test("合并段落修订删除跨段选区，另一作者的尾部评论和独立建议随文本移动，重复接受不重写", async ({ request, doc }) => {
   const url = endpoint + "/" + doc.id;
-  const headers = { "x-oo-user": "writer" };
+  const headers = actorHeaders("writer");
   const data = joinRequest(doc);
   expect((await request.post(url + "/suggestions", { data })).status()).toBe(201);
   for (const kind of ["reviews", "suggestions"]) {
@@ -1968,7 +1968,7 @@ test("合并段落修订拒绝非法请求，撤权和纯版式并发变更都�
   });
   expect((await request.delete(url + "/collaborators/writer")).ok()).toBeTruthy();
   for (const state of ["accepted", "rejected"]) {
-    expect([403, 404]).toContain((await decide(state, { "x-oo-user": "writer" })).status());
+    expect([403, 404]).toContain((await decide(state, actorHeaders("writer"))).status());
   }
   expect(await doc.read()).toEqual(doc.before);
   await transact(request, doc.id, [{ type: "setBlockPresentation", blockId: "last", patch: { pageBreakBefore: true } }]);

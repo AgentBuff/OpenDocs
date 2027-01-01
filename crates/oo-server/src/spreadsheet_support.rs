@@ -6,6 +6,10 @@
 //! their own wire type ids, so this adapter defines the stable event/mutation
 //! projection for the grid domain.
 
+mod cell_condition;
+mod timing;
+use timing::WriteTiming;
+
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
@@ -14,13 +18,13 @@ use oo_protocol::{
     HistoryAction, Invalidation, MutationRecord, SpreadsheetHistoryOperation, TransactionOrigin,
     CURRENT_PROTOCOL_VERSION, SPREADSHEET_HISTORY_TYPE_ID,
 };
-use oo_schema::{ArtifactEnvelope, ArtifactPayload, AssetReferenceSource};
+use oo_schema::{ArtifactEnvelope, ArtifactPayload};
 use oo_spreadsheet::{
     SpreadsheetCommand, SpreadsheetCommandBatch, SpreadsheetEngine, SpreadsheetEngineError,
     SpreadsheetMutation,
 };
 
-use crate::artifact_routes::{artifact_for, load_artifact};
+use crate::artifact_routes::{artifact_for, load_artifact, SheetWrite};
 use crate::auth::CurrentUser;
 use crate::db::{self, ArtifactKind};
 use crate::document_support::TransactionCommit;
@@ -35,8 +39,31 @@ pub async fn submit_transaction(
     headers: HeaderMap,
     body: String,
 ) -> Result<Json<TransactionCommit>, AppError> {
+    submit_queued(state, user, id, headers, body, None).await
+}
+
+pub(crate) async fn submit_queued(
+    state: AppState,
+    user: CurrentUser,
+    id: String,
+    mut headers: HeaderMap,
+    body: String,
+    queued: Option<&SheetWrite>,
+) -> Result<Json<TransactionCommit>, AppError> {
+    let protection = cell_condition::extract(&mut headers)?;
     let prepared = transaction_kernel::prepare(&headers, &id, &body)?;
-    submit_prepared(state, user, id, prepared, None).await
+    let condition = protection
+        .map(|version| cell_condition::Condition::new(version, &prepared.envelope))
+        .transpose()?;
+    submit_prepared(
+        state,
+        user,
+        id,
+        prepared,
+        None,
+        condition.map(|guard| (guard, queued)),
+    )
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -71,7 +98,7 @@ pub async fn mention_transaction(
         recipients: input.mentions,
         members,
     };
-    submit_prepared(state, user, id, prepared, Some(selected)).await
+    submit_prepared(state, user, id, prepared, Some(selected), None).await
 }
 
 async fn submit_prepared(
@@ -80,30 +107,90 @@ async fn submit_prepared(
     id: String,
     prepared: transaction_kernel::PreparedTransaction,
     selected: Option<crate::review::spreadsheet_mentions::Selection>,
+    condition: Option<(cell_condition::Condition, Option<&SheetWrite>)>,
 ) -> Result<Json<TransactionCommit>, AppError> {
     let history = spreadsheet_history_operation(&prepared.envelope)?;
 
-    let _write_guard = state.write_lock.lock().await;
-    let (meta, snapshot) =
-        transaction_kernel::load_target(&state, &user, &id, ArtifactKind::Spreadsheet).await?;
-    let policy = crate::spreadsheet_protection::restrictions(&state, &user, &meta).await?;
-    if let Some(mut replay) = transaction_kernel::replay_if_committed(
-        &state,
-        &id,
-        &meta,
-        &prepared.transaction_id,
-        invalidation_from_keys,
-    )
-    .await?
-    {
-        if policy.protected() {
-            replay.can_undo = false;
-            replay.can_redo = false;
+    let mut timing = WriteTiming::start(condition.is_some());
+    // Only validated local scalar edits can take the workbook path. History,
+    // formulas, mentions and every structural mutation stay store-exclusive.
+    let mut independent = condition.is_some();
+    let (_write_guard, meta, policy, snapshot) = loop {
+        let workbook = if independent {
+            state.write_lock.workbook(&id).await?
+        } else {
+            None
+        };
+        let exclusive = if workbook.is_none() {
+            Some(state.write_lock.lock().await?)
+        } else {
+            None
+        };
+        timing.mark("queue");
+        // Replays and stale strict writes can return before decoding the workbook.
+        // Conditional writes need its current permissions and merge geometry.
+        let (meta, blobs) =
+            transaction_kernel::target_head(&state, &user, &id, ArtifactKind::Spreadsheet).await?;
+        let policy = crate::spreadsheet_protection::restrictions(&state, &user, &meta).await?;
+        if let Some(mut replay) = transaction_kernel::replay_if_committed(
+            &state,
+            &user,
+            &meta,
+            transaction_kernel::Replay::Commands(&prepared.envelope),
+            invalidation_from_keys,
+        )
+        .await?
+        {
+            if policy.hidden() {
+                replay.result.invalidation = refresh_filtered_snapshot();
+            }
+            if policy.protected() {
+                replay.can_undo = false;
+                replay.can_redo = false;
+            }
+            return Ok(Json(replay));
         }
-        return Ok(Json(replay));
-    }
-    transaction_kernel::require_current_revision(&state, &meta, &id, prepared.expected_revision)
-        .await?;
+        if condition.is_none() {
+            // A filtered client must not learn other writers' coordinates.
+            if policy.hidden() && meta.version != prepared.expected_version {
+                return Err(AppError::VersionConflict);
+            }
+            transaction_kernel::require_current_revision(
+                &state,
+                &meta,
+                &id,
+                prepared.expected_revision,
+            )
+            .await?;
+        }
+        timing.mark("authorize");
+        let snapshot = if let Some((_, Some(write))) = &condition {
+            let (snapshot, reused) = write.read(&state, &meta, &blobs).await?;
+            timing.record_reuse(reused);
+            snapshot
+        } else {
+            crate::artifact_routes::read_head(&state, meta.clone(), blobs)
+                .await?
+                .1
+        };
+        timing.mark("load");
+        // Smart tables can validate a relation against another workbook. Do not
+        // upgrade in place: release the permit and repeat *all* checks, including
+        // authorization, idempotency and content integrity, under exclusive access.
+        let smart_table = match &snapshot.payload {
+            ArtifactPayload::Spreadsheet(model) => model
+                .sheets
+                .iter()
+                .any(|s| s.metadata.smart_table.is_some()),
+            _ => false,
+        };
+        if workbook.is_some() && smart_table {
+            independent = false;
+            timing.restart_admission();
+            continue;
+        }
+        break ((workbook, exclusive), meta, policy, snapshot);
+    };
     if let Some(history) = history {
         if policy.protected() {
             return Err(AppError::Forbidden);
@@ -138,10 +225,25 @@ async fn submit_prepared(
         snapshot,
         prepared.envelope,
         policy,
-        None,
-        notice,
+        match (condition, notice) {
+            (Some((guard, queued)), None) => CommitMode::Independent(guard, timing, queued),
+            (None, Some(notice)) => CommitMode::Mention(notice),
+            (None, None) => CommitMode::Strict,
+            _ => return Err(AppError::BadRequest("提及操作必须使用工作簿版本".into())),
+        },
     )
     .await
+}
+
+pub(crate) enum CommitMode<'a> {
+    Strict,
+    Independent(
+        cell_condition::Condition,
+        WriteTiming,
+        Option<&'a SheetWrite>,
+    ),
+    Collection(crate::collection::Update),
+    Mention(crate::review::spreadsheet_mentions::Notice),
 }
 
 /// Public submissions can only pass server-built commands. Callers hold the
@@ -150,15 +252,13 @@ pub(crate) async fn execute(
     state: &AppState,
     user: &CurrentUser,
     snapshot: ArtifactEnvelope,
-    transaction: ArtifactCommandEnvelope,
+    mut transaction: ArtifactCommandEnvelope,
     policy: crate::spreadsheet_protection::Policy,
-    collection: Option<crate::collection::Update>,
-    notice: Option<crate::review::spreadsheet_mentions::Notice>,
+    mode: CommitMode<'_>,
 ) -> Result<Json<TransactionCommit>, AppError> {
     let id = transaction.artifact_id.clone();
     let transaction_id = transaction.transaction_id.clone();
-    let expected_version = transaction.base_revision as i64;
-    if snapshot.artifact_id != id || transaction.base_revision != snapshot.revision {
+    if snapshot.artifact_id != id {
         return Err(AppError::VersionConflict);
     }
     let ArtifactPayload::Spreadsheet(model) = snapshot.payload else {
@@ -176,6 +276,32 @@ pub(crate) async fn execute(
         .collect::<Result<Vec<_>, _>>()?;
     let mut policy = policy.include_merges(&model);
     policy.check(&commands)?;
+    // Authorize the exact input (including merged regions) before comparing
+    // it with the journal. A non-writer must not learn which cells changed.
+    let mut timing = WriteTiming::default();
+    let mut queue = None;
+    let (collection, notice) = match mode {
+        CommitMode::Strict => (None, None),
+        CommitMode::Collection(update) => (Some(update), None),
+        CommitMode::Mention(notice) => (None, Some(notice)),
+        CommitMode::Independent(guard, profile, queued) => {
+            queue = queued;
+            timing = profile;
+            guard
+                .check(
+                    state,
+                    snapshot.revision as i64,
+                    policy.version(),
+                    &mut transaction,
+                )
+                .await?;
+            (None, None)
+        }
+    };
+    if transaction.base_revision != snapshot.revision {
+        return Err(AppError::VersionConflict);
+    }
+    let expected_version = transaction.base_revision as i64;
     let coordinates = crate::spreadsheet_protection::CoordinatePlan::commands(
         state,
         user,
@@ -186,8 +312,10 @@ pub(crate) async fn execute(
     .await?;
     let references = crate::smart_reference::capture(&model);
     let monitored = crate::smart_automation::capture(&model);
+    timing.mark("preconditions");
     let mut engine = SpreadsheetEngine::new(model, transaction.base_revision)
         .map_err(spreadsheet_engine_error)?;
+    timing.mark("engineInit");
     let (change_set, sorts) = engine
         .execute_with_validation_view(
             SpreadsheetCommandBatch {
@@ -202,6 +330,7 @@ pub(crate) async fn execute(
             }
             other => spreadsheet_engine_error(other),
         })?;
+    timing.mark("execute");
     references.check(state, user, &id, engine.model()).await?;
     let coordinates = coordinates.resolve(state, &id, sorts).await?;
     let writers = if let Some(update) = collection {
@@ -223,19 +352,29 @@ pub(crate) async fn execute(
     .await?;
     let revision = change_set.revision;
 
+    timing.mark("metadata");
     let artifact = artifact_for(
         &id,
         revision,
-        ArtifactPayload::Spreadsheet(engine.model().clone()),
+        ArtifactPayload::Spreadsheet(engine.into_model()),
     )?;
+    timing.mark("envelope");
     let bytes = serde_json::to_vec(&artifact).map_err(|error| {
         AppError::Internal(format!("序列化 Spreadsheet Artifact 失败：{error}"))
     })?;
+    timing.mark("encode");
     let version = i64::try_from(revision)
         .map_err(|_| AppError::Internal("Spreadsheet revision 超出服务端范围".into()))?;
     let snapshot_key = crate::document_support::artifact_snapshot_key(&id, version);
-    let digest = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes).await?;
-    let referenced_assets = engine.model().asset_references();
+    let referenced_assets = artifact.payload.asset_references();
+    drop(artifact);
+    let bytes = std::sync::Arc::new(bytes);
+    let next = queue.and_then(|write| write.prepare(&bytes));
+    let put = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes);
+    let digest = timing.measure_put(put).await?;
+    drop(bytes);
+    let next = next.map(|job| (job, digest.checksum.clone()));
+    timing.mark("store");
 
     let blobs = db::get_artifact_blob_keys(&state.pool, &id)
         .await?
@@ -265,6 +404,7 @@ pub(crate) async fn execute(
         .collect::<Result<Vec<_>, AppError>>()?;
     transaction_kernel::stamp_events(&mut events, &user.id);
 
+    timing.mark("events");
     let committed = transaction_kernel::commit_with_metadata(
         state,
         digest,
@@ -291,17 +431,29 @@ pub(crate) async fn execute(
         None,
     )
     .await?;
-    // Server-authoritative history: the durable semantic command record makes
-    // the committed transaction replayable, so the affordances reflect the
-    // real replayable history state.
-    let (can_undo, can_redo) = db::artifact_history_state(&state.pool, &id).await?;
+    if let (Some(write), Some((job, checksum))) = (queue, next) {
+        write.publish(&committed, snapshot_key, checksum, job);
+    }
+    timing.mark("commit");
+    // Protected editors cannot use workbook history. Avoid two reads under
+    // the write lock after the server has already committed their change.
+    let (can_undo, can_redo) = if policy.protected() {
+        (false, false)
+    } else {
+        db::artifact_history_state(&state.pool, &id).await?
+    };
+    timing.finish();
     Ok(Json(TransactionCommit {
         result: CommitResult {
             protocol_version: CURRENT_PROTOCOL_VERSION,
             artifact_id: id,
             transaction_id,
             revision,
-            invalidation: change_set.invalidation,
+            invalidation: if policy.hidden() {
+                refresh_filtered_snapshot()
+            } else {
+                change_set.invalidation
+            },
             mutations: if policy.hidden() {
                 vec![]
             } else {
@@ -310,8 +462,8 @@ pub(crate) async fn execute(
             events: if policy.hidden() { vec![] } else { events },
         },
         document: committed,
-        can_undo: can_undo && !policy.protected(),
-        can_redo: can_redo && !policy.protected(),
+        can_undo,
+        can_redo,
     }))
 }
 
@@ -467,7 +619,7 @@ async fn submit_history_transaction(
     let artifact = artifact_for(
         id,
         revision,
-        ArtifactPayload::Spreadsheet(engine.model().clone()),
+        ArtifactPayload::Spreadsheet(engine.into_model()),
     )?;
     let bytes = serde_json::to_vec(&artifact).map_err(|error| {
         AppError::Internal(format!("序列化 Spreadsheet Artifact 失败：{error}"))
@@ -476,7 +628,7 @@ async fn submit_history_transaction(
         .map_err(|_| AppError::Internal("Spreadsheet revision 超出服务端范围".into()))?;
     let snapshot_key = crate::document_support::artifact_snapshot_key(id, version);
     let digest = crate::store::put_verified(state.store.as_ref(), &snapshot_key, &bytes).await?;
-    let referenced_assets = engine.model().asset_references();
+    let referenced_assets = artifact.payload.asset_references();
 
     let changed_entities = entity_keys(&change_set.invalidation);
     let mutation_records = change_set
@@ -763,6 +915,13 @@ fn spreadsheet_engine_error(error: SpreadsheetEngineError) -> AppError {
     match error {
         SpreadsheetEngineError::RevisionConflict { .. } => AppError::VersionConflict,
         other => AppError::BadRequest(format!("Spreadsheet 事务无法应用：{other}")),
+    }
+}
+
+fn refresh_filtered_snapshot() -> Invalidation {
+    Invalidation {
+        structure_changed: true,
+        ..Default::default()
     }
 }
 

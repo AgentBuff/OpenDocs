@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, hasTestIdentities } from "../support/officeIdentity.js";
 import { checkedControl, checkedGuard } from "../support/toolbarChecks.js";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -318,9 +319,9 @@ board("the drawer and a shared viewer can present without creating a revision", 
   await drawer.getByRole("button", { name: "▶ 分区演示" }).click();
   await expect(button(page, "▶ 自动轮播")).toBeDisabled();
   await button(page, "退出演示 (Esc)").click();
-  if (process.env.OO_TRUST_USER_HEADER === "1") {
+  if (hasTestIdentities) {
     expect((await request.put(base + "/" + id + "/collaborators/frame-reader", { data: { role: "viewer" } })).ok()).toBeTruthy();
-    const viewer = await browser.newPage({ extraHTTPHeaders: { "x-oo-user": "frame-reader" } });
+    const viewer = await browser.newPage(actorSession(actorHeaders("frame-reader")));
     try {
       await viewer.goto("/?doc=" + id + "&shared=1");
       await button(viewer, "分区演示").click();

@@ -1,3 +1,6 @@
+import { ExpiredSession } from "./ExpiredSession.js";
+import { watchSessionDeadline } from "./sessionDeadline.js";
+import { bindAccountStorage } from "./accountStorage.js";
 import React, {
   createContext,
   useCallback,
@@ -12,6 +15,7 @@ import { BrandMark, ChevronDownIcon, SignOutIcon } from "../icons/index.js";
 import {
   defaultAuthConfig,
   loadRuntimeAuthConfig,
+  resetRuntimeAuthConfigCache,
   type OidcPublicConfig,
 } from "./config.js";
 import { authFetch, AUTH_EXPIRED_EVENT, AUTH_REVOKED_EVENT } from "./fetch.js";
@@ -30,6 +34,8 @@ import {
   clearPkceTransaction,
   clearTokenSet,
   markLoggedOut,
+  markSessionExpired,
+  wasSessionExpired,
   loadActorSnapshot,
   loadTokenSet,
   wasExplicitlyLoggedOut,
@@ -42,8 +48,10 @@ export type AuthStatus =
   | "loading"
   | "callback"
   | "offline-owner"
+  | "offline-unavailable"
   | "authenticated"
   | "unauthenticated"
+  | "expired"
   | "forbidden";
 
 export interface AuthContextValue {
@@ -112,7 +120,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [redirecting, setRedirecting] = useState(false);
   const [bootstrapSeq, setBootstrapSeq] = useState(0);
+  const [offlineAttempt, setOfflineAttempt] = useState(0);
   const reauthInProgress = useRef(false);
+
+  const expire = useCallback(() => {
+    markSessionExpired();
+    reauthInProgress.current = false;
+    setActor(null);
+    setRedirecting(false);
+    setError(null);
+    setStatus("expired");
+  }, []);
 
   const shouldStayOnLoginCard = useCallback(
     () =>
@@ -202,6 +220,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
 
           window.history.replaceState(null, "", returnTo);
+          if (isTokenExpired(tokens.accessToken)) { expire(); return; }
+          bindAccountStorage(verification.actor, tokens.accessToken);
           setActor(verification.actor);
           setError(null);
           setStatus("authenticated");
@@ -217,7 +237,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const stored = loadTokenSet();
-      if (!stored || isTokenExpired(stored.accessToken)) {
+      if (stored && isTokenExpired(stored.accessToken)) { expire(); return; }
+      if (!stored && wasSessionExpired() && !shouldStayOnLoginCard()) {
+        setStatus("expired");
+        return;
+      }
+      if (!stored) {
         clearTokenSet();
         setActor(null);
         if (shouldStayOnLoginCard()) {
@@ -231,12 +256,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const verification = await verifyActorWithServer(stored.accessToken);
         if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
+        if (isTokenExpired(stored.accessToken, 0)) { expire(); return; }
         if (verification.ok) {
           if (isLoginPathname()) {
             window.history.replaceState(null, "", appRootPath());
           }
           reauthInProgress.current = false;
           setRedirecting(false);
+          bindAccountStorage(verification.actor, stored.accessToken);
           setActor(verification.actor);
           setError(null);
           setStatus("authenticated");
@@ -255,14 +282,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       } catch (reason) {
         if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
-        if (reason instanceof TypeError && await canResumeDraft()) {
-          if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
-          setActor(loadActorSnapshot());
+        const canResume = reason instanceof TypeError && await canResumeDraft();
+        if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
+        if (isTokenExpired(stored.accessToken)) { expire(); return; }
+        if (canResume) {
+          const saved = loadActorSnapshot();
+          if (!saved) { beginAutoLogin(runtimeConfig); return; }
+          bindAccountStorage(saved, stored.accessToken);
+          setActor(saved);
           setError(null);
           setStatus("offline-owner");
           return;
         }
-        if (cancelled || loadTokenSet()?.accessToken !== stored.accessToken) return;
+        if (reason instanceof TypeError && new URLSearchParams(location.search).has("doc")) {
+          // A network outage is not a logout. Do not clear the account in other
+          // tabs or redirect to an unreachable issuer when there is no copy.
+          setActor(null);
+          setStatus("offline-unavailable");
+          setOfflineAttempt(n => n + 1);
+          return;
+        }
         clearTokenSet();
         setActor(null);
         if (shouldStayOnLoginCard()) {
@@ -277,27 +316,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [bootstrapSeq, beginAutoLogin, shouldStayOnLoginCard]);
+  }, [bootstrapSeq, beginAutoLogin, shouldStayOnLoginCard, expire]);
+
+  const retryAccess = useCallback(() => {
+    resetRuntimeAuthConfigCache();
+    retry();
+  }, [retry]);
+
+  useEffect(() => {
+    if (status !== "offline-unavailable") return;
+    const session = loadTokenSet()?.accessToken;
+    if (!session) return;
+    const stop = watchSessionDeadline(session, expire);
+    // After a service-worker reload Chromium may never emit "online".
+    // Retry in place without flashing a loading screen while disconnected.
+    const probe = () => {
+      if (!navigator.onLine || loadTokenSet()?.accessToken !== session) return;
+      if (isTokenExpired(session, 0)) { expire(); return; }
+      resetRuntimeAuthConfigCache();
+      setBootstrapSeq(n => n + 1);
+    };
+    const timer = window.setTimeout(probe, 4000);
+    window.addEventListener("online", retryAccess);
+    return () => {
+      stop();
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retryAccess);
+    };
+  }, [status, offlineAttempt, expire, retryAccess]);
 
   // Idle workspace and settings views have no document event stream. Enforce
   // the same revocation handling even when there are no edits or navigations.
   useEffect(() => {
     if (status !== "authenticated" && status !== "offline-owner") return;
     const session = loadTokenSet()?.accessToken;
+    if (!session) return;
+    const stopDeadline = watchSessionDeadline(session, expire);
     let pending: AbortController | undefined;
     const check = async () => {
-      if (pending || !session || session !== loadTokenSet()?.accessToken) return;
+      if (session !== loadTokenSet()?.accessToken) return;
+      if (isTokenExpired(session, 0)) { expire(); return; }
+      if (pending) return;
       pending = new AbortController();
       const timeout = window.setTimeout(() => pending?.abort(), 5000);
       try {
         const response = await authFetch("/api/auth/me", { cache: "no-store", signal: pending.signal });
         if (status === "offline-owner" && response.ok && session === loadTokenSet()?.accessToken && !pending.signal.aborted) {
           const verified = await response.json() as AuthenticatedActor;
-          if (verified.userId === actor?.userId && verified.tenantId === actor?.tenantId &&
-              session === loadTokenSet()?.accessToken && !pending.signal.aborted) {
-            setActor(verified);
-            setStatus("authenticated");
+          if (pending.signal.aborted || session !== loadTokenSet()?.accessToken) return;
+          if (isTokenExpired(session, 0)) { expire(); return; }
+          if (!verified || verified.userId !== actor?.userId || verified.tenantId !== actor?.tenantId) {
+            clearTokenSet();
+            window.dispatchEvent(new Event(AUTH_REVOKED_EVENT));
+            return;
           }
+          setActor(verified);
+          setStatus("authenticated");
         } else await response.body?.cancel();
       } catch {
         // Local connectivity loss alone is not evidence of account revocation.
@@ -311,13 +385,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener("pageshow", check);
     window.addEventListener("focus", check);
     return () => {
+      stopDeadline();
       window.removeEventListener("focus", check);
       window.removeEventListener("online", check);
       window.removeEventListener("pageshow", check);
       window.clearInterval(interval);
       pending?.abort();
     };
-  }, [status, actor]);
+  }, [status, actor, expire]);
 
   // Handle 401 responses from any `/api/**` call by redirecting straight to unified login
   // (auto-completes without password while `:18000` SSO session is still active).
@@ -367,6 +442,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider value={value}>
       {status === "authenticated" || status === "offline-owner" ? (
         children
+      ) : status === "expired" ? (
+        <ExpiredSession />
+      ) : status === "offline-unavailable" ? (
+        <main className="oo-auth-page">
+          <section className="oo-auth-card" aria-labelledby="oo-offline-title">
+            <div className="oo-auth-brand">
+              <BrandMark className="oo-auth-brand__mark" />
+              <strong>AgentBuff Office</strong>
+            </div>
+            <div>
+              <h1 className="oo-auth-expired-title" id="oo-offline-title">此文件需要联网打开</h1>
+              <p className="oo-auth-message">当前无法核对访问权限。网络恢复后会自动重试。</p>
+            </div>
+            <button type="button" className="oo-auth-primary-btn" onClick={retryAccess}>重新核对</button>
+          </section>
+        </main>
       ) : status === "callback" ? (
         <OAuthCallbackScreen error={error} onRetryLogin={() => login(appRootPath())} />
       ) : status === "forbidden" ? (

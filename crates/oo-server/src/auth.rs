@@ -384,9 +384,9 @@ impl CoreOidcVerifier {
     }
 
     pub fn is_studio_secret(&self, token: &str) -> bool {
-        self.studio_secret
-            .as_deref()
-            .is_some_and(|expected| crate::studio::constant_time_eq(token.as_bytes(), expected.as_bytes()))
+        self.studio_secret.as_deref().is_some_and(|expected| {
+            crate::studio::constant_time_eq(token.as_bytes(), expected.as_bytes())
+        })
     }
 
     pub fn verify_studio_gateway(
@@ -410,13 +410,13 @@ impl CoreOidcVerifier {
         token: &str,
         user_id: &str,
         tenant_id: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<Vec<String>>, AppError> {
         if self.is_studio_secret(token) && user_id.starts_with("studio-") {
-            return Ok(());
+            return Ok(None);
         }
         let JwksSource::Remote { client, .. } = &self.source else {
             // Static keys are only supplied by the in-process test harness.
-            return Ok(());
+            return Ok(None);
         };
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -441,7 +441,7 @@ impl CoreOidcVerifier {
         {
             return Err(AppError::CoreAccessRevoked);
         }
-        Ok(())
+        Ok(Some(identity.enabled_apps))
     }
 
     async fn directory_get<T: serde::de::DeserializeOwned>(
@@ -788,13 +788,18 @@ pub async fn require_oidc_auth(
             (studio_actor, true)
         } else {
             let token = extract_bearer(request.headers()).ok_or(AppError::Unauthorized)?;
-            let actor = state.oidc.verify_bearer(token).await?;
+            let mut actor = state.oidc.verify_bearer(token).await?;
             // Empty tenant IDs are reserved for unassigned rows from legacy databases.
             let tenant = actor.tenant_id.as_deref().ok_or(AppError::Forbidden)?;
-            state
+            if let Some(enabled) = state
                 .oidc
                 .require_active(token, &actor.user_id, tenant)
-                .await?;
+                .await?
+            {
+                // A still-valid JWT can predate revocation of a second application.
+                // Never grant an entitlement that the signed token did not carry.
+                actor.apps.retain(|app| enabled.contains(app));
+            }
             (actor, false)
         };
     let tenant = actor.tenant_id.as_deref().ok_or(AppError::Forbidden)?;
@@ -1207,7 +1212,7 @@ mod tests {
         let router = crate::build_router(AppState {
             pool,
             store,
-            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            write_lock: Default::default(),
             presence: Arc::new(tokio::sync::Mutex::new(
                 crate::presence::PresenceStore::default(),
             )),

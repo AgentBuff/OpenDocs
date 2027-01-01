@@ -1,3 +1,4 @@
+import { actorHeaders, actorSession, fixtureMember } from "../support/officeIdentity.js";
 import { expect, test, type Page } from "@playwright/test";
 import { setup, api } from "../support/formattedDocument.js";
 import { checkedControl, checkedGuard } from "../support/toolbarChecks.js";
@@ -170,7 +171,7 @@ for (const [kind, name] of [
         ).toEqual(model);
         await page.reload();
         await inspect(page, name);
-        const user = "diagram-viewer-" + kind;
+        const user = await fixtureMember("diagram-viewer-" + kind);
         const grant = async (url: string) =>
           expect(
             (
@@ -181,7 +182,7 @@ for (const [kind, name] of [
           ).toBeTruthy();
         await grant(doc.url);
         const reader = await browser.newPage({
-          extraHTTPHeaders: { "x-oo-user": user },
+          ...actorSession(actorHeaders(user)),
         });
         try {
           await reader.goto("/?doc=" + doc.url.split("/").pop() + "&shared=1");

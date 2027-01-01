@@ -16,7 +16,7 @@ export function message(reason: unknown): string { return reason instanceof Erro
 export function isNoChanges(reason: unknown): boolean { return message(reason).includes("没有产生 Spreadsheet 变更"); }
 
 /** Canonical snapshots and Rust command execution remain the only grid state, online or offline. */
-export function useSpreadsheetSession(id: string, onlineOnly = false, accessScope = "", protectionVersion?: number) {
+export function useSpreadsheetSession(id: string, onlineOnly = false, accessScope = "", protectionVersion?: number, cellWrites = false) {
   const [presence, setPresence] = useState<SpreadsheetPresencePage>();
   const onPresence = useCallback((data: string | null) => {
     try {
@@ -24,7 +24,7 @@ export function useSpreadsheetSession(id: string, onlineOnly = false, accessScop
       setPresence(next?.artifactId === id ? next : undefined);
     } catch { setPresence(undefined); }
   }, [id]);
-  const { session, state } = useOfflineArtifactSession(id, "spreadsheet", "spreadsheet-web", onlineOnly, onPresence, protectionVersion);
+  const { session, state } = useOfflineArtifactSession(id, "spreadsheet", "spreadsheet-web", onlineOnly, onPresence, protectionVersion, cellWrites);
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null);
   const [viewError, setViewError] = useState<string | null>(null);
   const { availableCapabilities, capabilitiesLoaded, capabilitiesError } = useArtifactCapabilities("spreadsheet");
